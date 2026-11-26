@@ -1,0 +1,430 @@
+import React, { useState } from 'react';
+import { Project, ProjectStatus, Product } from '../types';
+import { FolderKanban, Plus, MapPin, Phone, Calendar, UserCheck, DollarSign, Eye, X, CheckCircle, Upload, FileText } from 'lucide-react';
+
+interface ProjectsViewProps {
+  projects: Project[];
+  products: Product[];
+  onAddProject: (proj: Project) => void;
+  onUpdateProjectStatus: (projId: string, status: ProjectStatus) => void;
+}
+
+export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, onAddProject, onUpdateProjectStatus }) => {
+  const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+  const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+
+  // New project form state
+  const [newProject, setNewProject] = useState({
+    clientName: '',
+    clientPhone: '',
+    clientAddress: '',
+    gpsLocation: '',
+    projectName: '',
+    totalContractValue: 10000,
+    assignedEngineer: 'م. خالد الدوسري',
+    notes: ''
+  });
+
+  const statusMap: Record<ProjectStatus, { label: string; color: string }> = {
+    survey: { label: 'قيد المعاينة', color: 'bg-blue-500/20 text-blue-400 border-blue-500/30' },
+    quotation: { label: 'عرض سعر', color: 'bg-purple-500/20 text-purple-400 border-purple-500/30' },
+    active: { label: 'قيد التنفيذ', color: 'bg-amber-500/20 text-amber-400 border-amber-500/30' },
+    installed: { label: 'تم التركيب', color: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' },
+    warranty: { label: 'فترة الضمان', color: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30' },
+  };
+
+  const handleCreate = (e: React.FormEvent) => {
+    e.preventDefault();
+    const created: Project = {
+      id: `proj-${Date.now()}`,
+      clientId: `cli-${Date.now()}`,
+      clientName: newProject.clientName,
+      clientPhone: newProject.clientPhone,
+      clientAddress: newProject.clientAddress,
+      gpsLocation: newProject.gpsLocation,
+      projectName: newProject.projectName,
+      status: 'survey',
+      totalContractValue: Number(newProject.totalContractValue),
+      startDate: new Date().toISOString().split('T')[0],
+      assignedEngineer: newProject.assignedEngineer,
+      materials: [
+        { productId: products[0]?.id || 'p-1', productName: products[0]?.name || 'لوح شمسي 550 واط', quantity: 20, unitCost: 130 }
+      ],
+      milestones: [
+        { id: `m-${Date.now()}`, title: 'دفعة مقدمة', amount: Number(newProject.totalContractValue) * 0.5, dueDate: new Date().toISOString().split('T')[0], status: 'pending' }
+      ],
+      sitePhotos: [],
+      notes: newProject.notes
+    };
+    onAddProject(created);
+    setIsNewModalOpen(false);
+    setNewProject({
+      clientName: '',
+      clientPhone: '',
+      clientAddress: '',
+      gpsLocation: '',
+      projectName: '',
+      totalContractValue: 10000,
+      assignedEngineer: 'م. خالد الدوسري',
+      notes: ''
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      
+      {/* Header action */}
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg">
+        <div>
+          <h2 className="text-xl font-bold text-white flex items-center gap-2">
+            <FolderKanban className="w-6 h-6 text-amber-400" />
+            إدارة المشاريع ومواقع التركيب (Project Accounting)
+          </h2>
+          <p className="text-xs text-slate-400 mt-1">تتبع تكاليف المواد، حالة التركيب، الأرباح، وربط الفنيين بالمواقع.</p>
+        </div>
+        <button
+          onClick={() => setIsNewModalOpen(true)}
+          className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-2"
+        >
+          <Plus className="w-5 h-5" />
+          إنشاء مشروع جديد
+        </button>
+      </div>
+
+      {/* Projects Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        {projects.map((proj) => {
+          const badge = statusMap[proj.status];
+          const totalMaterialCost = proj.materials.reduce((sum, m) => sum + (m.quantity * m.unitCost), 0);
+          const estimatedProfit = proj.totalContractValue - totalMaterialCost;
+          const profitMargin = proj.totalContractValue > 0 ? Math.round((estimatedProfit / proj.totalContractValue) * 100) : 0;
+
+          return (
+            <div key={proj.id} className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 shadow-lg flex flex-col justify-between hover:border-amber-500/40 transition">
+              <div className="space-y-3">
+                <div className="flex items-start justify-between">
+                  <span className={`text-xs px-2.5 py-1 rounded-full border ${badge.color}`}>
+                    {badge.label}
+                  </span>
+                  <span className="text-xs text-slate-400 font-mono">#{proj.id}</span>
+                </div>
+
+                <div>
+                  <h3 className="font-bold text-white text-base leading-snug">{proj.projectName}</h3>
+                  <p className="text-xs text-amber-400 font-medium mt-1">{proj.clientName}</p>
+                </div>
+
+                <div className="space-y-1.5 text-xs text-slate-300 pt-2 border-t border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <MapPin className="w-3.5 h-3.5 text-amber-400" />
+                    <span className="truncate">{proj.clientAddress}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <UserCheck className="w-3.5 h-3.5 text-amber-400" />
+                    <span>المهندس: {proj.assignedEngineer}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                    <span>تاريخ البدء: {proj.startDate}</span>
+                  </div>
+                </div>
+
+                {/* Financial Summary Box */}
+                <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 grid grid-cols-2 gap-2 text-center">
+                  <div>
+                    <span className="text-[11px] text-slate-400">قيمة العقد</span>
+                    <p className="text-sm font-black text-amber-400">${proj.totalContractValue.toLocaleString()}</p>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-slate-400">الربح التقديري</span>
+                    <p className="text-sm font-black text-emerald-400">${estimatedProfit.toLocaleString()} ({profitMargin}%)</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Actions */}
+              <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between">
+                <button
+                  onClick={() => setSelectedProject(proj)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-xs font-medium flex items-center gap-1.5 transition"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  عرض تفاصيل المشروع (360)
+                </button>
+
+                <select
+                  value={proj.status}
+                  onChange={(e) => onUpdateProjectStatus(proj.id, e.target.value as ProjectStatus)}
+                  className="bg-slate-800 text-white text-xs rounded px-2 py-1 border border-slate-700 focus:outline-none"
+                >
+                  <option value="survey">معاينة</option>
+                  <option value="quotation">عرض سعر</option>
+                  <option value="active">تنفيذ</option>
+                  <option value="installed">مكتمل</option>
+                  <option value="warranty">ضمان</option>
+                </select>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Project 360 View Modal */}
+      {selectedProject && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-6">
+            
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+              <div>
+                <span className="text-xs text-amber-400 font-semibold uppercase tracking-wider">ملف المشروع 360 درجة</span>
+                <h3 className="text-xl font-bold text-white">{selectedProject.projectName}</h3>
+              </div>
+              <button
+                onClick={() => setSelectedProject(null)}
+                className="p-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Grid details */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              
+              {/* Col 1: Client & Location */}
+              <div className="space-y-4 bg-slate-950/50 p-4 rounded-xl border border-slate-800">
+                <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2">
+                  <UserCheck className="w-4 h-4" /> بيانات العميل والموقع
+                </h4>
+                <div className="space-y-2 text-xs text-slate-300">
+                  <p><strong className="text-white">العميل:</strong> {selectedProject.clientName}</p>
+                  <p><strong className="text-white">الهاتف:</strong> {selectedProject.clientPhone}</p>
+                  <p><strong className="text-white">العنوان:</strong> {selectedProject.clientAddress}</p>
+                  {selectedProject.gpsLocation && (
+                    <a
+                      href={selectedProject.gpsLocation}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-amber-400 hover:underline mt-2 font-medium"
+                    >
+                      <MapPin className="w-3.5 h-3.5" /> فتح الموقع على خرائط جوجل
+                    </a>
+                  )}
+                </div>
+
+                <div className="pt-3 border-t border-slate-800">
+                  <p className="text-xs text-slate-400">مهندس الموقع المسؤول:</p>
+                  <p className="text-sm font-bold text-white mt-0.5">{selectedProject.assignedEngineer}</p>
+                </div>
+              </div>
+
+              {/* Col 2: Materials used */}
+              <div className="space-y-4 bg-slate-950/50 p-4 rounded-xl border border-slate-800 md:col-span-2">
+                <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2">
+                  <FileText className="w-4 h-4" /> المواد والمعدات المصروفة للمشروع
+                </h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs text-slate-300">
+                    <thead className="bg-slate-900 text-slate-400">
+                      <tr>
+                        <th className="p-2.5">الصنف</th>
+                        <th className="p-2.5">الكمية</th>
+                        <th className="p-2.5">سعر التكلفة</th>
+                        <th className="p-2.5">الإجمالي</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {selectedProject.materials.map((m, idx) => (
+                        <tr key={idx}>
+                          <td className="p-2.5 text-white font-medium">{m.productName}</td>
+                          <td className="p-2.5">{m.quantity}</td>
+                          <td className="p-2.5">${m.unitCost}</td>
+                          <td className="p-2.5 font-bold text-amber-400">${m.quantity * m.unitCost}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Milestones / Payments */}
+                <h4 className="text-sm font-bold text-amber-400 pt-2">دفعات العقد والمستحقات</h4>
+                <div className="space-y-2">
+                  {selectedProject.milestones.map((milestone) => (
+                    <div key={milestone.id} className="flex items-center justify-between bg-slate-900 p-2.5 rounded-lg border border-slate-800 text-xs">
+                      <div>
+                        <span className="font-bold text-white">{milestone.title}</span>
+                        <span className="text-slate-400 block text-[11px]">موعد الاستحقاق: {milestone.dueDate}</span>
+                      </div>
+                      <div className="text-left">
+                        <span className="font-bold text-amber-400 block">${milestone.amount}</span>
+                        <span className={`text-[10px] px-2 py-0.5 rounded font-medium ${milestone.status === 'paid' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}`}>
+                          {milestone.status === 'paid' ? 'تم الدفع' : 'معلق'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+              </div>
+
+            </div>
+
+            {/* Photos & Notes */}
+            <div className="bg-slate-950/50 p-4 rounded-xl border border-slate-800 space-y-3">
+              <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2">
+                <Upload className="w-4 h-4" /> صور الموقع وتقارير الفنيين
+              </h4>
+              {selectedProject.sitePhotos.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {selectedProject.sitePhotos.map((photo, i) => (
+                    <img key={i} src={photo} alt="site" className="w-full h-24 object-cover rounded-lg border border-slate-700" />
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">لا توجد صور مرفوعة حتى الآن. يمكن للفني رفع الصور من تطبيق الموبايل الميداني.</p>
+              )}
+              <div className="pt-2 text-xs text-slate-300">
+                <strong className="text-white">ملاحظات الموقع:</strong> {selectedProject.notes || 'لا توجد ملاحظات إضافية.'}
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <button
+                onClick={() => setSelectedProject(null)}
+                className="px-5 py-2 rounded-xl bg-slate-800 text-white hover:bg-slate-700 text-sm font-medium transition"
+              >
+                إغلاق
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* New Project Modal */}
+      {isNewModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-lg w-full shadow-2xl p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-lg font-bold text-white">إنشاء مشروع طاقة شمسية جديد</h3>
+              <button onClick={() => setIsNewModalOpen(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreate} className="space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">اسم المشروع (مثلاً: مصنع النور 50kW)</label>
+                <input
+                  type="text"
+                  required
+                  value={newProject.projectName}
+                  onChange={(e) => setNewProject({ ...newProject, projectName: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  placeholder="أدخل اسم المشروع"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">اسم العميل</label>
+                  <input
+                    type="text"
+                    required
+                    value={newProject.clientName}
+                    onChange={(e) => setNewProject({ ...newProject, clientName: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                    placeholder="اسم العميل"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">رقم الهاتف</label>
+                  <input
+                    type="text"
+                    required
+                    value={newProject.clientPhone}
+                    onChange={(e) => setNewProject({ ...newProject, clientPhone: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                    placeholder="+966 5x xxx xxxx"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">عنوان الموقع والمدينة</label>
+                <input
+                  type="text"
+                  required
+                  value={newProject.clientAddress}
+                  onChange={(e) => setNewProject({ ...newProject, clientAddress: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  placeholder="المدينة - الحي"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">إجمالي قيمة العقد ($)</label>
+                  <input
+                    type="number"
+                    required
+                    value={newProject.totalContractValue}
+                    onChange={(e) => setNewProject({ ...newProject, totalContractValue: Number(e.target.value) })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">مهندس الموقع المسؤول</label>
+                  <input
+                    type="text"
+                    required
+                    value={newProject.assignedEngineer}
+                    onChange={(e) => setNewProject({ ...newProject, assignedEngineer: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">رابط خريطة Google Maps (اختياري)</label>
+                <input
+                  type="text"
+                  value={newProject.gpsLocation}
+                  onChange={(e) => setNewProject({ ...newProject, gpsLocation: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  placeholder="https://maps.google.com/?q=..."
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">ملاحظات أولية</label>
+                <textarea
+                  rows={2}
+                  value={newProject.notes}
+                  onChange={(e) => setNewProject({ ...newProject, notes: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                />
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsNewModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 font-medium"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold hover:bg-amber-400 transition"
+                >
+                  حفظ وإنشاء المشروع
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+};
