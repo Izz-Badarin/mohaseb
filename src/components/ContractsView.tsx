@@ -15,6 +15,7 @@ import {
   ContractType,
   ContractWizardTemplate,
   Invoice,
+  MaintenanceReason,
   PaymentMilestone,
   PaymentTermType,
   PowerType,
@@ -23,7 +24,10 @@ import {
   ProjectMaterial,
   QuotationContractDraft,
   SavedContract,
+  SavedQuotation,
   Supplier,
+  WaReminderLogEntry,
+  WaScheduleConfig,
 } from '../types';
 import {
   COMPANY_INFO,
@@ -93,13 +97,13 @@ import {
 } from '../utils/batteryWarrantyMonitor';
 import {
   deleteErpDoc,
-  subscribeWorkspaceCollection,
   upsertErpDoc,
 } from '../services/firestoreErp';
 
 export type ContractsSubTab = 'editor' | 'wizard' | 'saved' | 'archive' | 'quotations';
 
 export interface ContractPipelinePayload {
+  contractId?: string;
   project: Project;
   invoice: Invoice;
   checks: CheckRecord[];
@@ -196,6 +200,16 @@ interface ContractsViewProps {
   catalog: ContractEquipmentItem[];
   onCatalogChange: React.Dispatch<React.SetStateAction<ContractEquipmentItem[]>>;
   suppliersDirectory: ContractSupplierDirectoryItem[];
+  savedContracts?: SavedContract[];
+  onSaveContract?: (saved: SavedContract) => void;
+  onDeleteSavedContract?: (id: string) => void;
+  onCancelContractWithReversal?: (contractId: string, reason: string) => void;
+  savedQuotations?: SavedQuotation[];
+  onSaveQuotation?: (quotation: SavedQuotation) => void;
+  onDeleteQuotation?: (id: string) => void;
+  wizardTemplates?: ContractWizardTemplate[];
+  onSaveWizardTemplate?: (tpl: ContractWizardTemplate) => void;
+  onDeleteWizardTemplate?: (id: string) => void;
   onRegisterProjectFromContract?: (project: Project) => void;
   onConvertContractToPipeline?: (payload: ContractPipelinePayload) => void;
   incomingQuotationDraft?: QuotationContractDraft | null;
@@ -400,12 +414,30 @@ const buildRenewalContractNumber = (currentNum: string): string => {
   return `${trimmed}-R1`;
 };
 
+const DEFAULT_WA_SCHEDULE_CONFIG: WaScheduleConfig = {
+  enabled: true,
+  triggerDaysBefore: 30,
+  sendTime: '09:00',
+  repeatEveryDays: 7,
+  templateKey: 'friendly',
+};
+
 export const ContractsView: React.FC<ContractsViewProps> = ({
   clients,
   products,
   catalog,
   onCatalogChange,
   suppliersDirectory,
+  savedContracts: savedContractsProp,
+  onSaveContract,
+  onDeleteSavedContract,
+  onCancelContractWithReversal,
+  savedQuotations: savedQuotationsProp = [],
+  onSaveQuotation,
+  onDeleteQuotation,
+  wizardTemplates: wizardTemplatesProp,
+  onSaveWizardTemplate,
+  onDeleteWizardTemplate,
   onRegisterProjectFromContract,
   onConvertContractToPipeline,
   incomingQuotationDraft = null,
@@ -418,11 +450,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   onAddContractAttachment,
   onDeleteContractAttachment,
 }) => {
-  const { settings } = useAppSettings();
+  const { settings, updateSettings } = useAppSettings();
   const { isCloudActive, profile } = useAuth();
   const [subTab, setSubTab] = useState<ContractsSubTab>(initialSubTab);
   const lastHandledDraftNonceRef = useRef<number | null>(null);
   const cloudSyncDebounceRef = useRef<number | null>(null);
+  const hasUserEditedRef = useRef<boolean>(false);
+  const hasHydratedFirstCloudContractRef = useRef<boolean>(false);
   const contractPrintRef = useRef<HTMLDivElement | null>(null);
   const summaryPdfRef = useRef<HTMLDivElement | null>(null);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -432,107 +466,97 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab, navNonce]);
-  const [state, setState] = useState<ContractState>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_contract_state_v5');
-      return saved ? { ...DEFAULT_CONTRACT_STATE, ...JSON.parse(saved) } : DEFAULT_CONTRACT_STATE;
-    } catch {
-      return DEFAULT_CONTRACT_STATE;
+
+  const initialContract = savedContractsProp?.[0];
+  const [activeContractId, setActiveContractId] = useState<string>(() => initialContract?.id || 'sc-initial');
+  const [state, _setState] = useState<ContractState>(() => initialContract?.state || DEFAULT_CONTRACT_STATE);
+  const setState: React.Dispatch<React.SetStateAction<ContractState>> = (action) => {
+    hasUserEditedRef.current = true;
+    _setState(action);
+  };
+  const [localFallbackContracts, setLocalFallbackContracts] = useState<SavedContract[]>(() =>
+    initialContract
+      ? [initialContract]
+      : [{ id: 'sc-initial', updatedAt: new Date().toISOString(), state: DEFAULT_CONTRACT_STATE }]
+  );
+  const [localFallbackQuotations, setLocalFallbackQuotations] = useState<SavedQuotation[]>([]);
+  const [localFallbackTemplates, setLocalFallbackTemplates] = useState<ContractWizardTemplate[]>(
+    DEFAULT_WIZARD_TEMPLATES
+  );
+
+  const effectiveLogoUrl = settings.logoDataUrl || '';
+
+  const savedContracts = useMemo(() => {
+    if (savedContractsProp) {
+      if (savedContractsProp.length > 0) return savedContractsProp;
+      return [{ id: activeContractId, updatedAt: new Date().toISOString(), state }];
     }
-  });
+    return localFallbackContracts;
+  }, [savedContractsProp, localFallbackContracts, activeContractId, state]);
 
-  const effectiveLogoUrl = settings.logoDataUrl || localStorage.getItem('rawafid_logo_v1') || '';
+  const savedQuotations = savedQuotationsProp.length > 0 || onSaveQuotation ? savedQuotationsProp : localFallbackQuotations;
 
-  const [savedContracts, setSavedContracts] = useState<SavedContract[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_saved_contracts_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return [
-      {
-        id: 'sc-initial',
-        updatedAt: new Date().toISOString(),
-        state,
-      },
-    ];
-  });
+  const wizardTemplates = useMemo(() => {
+    if (wizardTemplatesProp) {
+      return wizardTemplatesProp.length > 0 ? wizardTemplatesProp : DEFAULT_WIZARD_TEMPLATES;
+    }
+    return localFallbackTemplates;
+  }, [wizardTemplatesProp, localFallbackTemplates]);
 
-  const [activeContractId, setActiveContractId] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_active_contract_id_v1');
-      if (saved) return saved;
-    } catch {}
-    return 'sc-initial';
-  });
-
-  const [wizardTemplates, setWizardTemplates] = useState<ContractWizardTemplate[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_wizard_templates_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return DEFAULT_WIZARD_TEMPLATES;
-  });
+  // Hydrate editor once from cloud when savedContracts arrive for the first time
+  useEffect(() => {
+    if (
+      savedContractsProp &&
+      savedContractsProp.length > 0 &&
+      !hasHydratedFirstCloudContractRef.current &&
+      !hasUserEditedRef.current
+    ) {
+      hasHydratedFirstCloudContractRef.current = true;
+      setActiveContractId(savedContractsProp[0].id);
+      _setState(savedContractsProp[0].state);
+    }
+  }, [savedContractsProp]);
 
   const [savedSearch, setSavedSearch] = useState('');
   const [savedFilterMode, setSavedFilterMode] = useState<'all' | 'expiring'>('all');
   const [archiveSearch, setArchiveSearch] = useState('');
   const [archiveStatusFilter, setArchiveStatusFilter] = useState<'all' | 'completed' | 'canceled' | 'archived'>('all');
-  const [expiryAlertWindowDays, setExpiryAlertWindowDays] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_contract_alert_window_v1');
-      const parsed = saved ? parseInt(saved, 10) : DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS;
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    } catch {}
-    return DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS;
-  });
+
+  const expiryAlertWindowDays =
+    Number(settings.expiryAlertWindowDays) > 0
+      ? Number(settings.expiryAlertWindowDays)
+      : DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS;
+
+  const setExpiryAlertWindowDays = (days: number) => {
+    const clean = Math.max(1, Math.min(180, Number(days) || DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS));
+    updateSettings({ expiryAlertWindowDays: clean });
+  };
+
   const [showExpiryAlertsPanel, setShowExpiryAlertsPanel] = useState<boolean>(true);
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState<boolean>(false);
-  const [waScheduleConfig, setWaScheduleConfig] = useState<{
-    enabled: boolean;
-    triggerDaysBefore: number;
-    sendTime: string;
-    repeatEveryDays: number;
-    templateKey: 'friendly' | 'urgent' | 'maintenance';
-  }>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_wa_schedule_config_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return {
-          enabled: parsed.enabled !== false,
-          triggerDaysBefore: Number(parsed.triggerDaysBefore) > 0 ? Number(parsed.triggerDaysBefore) : 30,
-          sendTime: typeof parsed.sendTime === 'string' && parsed.sendTime ? parsed.sendTime : '09:00',
-          repeatEveryDays: Number(parsed.repeatEveryDays) > 0 ? Number(parsed.repeatEveryDays) : 7,
-          templateKey:
-            parsed.templateKey === 'urgent' || parsed.templateKey === 'maintenance'
-              ? parsed.templateKey
-              : 'friendly',
-        };
-      }
-    } catch {}
-    return {
-      enabled: true,
-      triggerDaysBefore: 30,
-      sendTime: '09:00',
-      repeatEveryDays: 7,
-      templateKey: 'friendly',
-    };
-  });
-  const [waReminderLogs, setWaReminderLogs] = useState<
-    Record<string, { lastSentAt: string; sentCount: number; lastPhone: string }>
-  >(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_wa_reminder_logs_v1');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return {};
-  });
+
+  const waScheduleConfig: WaScheduleConfig = settings.waScheduleConfig
+    ? { ...DEFAULT_WA_SCHEDULE_CONFIG, ...settings.waScheduleConfig }
+    : DEFAULT_WA_SCHEDULE_CONFIG;
+
+  const setWaScheduleConfig = (
+    updater: WaScheduleConfig | ((prev: WaScheduleConfig) => WaScheduleConfig)
+  ) => {
+    const next = typeof updater === 'function' ? updater(waScheduleConfig) : updater;
+    updateSettings({ waScheduleConfig: next });
+  };
+
+  const waReminderLogs: Record<string, WaReminderLogEntry> = settings.waReminderLogs || {};
+
+  const setWaReminderLogs = (
+    updater:
+      | Record<string, WaReminderLogEntry>
+      | ((prev: Record<string, WaReminderLogEntry>) => Record<string, WaReminderLogEntry>)
+  ) => {
+    const next = typeof updater === 'function' ? updater(waReminderLogs) : updater;
+    updateSettings({ waReminderLogs: next });
+  };
+
   const [reminderDraft, setReminderDraft] = useState<{
     contractId: string;
     contractNumber: string;
@@ -579,49 +603,36 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [inlineSupTerm, setInlineSupTerm] = useState<PaymentTermType>('cheque');
   const [inlineSupDays, setInlineSupDays] = useState<number>(60);
 
-  // Persist & Auto-Save current contract into savedContracts library
+  const persistContractRecord = (saved: SavedContract) => {
+    if (onSaveContract) {
+      onSaveContract(saved);
+    } else {
+      setLocalFallbackContracts((prev) => {
+        const idx = prev.findIndex((c) => c.id === saved.id);
+        return idx >= 0 ? prev.map((c, i) => (i === idx ? saved : c)) : [saved, ...prev];
+      });
+    }
+  };
+
+  // Auto-save edits of the active contract to Firestore (via App.tsx) with debounce
   useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_contract_state_v5', JSON.stringify(state));
-      localStorage.setItem('rawafid_active_contract_id_v1', activeContractId);
-    } catch {}
-    setSavedContracts((prev) => {
-      const now = new Date().toISOString();
-      const idx = prev.findIndex((c) => c.id === activeContractId);
-      const next =
-        idx >= 0
-          ? prev.map((c, i) => (i === idx ? { ...c, updatedAt: now, state } : c))
-          : [{ id: activeContractId, updatedAt: now, state }, ...prev];
-      try {
-        localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+    if (!hasUserEditedRef.current) return;
+    if (cloudSyncDebounceRef.current) {
+      window.clearTimeout(cloudSyncDebounceRef.current);
+    }
+    cloudSyncDebounceRef.current = window.setTimeout(() => {
+      persistContractRecord({
+        id: activeContractId,
+        updatedAt: new Date().toISOString(),
+        state,
+      });
+    }, 650);
+    return () => {
+      if (cloudSyncDebounceRef.current) {
+        window.clearTimeout(cloudSyncDebounceRef.current);
+      }
+    };
   }, [state, activeContractId]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_wizard_templates_v1', JSON.stringify(wizardTemplates));
-    } catch {}
-  }, [wizardTemplates]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_contract_alert_window_v1', String(expiryAlertWindowDays));
-    } catch {}
-  }, [expiryAlertWindowDays]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_wa_schedule_config_v1', JSON.stringify(waScheduleConfig));
-    } catch {}
-  }, [waScheduleConfig]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_wa_reminder_logs_v1', JSON.stringify(waReminderLogs));
-    } catch {}
-  }, [waReminderLogs]);
 
   // Keep quickSupId synced with selected quickEqId
   useEffect(() => {
@@ -641,40 +652,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       profile?.workspaceId &&
       (profile.role !== 'pending' || profile.workspaceId === `ws-${profile.uid}`)
   );
-
-  // Sync saved contracts from Firestore when cloud workspace is active
-  useEffect(() => {
-    if (!canSyncCloud || !profile?.workspaceId) return;
-    const wsId = profile.workspaceId;
-    const unsubContracts = subscribeWorkspaceCollection<SavedContract>('savedContracts', wsId, (remote) => {
-      if (remote.length > 0) {
-        setSavedContracts(remote.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
-      }
-    });
-    return () => {
-      unsubContracts();
-    };
-  }, [canSyncCloud, profile?.workspaceId]);
-
-  // Push active contract edits cleanly to Firestore (debounced)
-  useEffect(() => {
-    if (!canSyncCloud || !profile?.workspaceId) return;
-    const wsId = profile.workspaceId;
-    if (cloudSyncDebounceRef.current) {
-      window.clearTimeout(cloudSyncDebounceRef.current);
-    }
-    cloudSyncDebounceRef.current = window.setTimeout(() => {
-      const current = savedContracts.find((c) => c.id === activeContractId);
-      if (current) {
-        void upsertErpDoc('savedContracts', wsId, current);
-      }
-    }, 900);
-    return () => {
-      if (cloudSyncDebounceRef.current) {
-        window.clearTimeout(cloudSyncDebounceRef.current);
-      }
-    };
-  }, [canSyncCloud, profile?.workspaceId, savedContracts, activeContractId]);
 
   const findLinkedProduct = (eq: ContractEquipmentItem): Product | undefined => {
     if (eq.linkedProductId) {
@@ -837,8 +814,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       archivedAt: undefined,
     };
 
-    setActiveContractId(`sc-${Date.now()}`);
+    const newId = `sc-${Date.now()}`;
+    setActiveContractId(newId);
     setState(nextState);
+    persistContractRecord({ id: newId, updatedAt: new Date().toISOString(), state: nextState });
     setSubTab('editor');
     showNotice(`تم تحويل عرض السعر لـ "${incomingQuotationDraft.clientName}" إلى عقد رسمي رقم ${newContractNum}.`);
     onClearQuotationDraft?.();
@@ -905,6 +884,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           ...prev,
           contractType: 'supply',
           isCompanionMaintenance: false,
+          maintenanceReason: undefined,
           freeMaintMonths: 0,
           mountingSurface: 'supply_only',
           includeAppendix2: false,
@@ -915,8 +895,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       }
       if (nextType === 'turnkey') {
         const instDate = prev.installationDate || prev.contractDate;
-        const freeM = prev.freeMaintMonths && prev.freeMaintMonths > 0 ? prev.freeMaintMonths : 6;
-        const dates = recalcMaintDates(instDate, freeM);
+        const freeM = prev.freeMaintMonths === 12 ? 12 : 6;
+        const maintEndEmbedded = addMonthsIso(instDate, freeM);
+        const maintRenewEmbedded = addDaysIso(maintEndEmbedded, -30);
         const surf: ContractMountingSurface =
           prev.mountingSurface && prev.mountingSurface !== 'supply_only' ? prev.mountingSurface : 'concrete_roof';
         const counts = extractPanelAndSystemCounts(prev.selectedItems, catalog);
@@ -951,6 +932,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         return {
           ...prev,
           contractType: 'turnkey',
+          isCompanionMaintenance: false,
+          maintenanceReason: undefined,
           installationDate: instDate,
           freeMaintMonths: freeM,
           annualMaintFee: prev.annualMaintFee || 1800,
@@ -959,19 +942,20 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           includeAppendix2: true,
           appendix2Items: autoApp2,
           laborCost: autoLabor,
-          ...dates,
+          maintStart: instDate,
+          maintEnd: maintEndEmbedded,
+          maintRenew: maintRenewEmbedded,
         };
       }
-      const isComp = prev.isCompanionMaintenance ?? true;
-      const instDate = prev.installationDate || prev.contractDate;
-      const freeM = isComp ? (prev.freeMaintMonths ?? 6) : 0;
-      const dates = recalcMaintDates(isComp ? instDate : prev.maintStart || prev.contractDate, freeM);
+      const nextReason: MaintenanceReason = prev.maintenanceReason || 'renewal';
+      const dates = recalcMaintDates(prev.maintStart || prev.contractDate, 0);
       return {
         ...prev,
         contractType: 'maintenance',
-        isCompanionMaintenance: isComp,
-        installationDate: instDate,
-        freeMaintMonths: freeM,
+        isCompanionMaintenance: false,
+        maintenanceReason: nextReason,
+        linkedInstallContract: nextReason === 'renewal' ? prev.linkedInstallContract || '' : '',
+        freeMaintMonths: 0,
         visitsPerYear: prev.visitsPerYear || 4,
         includeAppendix2: false,
         laborCost: 0,
@@ -982,70 +966,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     if (nextType === 'supply') {
       showNotice('تم التحويل إلى عقد شراء وتوريد بدون تركيب (تم استبعاد بنود الهياكل والتركيب).');
     }
-  };
-
-  const handleCreateCompanionMaintenanceContract = () => {
-    const instDate = state.installationDate || state.contractDate;
-    const freeM = Math.max(0, state.freeMaintMonths ?? 6);
-    const dates = recalcMaintDates(instDate, freeM);
-    const annualFee = Number(state.annualMaintFee) || 1800;
-    const visits = Math.max(1, Number(state.visitsPerYear) || 4);
-    const compNum = state.contractNumber.endsWith('-MNT')
-      ? state.contractNumber
-      : `${state.contractNumber}-MNT`;
-    const newId = `sc-${Date.now()}`;
-    const equipmentItems = state.selectedItems.filter((it) => {
-      const eq = catalog.find((c) => c.id === it.eqId);
-      return !eq?.category.includes('هياكل');
-    });
-
-    const newState: ContractState = {
-      ...DEFAULT_CONTRACT_STATE,
-      contractType: 'maintenance',
-      currency: state.currency,
-      taxMode: state.taxMode,
-      copies: state.copies,
-      contractNumber: compNum,
-      contractDate: state.contractDate,
-      signingLocation: state.signingLocation,
-      clientName: state.clientName,
-      clientId: state.clientId,
-      clientPhone: state.clientPhone,
-      clientAddress: state.clientAddress,
-      contractTotal: annualFee,
-      downPayment: annualFee,
-      installmentsCount: 0,
-      paymentNotes: `عقد صيانة سنوي ملازم لعقد التركيب رقم (${state.contractNumber})؛ تسري الفترة المجانية (${freeM} شهور) من ${instDate} حتى ${dates.maintStart}، وتسدد الرسوم السنوية قبل بدء السنة المدفوعة`,
-      visitsPerYear: visits,
-      isCompanionMaintenance: true,
-      linkedInstallContract: state.contractNumber,
-      installationDate: instDate,
-      freeMaintMonths: freeM,
-      annualMaintFee: annualFee,
-      maintStart: dates.maintStart,
-      maintEnd: dates.maintEnd,
-      maintRenew: dates.maintRenew,
-      expiryDate: dates.maintEnd,
-      renewalAlertDays: DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS,
-      executionDays: undefined,
-      clientNeedsSummary: `صيانة دورية ووقائية لنظام العقد المرجعي رقم ${state.contractNumber}`,
-      warrantySummary: `فترة مجانية مدتها ${freeM} شهور من تاريخ التشغيل الفعلي (${instDate})، يتلوها عقد صيانة سنوي (${visits} زيارات/سنة).`,
-      customTerms: `مرتبط بعقد التوريد والتركيب رقم (${state.contractNumber}). لا تشمل الرسوم السنوية قطع الغيار المستبدلة خارج الكفالة المصنعية.`,
-      selectedItems: equipmentItems,
-    };
-
-    const newSaved: SavedContract = {
-      id: newId,
-      updatedAt: new Date().toISOString(),
-      state: newState,
-    };
-
-    setSavedContracts((prev) => [newSaved, ...prev]);
-    setActiveContractId(newId);
-    setState(newState);
-    showNotice(
-      `تم إنشاء عقد الصيانة السنوي الملازم رقم ${compNum} (${freeM} شهور مجانية تبدأ من ${instDate}، والسنة المدفوعة من ${dates.maintStart}).`
-    );
   };
 
   const systemCounts = useMemo(
@@ -1328,6 +1248,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     };
     setActiveContractId(newId);
     setState(blankState);
+    persistContractRecord({ id: newId, updatedAt: new Date().toISOString(), state: blankState });
     showNotice(`تم فتح عقد جديد فارغ برقم ${nextNum}.`);
   };
 
@@ -1457,10 +1378,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       targetState.contractType === 'supply'
         ? 'شراء وتوريد (بدون تركيب)'
         : targetState.contractType === 'turnkey'
-        ? 'توريد وتركيب وتشغيل'
-        : targetState.isCompanionMaintenance !== false
-        ? 'صيانة سنوية (ملازم)'
-        : 'صيانة سنوية';
+        ? 'عقد موحد: توريد وتركيب وصيانة'
+        : targetState.maintenanceReason === 'external'
+        ? 'صيانة سنوية (عميل خارجي)'
+        : 'صيانة سنوية (تجديد)';
 
     let invKw = 0;
     const mappedMaterials: ProjectMaterial[] = [];
@@ -1609,6 +1530,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       }
 
       onConvertContractToPipeline({
+        contractId: activeContractId,
         project: newProj,
         invoice,
         checks: generatedChecks,
@@ -1630,8 +1552,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   };
 
   const handleLoadSavedContract = (sc: SavedContract) => {
+    hasUserEditedRef.current = false;
     setActiveContractId(sc.id);
-    setState(sc.state);
+    _setState(sc.state);
     setSubTab('editor');
     showNotice(`تم فتح العقد رقم ${sc.state.contractNumber} (${sc.state.clientName}).`);
   };
@@ -1651,6 +1574,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     };
     setActiveContractId(newId);
     setState(clonedState);
+    persistContractRecord({ id: newId, updatedAt: new Date().toISOString(), state: clonedState });
     setSubTab('editor');
     showNotice(
       `تم نسخ مواصفات العقد (${sc.state.contractNumber}) لعقد جديد برقم ${nextNum} — يمكنك الآن تعديل اسم وبيانات الزبون الجديد.`
@@ -1666,6 +1590,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     const target = savedContracts.find((c) => c.id === id);
     if (!target) return;
 
+    if (nextStatus === 'canceled' && onCancelContractWithReversal) {
+      onCancelContractWithReversal(id, 'إلغاء العقد من سجل العقود');
+    }
+
     const updatedContract: SavedContract = {
       ...target,
       updatedAt: nowIso,
@@ -1677,25 +1605,22 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     };
 
     const nextContracts = savedContracts.map((c) => (c.id === id ? updatedContract : c));
-    setSavedContracts(nextContracts);
-    try {
-      localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(nextContracts));
-    } catch {}
-    if (canSyncCloud && profile?.workspaceId) {
-      void upsertErpDoc('savedContracts', profile.workspaceId, updatedContract);
+    if (!(nextStatus === 'canceled' && onCancelContractWithReversal)) {
+      persistContractRecord(updatedContract);
     }
 
     if (activeContractId === id) {
       if (nextStatus !== 'active' && switchAwayIfArchived) {
         const nextActive = nextContracts.find((c) => c.id !== id && !isContractArchived(c.state));
         if (nextActive) {
+          hasUserEditedRef.current = false;
           setActiveContractId(nextActive.id);
-          setState(nextActive.state);
+          _setState(nextActive.state);
         } else {
-          setState(updatedContract.state);
+          _setState(updatedContract.state);
         }
       } else {
-        setState(updatedContract.state);
+        _setState(updatedContract.state);
       }
     }
 
@@ -1732,24 +1657,17 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       };
     });
 
-    setSavedContracts(nextContracts);
-    try {
-      localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(nextContracts));
-    } catch {}
-    if (canSyncCloud && profile?.workspaceId) {
-      nextContracts
-        .filter((c) => olderIds.has(c.id))
-        .forEach((c) => void upsertErpDoc('savedContracts', profile.workspaceId, c));
-    }
+    nextContracts.filter((c) => olderIds.has(c.id)).forEach((c) => persistContractRecord(c));
 
     if (olderIds.has(activeContractId)) {
       const firstActive = nextContracts.find((c) => !isContractArchived(c.state));
       if (firstActive) {
+        hasUserEditedRef.current = false;
         setActiveContractId(firstActive.id);
-        setState(firstActive.state);
+        _setState(firstActive.state);
       } else {
         const updatedSelf = nextContracts.find((c) => c.id === activeContractId);
-        if (updatedSelf) setState(updatedSelf.state);
+        if (updatedSelf) _setState(updatedSelf.state);
       }
     }
 
@@ -1776,6 +1694,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       ...(targetContract.state.contractType === 'maintenance'
         ? {
             isCompanionMaintenance: false,
+            maintenanceReason: 'renewal' as MaintenanceReason,
             freeMaintMonths: 0,
             maintStart: currentExpiry,
             maintEnd: nextExpiry,
@@ -1802,24 +1721,12 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         }
       : null;
 
-    const nextContracts = [
-      renewedSaved,
-      ...savedContracts.map((c) => (updatedOld && c.id === targetContract.id ? updatedOld : c)),
-    ];
+    persistContractRecord(renewedSaved);
+    if (updatedOld) persistContractRecord(updatedOld);
 
-    setSavedContracts(nextContracts);
-    try {
-      localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(nextContracts));
-    } catch {}
-    if (canSyncCloud && profile?.workspaceId) {
-      void upsertErpDoc('savedContracts', profile.workspaceId, renewedSaved);
-      if (updatedOld) {
-        void upsertErpDoc('savedContracts', profile.workspaceId, updatedOld);
-      }
-    }
-
+    hasUserEditedRef.current = false;
     setActiveContractId(nextId);
-    setState(renewedState);
+    _setState(renewedState);
     setSubTab('editor');
     showNotice(
       `تم تجديد العقد (${targetContract.state.contractNumber}) بعقد جديد رقم ${nextContractNumber} ساري حتى ${nextExpiry}${archivePrevious ? ' وأرشفة العقد السابق كمكتمل' : ''}.`
@@ -1832,18 +1739,17 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       return;
     }
     const remaining = savedContracts.filter((c) => c.id !== id);
-    setSavedContracts(remaining);
-    if (canSyncCloud) {
-      void deleteErpDoc('savedContracts', id);
+    if (onDeleteSavedContract) {
+      onDeleteSavedContract(id);
+    } else {
+      setLocalFallbackContracts(remaining);
     }
-    try {
-      localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(remaining));
-    } catch {}
     if (activeContractId === id) {
       const nextTarget = remaining.find((c) => !isContractArchived(c.state)) || remaining[0];
       if (nextTarget) {
+        hasUserEditedRef.current = false;
         setActiveContractId(nextTarget.id);
-        setState(nextTarget.state);
+        _setState(nextTarget.state);
       }
     }
     showNotice('تم حذف العقد نهائياً من السجل.');
@@ -1952,8 +1858,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     );
     const resolvedPhone = (sc.state.clientPhone || matchedClient?.phone || '').trim();
     if (sc.id !== activeContractId) {
+      hasUserEditedRef.current = false;
       setActiveContractId(sc.id);
-      setState(sc.state);
+      _setState(sc.state);
     }
     if (subTab !== 'editor') {
       setSubTab('editor');
@@ -1991,21 +1898,14 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     const trimmed = newPhone.trim();
     if (!trimmed) return;
     const nowIso = new Date().toISOString();
-    setSavedContracts((prev) => {
-      const next = prev.map((c) =>
-        c.id === contractId
-          ? { ...c, updatedAt: nowIso, state: { ...c.state, clientPhone: trimmed } }
-          : c
-      );
-      try {
-        localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(next));
-      } catch {}
-      if (canSyncCloud && profile?.workspaceId) {
-        const updated = next.find((c) => c.id === contractId);
-        if (updated) void upsertErpDoc('savedContracts', profile.workspaceId, updated);
-      }
-      return next;
-    });
+    const target = savedContracts.find((c) => c.id === contractId);
+    if (target) {
+      persistContractRecord({
+        ...target,
+        updatedAt: nowIso,
+        state: { ...target.state, clientPhone: trimmed },
+      });
+    }
     if (contractId === activeContractId) {
       setState((prev) => ({ ...prev, clientPhone: trimmed }));
     }
@@ -2238,13 +2138,12 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             <div className="font-extrabold text-[#06294e] border-b border-slate-300 pb-1 mb-1">
               مواصفات الاحتياج والشروط الخاصة المعتمدة:
             </div>
-            {state.contractType === 'maintenance' && state.linkedInstallContract && (
+            {state.contractType === 'maintenance' &&
+              state.maintenanceReason !== 'external' &&
+              state.linkedInstallContract && (
               <div>
-                <strong>الربط التعاقدي:</strong> عقد صيانة سنوي ملازم لعقد التركيب رقم{' '}
+                <strong>المرجع التعاقدي (تجديد صيانة):</strong> تجديد عقد الصيانة بعد انتهاء المدة الأساسية لعقد التوريد والتركيب رقم{' '}
                 <span className="font-mono font-bold">{state.linkedInstallContract}</span>
-                {(state.freeMaintMonths ?? 0) > 0 && state.installationDate
-                  ? ` — فترة مجانية (${state.freeMaintMonths} شهور) من ${state.installationDate} حتى ${state.maintStart}`
-                  : ''}
               </div>
             )}
             {state.clientNeedsSummary && (
@@ -2578,8 +2477,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
     if (state.contractType === 'turnkey') {
       const totalPages = showAppendix2InPrint ? 5 : 4;
-      const freeMonths = Math.max(1, Number(state.freeMaintMonths ?? 6));
+      const embeddedMaintMonths = state.freeMaintMonths === 12 ? 12 : 6;
+      const embeddedMaintLabel = embeddedMaintMonths === 12 ? 'سنة كاملة (12 شهراً)' : '6 أشهر';
       const instStartRef = state.installationDate || state.contractDate;
+      const embeddedMaintEnd = addMonthsIso(instStartRef, embeddedMaintMonths);
       const estAnnualFee = Number(state.annualMaintFee) || 1800;
       const taxClauseText =
         state.taxMode === 'inclusive'
@@ -2592,7 +2493,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             {renderPageWatermark()}
             <div className="relative z-10 flex-1">
               {renderPageHeader(copyLabel)}
-              {renderDocTitleBar('عقد توريد وتركيب وتشغيل نظام طاقة شمسية وطاقة رياح', [
+              {renderDocTitleBar('عقد موحد: توريد وتركيب وتشغيل وصيانة نظام طاقة شمسية وطاقة رياح', [
                 `رقم: ${state.contractNumber}`,
                 `التاريخ: ${state.contractDate}`,
               ])}
@@ -2600,13 +2501,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               {renderClauseBlock(
                 'المادة (1): التمهيد والملاحق',
                 showAppendix2InPrint
-                  ? 'تعتبر المقدمة أعلاه وملحق رقم (1) وملحق رقم (2) الخاص بالهياكل والإكسسوارات والمخططات الهندسية ومحضر التشغيل الفعلي جزءاً لا يتجزأ من هذا العقد ويقرأ ويفسر كوحدة واحدة.'
-                  : 'تعتبر المقدمة أعلاه وملحق رقم (1) والمخططات الهندسية ومحضر التشغيل والاستلام الفعلي جزءاً لا يتجزأ من هذا العقد ويقرأ ويفسر كوحدة واحدة.'
+                  ? 'تعتبر المقدمة أعلاه وملحق رقم (1) وملحق رقم (2) الخاص بالهياكل والإكسسوارات والمخططات الهندسية ومحضر التشغيل الفعلي جزءاً لا يتجزأ من هذا العقد الموحد ويقرأ ويفسر كوحدة واحدة.'
+                  : 'تعتبر المقدمة أعلاه وملحق رقم (1) والمخططات الهندسية ومحضر التشغيل والاستلام الفعلي جزءاً لا يتجزأ من هذا العقد الموحد ويقرأ ويفسر كوحدة واحدة.'
               )}
               {renderClauseBlock(
                 'المادة (2): نطاق الأعمال والقدرة الفنية',
                 <>
-                  يلتزم الطرف الأول بتوريد وتركيب وفحص وبرمجة وتشغيل نظام طاقة متجددة متكامل بقدرة عاكس{' '}
+                  يلتزم الطرف الأول بتوريد وتركيب وفحص وبرمجة وتشغيل وصيانة نظام طاقة متجددة متكامل بقدرة عاكس{' '}
                   <strong>{metrics.inverterKw.toFixed(1)} kW</strong> وقدرة ألواح شمسية{' '}
                   <strong>{metrics.solarKwp.toFixed(2)} kWp</strong> وقدرة توربينات رياح{' '}
                   <strong>{metrics.windKw.toFixed(1)} kW</strong>
@@ -2615,7 +2516,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                       {' '}مع سعة تخزين بطاريات منفصلة <strong>{metrics.batteryKwh.toFixed(1)} kWh</strong> (حيث تمثل سعة البطاريات مخزون الطاقة بالكيلوواط ساعة ولا تساوي قدرة النظام اللحظية بالكيلوواط)
                     </>
                   )}{' '}
-                  شاملاً الهياكل والتمديدات والحماية في موقع الطرف الثاني المبين أعلاه.
+                  شاملاً الهياكل والتمديدات والحماية في موقع الطرف الثاني المبين أعلاه، مع صيانة رسمية مدمجة لمدة{' '}
+                  <strong>{embeddedMaintLabel}</strong>.
                 </>
               )}
               {renderClauseBlock(
@@ -2652,22 +2554,24 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 'يلتزم الطرف الثاني بتجهيز الموقع وتوفير نقطة تأريض (Earthing) مطابقة للمواصفات وتصاريح/رسوم شركة الكهرباء البلدية أو الإقليمية عند الربط على الشبكة، وتمكين الطواقم الفنية من الوصول للموقع، وسداد الدفعات في مواعيد استحقاقها.'
               )}
               {renderClauseBlock(
-                `المادة (7): الصيانة المجانية والمراقبة الشاملة لمدة (${freeMonths}) شهور`,
+                `المادة (7): الصيانة الوقائية الرسمية المدمجة لمدة (${embeddedMaintLabel})`,
                 <>
-                  تلتزم <strong>{settings.companyNameAr}</strong> بتقديم خدمات الصيانة الوقائية والمتابعة والمراقبة
-                  الحثيثة للنظام عن بعد وميدانياً <strong>مجاناً بالكامل لمدة ({freeMonths}) شهور كاملة</strong> تبدأ
-                  من تاريخ التشغيل والاستلام الفعلي (المرجح: <strong>{instStartRef}</strong>) دون أي أجور كشف أو
-                  عمالة صيانة لضمان استقرار الأداء وكفاءة الإنتاج.
+                  يعد هذا العقد <strong>عقداً موحداً شاملاً للتوريد والتركيب والصيانة</strong> دون حاجة لإبرام عقد صيانة
+                  منفصل؛ وتلتزم <strong>{settings.companyNameAr}</strong> بموجبه بتقديم خدمات الصيانة الوقائية والدورية
+                  والمتابعة والمراقبة الحثيثة للنظام عن بعد وميدانياً{' '}
+                  <strong>لمدة رسمية معتمدة قدرها ({embeddedMaintLabel})</strong> تبدأ من تاريخ التشغيل والاستلام الفعلي (
+                  <strong>{instStartRef}</strong>) وتنتهي بتاريخ (<strong>{embeddedMaintEnd}</strong>) بواقع (
+                  <strong>{state.visitsPerYear || 4}</strong>) زيارات وقائية مجدولة سنوياً حسب الحاجة الفنية دون أي رسوم
+                  كشف أو عمالة إضافية.
                 </>
               )}
               {renderClauseBlock(
-                'المادة (8): عقد الصيانة الدورية السنوي الملازم (بعد انتهاء الأشهر الستة المجانية)',
+                'المادة (8): تجديد خدمة الصيانة اختيارياً بعد انتهاء المدة الأساسية المدمجة',
                 <>
-                  اتفق الطرفان على أن يستمر رعاية النظام بعد انقضاء فترة الستة (6) أشهر المجانية بموجب{' '}
-                  <strong>عقد صيانة دورية ووقائية سنوي ملازم</strong> يبدأ سريانه السنوي تلقائياً عند انتهاء الفترة
-                  المجانية بواقع (<strong>{state.visitsPerYear || 4}</strong>) زيارات تفقدية سنوية وببدل سنوي قدره{' '}
-                  <strong>{formatMoney(estAnnualFee)}</strong> وفق بنود عقد الصيانة الملازم الملحق بالنظام لضمان
-                  استدامة الكفالة وكفاءة التشغيل.
+                  عند انقضاء مدة الصيانة الرسمية المدمجة المذكورة في المادة (7) بتاريخ (
+                  <strong>{embeddedMaintEnd}</strong>)، يحق للطرف الثاني اختيارياً التعاقد على تجديد الصيانة الدورية
+                  بعقد تجديد سنوي منفصل ببدل سنوي تقديري قدره <strong>{formatMoney(estAnnualFee)}</strong> (أو ما يتفق
+                  عليه الطرفان حينه) لضمان استمرار المتابعة الوقائية وكفاءة الإنتاج.
                 </>
               )}
               {renderClauseBlock(
@@ -2737,14 +2641,14 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       );
     }
 
-    // Maintenance Contract (3 pages) — Companion to installation (6 months free + annual paid) OR Standalone
+    // Standalone Maintenance Contract (3 pages) — Restricted strictly to (1) Renewal after basic period OR (2) External clients
     const totalPages = 3;
-    const isCompanion = state.isCompanionMaintenance !== false;
-    const freeMonths = isCompanion ? Math.max(0, Number(state.freeMaintMonths ?? 6)) : 0;
-    const instDate = state.installationDate || state.contractDate;
-    const maintDocTitle = isCompanion
-      ? 'عقد صيانة دورية ووقائية سنوي (ملازم لعقد التركيب)'
-      : 'عقد صيانة دورية ووقائية سنوي لأنظمة الطاقة الشمسية والرياح';
+    const maintReason: MaintenanceReason =
+      state.maintenanceReason || (state.linkedInstallContract ? 'renewal' : 'external');
+    const maintDocTitle =
+      maintReason === 'renewal'
+        ? 'عقد صيانة دورية ووقائية سنوي (تجديد بعد انتهاء المدة الأساسية)'
+        : 'عقد صيانة دورية ووقائية سنوي (عملاء خارجيون)';
     const taxClauseText =
       state.taxMode === 'inclusive'
         ? 'شاملة ضريبة القيمة المضافة'
@@ -2763,43 +2667,36 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             ])}
             {renderPartiesTable('مقدم خدمة الصيانة', 'العميل / المستفيد')}
             {renderClauseBlock(
-              'المادة الأولى: التمهيد والربط التعاقدي ونطاق الصيانة',
+              'المادة الأولى: التمهيد ونطاق الصيانة',
               <>
                 تلتزم <strong>{settings.companyNameAr}</strong> بتقديم خدمات الصيانة الدورية والوقائية والفحص الفني
                 للأنظمة والمعدات المحددة في <strong>ملحق رقم (1)</strong> في موقع العميل.
-                {isCompanion && (
+                {maintReason === 'renewal' ? (
                   <>
                     {' '}
-                    ويعد هذا العقد <strong>عقداً ملازماً ومتصلاً</strong> بعقد التوريد والتركيب والتشغيل
+                    ويصدر هذا العقد بصفته <strong>تجديداً لخدمة الصيانة بعد انتهاء المدة الأساسية المدمجة</strong>
                     {state.linkedInstallContract ? (
                       <>
                         {' '}
-                        رقم (<strong>{state.linkedInstallContract}</strong>)
+                        لعقد التوريد والتركيب المرجعي رقم (<strong>{state.linkedInstallContract}</strong>)
                       </>
                     ) : null}
                     .
+                  </>
+                ) : (
+                  <>
+                    {' '}
+                    ويصدر هذا العقد بصفته <strong>عقد صيانة لجهة / عميل لم تُنفَّذ له أعمال التوريد والتركيب لدى الطرف الأول سابقاً</strong>، وبعد إجراء المعاينة الفنية الميدانية لحالة المنظومة.
                   </>
                 )}
               </>
             )}
             {renderClauseBlock(
-              'المادة الثانية: الفترة المجانية وبداية السريان السنوي والتجديد',
+              'المادة الثانية: مدة سريان العقد السنوي والتجديد',
               <>
-                {isCompanion && freeMonths > 0 ? (
-                  <>
-                    يشمل النظام عند تركيبه فترة <strong>صيانة مجانية مدتها ({freeMonths}) شهور</strong> تبدأ من تاريخ
-                    التشغيل والاستلام الفعلي (<strong>{instDate}</strong>) وحتى تاريخ (<strong>{state.maintStart}</strong>
-                    )، وبانقضاء الأشهر المجانية يبدأ سريان <strong>عقد الصيانة السنوي المدفوع</strong> لمدة اثني عشر
-                    (12) شهراً اعتباراً من <strong>{state.maintStart}</strong> وحتى <strong>{state.maintEnd}</strong>،
-                    ويكون موعد إشعار التجديد السنوي بتاريخ <strong>{state.maintRenew}</strong>.
-                  </>
-                ) : (
-                  <>
-                    يبدأ سريان عقد الصيانة السنوي اعتباراً من تاريخ <strong>{state.maintStart}</strong> وينتهي بتاريخ{' '}
-                    <strong>{state.maintEnd}</strong>، وتبدأ فترة إشعار التجديد السنوي بتاريخ{' '}
-                    <strong>{state.maintRenew}</strong>.
-                  </>
-                )}
+                يبدأ سريان عقد الصيانة السنوي اعتباراً من تاريخ <strong>{state.maintStart}</strong> وينتهي بتاريخ{' '}
+                <strong>{state.maintEnd}</strong>، وتبدأ فترة إشعار التجديد السنوي بتاريخ{' '}
+                <strong>{state.maintRenew}</strong>.
               </>
             )}
             {renderClauseBlock(
@@ -2820,12 +2717,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               'المادة الرابعة: الرسوم السنوية وآلية السداد',
               <>
                 قيمة عقد الصيانة السنوية هي <strong>{formatMoney(state.contractTotal)}</strong> ({currencyFull} —{' '}
-                {taxClauseText})، تسدد{' '}
-                {isCompanion && freeMonths > 0
-                  ? `قبل بدء سريان السنة المدفوعة في ${state.maintStart} (بعد انتهاء الـ ${freeMonths} شهور المجانية)`
-                  : 'عند توقيع العقد'}
-                . ولا تشمل قيمة العقد أثمان قطع الغيار المستبدلة خارج نطاق الكفالة المصنعية أو أعمال التنظيف المتكرر
-                للألواح ما لم ينص على ذلك في الملحق.
+                {taxClauseText})، تسدد عند توقيع العقد. ولا تشمل قيمة العقد أثمان قطع الغيار المستبدلة خارج نطاق
+                الكفالة المصنعية أو أعمال التنظيف المتكرر للألواح ما لم ينص على ذلك في الملحق.
               </>
             )}
           </div>
@@ -3207,7 +3100,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     onClick={() => setExpiryAlertWindowDays(d)}
                     className={`px-2 py-0.5 rounded-lg font-mono font-bold transition tabular-nums ${
                       expiryAlertWindowDays === d
-                        ? 'bg-amber-500 text-current'
+                        ? 'bg-amber-500 text-slate-950'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                     }`}
                   >
@@ -3306,7 +3199,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRenewContract(sc, true)}
-                        className="flex-1 py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-current font-black flex items-center justify-center gap-1 transition"
+                        className="flex-1 py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center justify-center gap-1 transition"
                       >
                         <RefreshCw className="w-3 h-3" />
                         تجديد العقد
@@ -3407,11 +3300,19 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             suggestedContractNumber={`RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`}
             templates={wizardTemplates}
             onSaveTemplate={(tpl) => {
-              setWizardTemplates((prev) => [tpl, ...prev]);
+              if (onSaveWizardTemplate) {
+                onSaveWizardTemplate(tpl);
+              } else {
+                setLocalFallbackTemplates((prev) => [tpl, ...prev]);
+              }
               showNotice(`تم حفظ قالب المعالج "${tpl.name}" للاستخدام المستقبلي.`);
             }}
             onDeleteTemplate={(tplId) => {
-              setWizardTemplates((prev) => prev.filter((t) => t.id !== tplId));
+              if (onDeleteWizardTemplate) {
+                onDeleteWizardTemplate(tplId);
+              } else {
+                setLocalFallbackTemplates((prev) => prev.filter((t) => t.id !== tplId));
+              }
               showNotice('تم حذف القالب من القائمة.');
             }}
             onCancel={() => setSubTab('editor')}
@@ -3419,6 +3320,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               const newId = `sc-${Date.now()}`;
               setActiveContractId(newId);
               setState(builtState);
+              persistContractRecord({ id: newId, updatedAt: new Date().toISOString(), state: builtState });
               setSubTab('editor');
               showNotice(
                 `تم بناء النظام وتوليد العقد رقم ${builtState.contractNumber} للزبون (${builtState.clientName}) وحفظه تلقائياً.`
@@ -3457,7 +3359,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   onClick={() => setSavedFilterMode('all')}
                   className={`px-2.5 py-1 rounded-lg font-bold transition tabular-nums ${
                     savedFilterMode === 'all'
-                      ? 'bg-amber-500 text-current'
+                      ? 'bg-amber-500 text-slate-950'
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                   }`}
                 >
@@ -3468,7 +3370,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   onClick={() => setSavedFilterMode('expiring')}
                   className={`px-2.5 py-1 rounded-lg font-bold transition flex items-center gap-1.5 tabular-nums ${
                     savedFilterMode === 'expiring'
-                      ? 'bg-amber-500 text-current'
+                      ? 'bg-amber-500 text-slate-950'
                       : contractExpirationAlerts.length > 0
                       ? 'text-amber-300 hover:bg-slate-800'
                       : 'text-slate-400 hover:bg-slate-800'
@@ -3501,7 +3403,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubTab('wizard')}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current text-xs font-black flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5"
               >
                 <Sparkles className="w-4 h-4" />
                 عقد جديد
@@ -3531,7 +3433,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setSavedFilterMode('all')}
-                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current text-xs font-black"
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black"
                   >
                     عرض كل العقود النشطة ({activeContracts.length})
                   </button>
@@ -3539,7 +3441,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSubTab('wizard')}
-                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current text-xs font-black"
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black"
                 >
                   إنشاء عقد عبر المعالج
                 </button>
@@ -3566,12 +3468,12 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 const waLog = waReminderLogs[sc.id];
                 const typeLabel =
                   sc.state.contractType === 'turnkey'
-                    ? 'توريد وتركيب وتشغيل'
+                    ? 'توريد وتركيب وصيانة'
                     : sc.state.contractType === 'supply'
                     ? 'شراء وتوريد (بدون تركيب)'
-                    : sc.state.isCompanionMaintenance !== false
-                    ? 'صيانة سنوية (ملازم)'
-                    : 'صيانة سنوية';
+                    : sc.state.maintenanceReason === 'external'
+                    ? 'صيانة (عميل خارجي)'
+                    : 'صيانة (تجديد)';
                 return (
                   <div
                     key={sc.id}
@@ -3691,7 +3593,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleLoadSavedContract(sc)}
-                          className="flex-1 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current font-bold flex items-center justify-center gap-1.5"
+                          className="flex-1 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center justify-center gap-1.5"
                         >
                           <FolderOpen className="w-3.5 h-3.5" />
                           {isCurrent ? 'مفتوح حالياً' : 'فتح وتعديل'}
@@ -3929,10 +3831,12 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 const StatusIcon = statusMeta.Icon;
                 const typeLabel =
                   sc.state.contractType === 'turnkey'
-                    ? 'توريد وتركيب'
+                    ? 'توريد وتركيب وصيانة'
                     : sc.state.contractType === 'supply'
                     ? 'شراء وتوريد'
-                    : 'صيانة سنوية';
+                    : sc.state.maintenanceReason === 'external'
+                    ? 'صيانة (عميل خارجي)'
+                    : 'صيانة (تجديد)';
                 return (
                   <div
                     key={sc.id}
@@ -4030,6 +3934,24 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         <QuotationBuilderView
           products={products}
           clients={clients}
+          savedQuotations={savedQuotations}
+          onSaveQuotation={(q) => {
+            if (onSaveQuotation) {
+              onSaveQuotation(q);
+            } else {
+              setLocalFallbackQuotations((prev) => {
+                const idx = prev.findIndex((x) => x.id === q.id);
+                return idx >= 0 ? prev.map((x, i) => (i === idx ? q : x)) : [q, ...prev];
+              });
+            }
+          }}
+          onDeleteQuotation={(qId) => {
+            if (onDeleteQuotation) {
+              onDeleteQuotation(qId);
+            } else {
+              setLocalFallbackQuotations((prev) => prev.filter((x) => x.id !== qId));
+            }
+          }}
           onConvertToContract={(draft) => {
             lastHandledDraftNonceRef.current = null;
             // Apply inline immediately so it works cleanly inside ContractsView
@@ -4077,8 +3999,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             });
 
             const totalIls = Number(draft.totalAmountIls) || 0;
-            setActiveContractId(`sc-${Date.now()}`);
-            setState({
+            const newId = `sc-${Date.now()}`;
+            const convertedState: ContractState = {
               ...DEFAULT_CONTRACT_STATE,
               contractType: 'turnkey',
               currency: 'ILS',
@@ -4095,7 +4017,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               selectedItems: mappedSelected,
               contractStatus: 'active',
               archivedAt: undefined,
-            });
+            };
+            setActiveContractId(newId);
+            setState(convertedState);
+            persistContractRecord({ id: newId, updatedAt: new Date().toISOString(), state: convertedState });
             setSubTab('editor');
             showNotice(`تم تحويل عرض السعر لـ "${draft.clientName}" إلى عقد رسمي رقم ${newContractNum}.`);
           }}
@@ -4160,7 +4085,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => handleRenewContract(activeSc, true)}
-                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-current font-black text-[11px] flex items-center gap-1.5 transition"
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] flex items-center gap-1.5 transition"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     تجديد العقد (+12 شهر)
@@ -4364,8 +4289,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 <div className="grid grid-cols-3 gap-1.5 mb-3">
                   {[
                     { id: 'supply' as ContractType, title: 'عقد شراء وتوريد', sub: '(بدون تركيب • 9 مواد)' },
-                    { id: 'turnkey' as ContractType, title: 'توريد وتركيب وتشغيل', sub: '(6 شهور مجانية • 13 مادة)' },
-                    { id: 'maintenance' as ContractType, title: 'عقد صيانة سنوي', sub: '(ملازم / مستقل • 9 مواد)' },
+                    { id: 'turnkey' as ContractType, title: 'توريد وتركيب وصيانة', sub: '(صيانة مدمجة 6ش أو سنة)' },
+                    { id: 'maintenance' as ContractType, title: 'عقد صيانة منفصل', sub: '(تجديد أو عميل خارجي)' },
                   ].map((t) => (
                     <button
                       key={t.id}
@@ -4545,17 +4470,48 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 </div>
               </div>
 
-              {/* Turnkey Free Maintenance & Companion Annual Contract Link */}
+              {/* Turnkey Unified Embedded Maintenance Duration (6 Months or 1 Year) */}
               {state.contractType === 'turnkey' && (() => {
                 const instDate = state.installationDate || state.contractDate;
-                const freeM = Math.max(1, state.freeMaintMonths ?? 6);
-                const previewDates = recalcMaintDates(instDate, freeM);
+                const freeM = Number(state.freeMaintMonths) === 12 ? 12 : 6;
+                const embeddedEnd = addMonthsIso(instDate, freeM);
                 return (
                   <div className="border border-emerald-500/35 rounded-xl p-3.5 bg-emerald-500/5 space-y-2.5">
                     <h3 className="text-sm font-extrabold text-emerald-400 border-b border-emerald-500/20 pb-1.5">
-                      الصيانة المجانية (6 شهور) والعقد السنوي الملازم
+                      الصيانة الرسمية المدمجة (6 أشهر أو سنة)
                     </h3>
-                    <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
+                      {[
+                        { months: 6, label: '6 أشهر (نصف سنة)' },
+                        { months: 12, label: '12 شهراً (سنة كاملة)' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.months}
+                          type="button"
+                          onClick={() => {
+                            const nextEnd = addMonthsIso(instDate, opt.months);
+                            const alertDays = getContractAlertWindowDays(state, expiryAlertWindowDays);
+                            setState((prev) => ({
+                              ...prev,
+                              isCompanionMaintenance: false,
+                              freeMaintMonths: opt.months,
+                              installationDate: instDate,
+                              maintStart: instDate,
+                              maintEnd: nextEnd,
+                              maintRenew: addDaysIso(nextEnd, -alertDays),
+                            }));
+                          }}
+                          className={`py-2 px-2.5 rounded-lg border transition ${
+                            freeM === opt.months
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-black'
+                              : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
                       <div>
                         <label className="block text-[10px] font-bold text-slate-300 mb-1">تاريخ التشغيل الفعلي</label>
                         <input
@@ -4563,30 +4519,23 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           value={instDate}
                           onChange={(e) => {
                             const nextInst = e.target.value;
-                            const dates = recalcMaintDates(nextInst, freeM);
-                            setState((prev) => ({ ...prev, installationDate: nextInst, ...dates }));
+                            const nextEnd = addMonthsIso(nextInst, freeM);
+                            const alertDays = getContractAlertWindowDays(state, expiryAlertWindowDays);
+                            setState((prev) => ({
+                              ...prev,
+                              isCompanionMaintenance: false,
+                              installationDate: nextInst,
+                              maintStart: nextInst,
+                              maintEnd: nextEnd,
+                              maintRenew: addDaysIso(nextEnd, -alertDays),
+                            }));
                           }}
                           className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px] focus:outline-none focus:border-emerald-400"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-bold text-slate-300 mb-1">شهور مجانية</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={24}
-                          value={freeM}
-                          onChange={(e) => {
-                            const nextFree = Math.max(1, parseInt(e.target.value, 10) || 6);
-                            const dates = recalcMaintDates(instDate, nextFree);
-                            setState((prev) => ({ ...prev, freeMaintMonths: nextFree, ...dates }));
-                          }}
-                          className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono text-[11px] focus:outline-none focus:border-emerald-400"
-                        />
-                      </div>
-                      <div>
                         <label className="block text-[10px] font-bold text-slate-300 mb-1">
-                          رسوم السنوي ({CONTRACT_CURRENCY_META[state.currency].symbol})
+                          بدل التجديد التقديري بعد انتهائها ({CONTRACT_CURRENCY_META[state.currency].symbol})
                         </label>
                         <input
                           type="number"
@@ -4598,56 +4547,49 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                       </div>
                     </div>
                     <div className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg p-2 leading-relaxed">
-                      فترة مجانية: <strong className="text-emerald-300 font-mono">{instDate}</strong> ←{' '}
-                      <strong className="text-emerald-300 font-mono">{previewDates.maintStart}</strong>
-                      <br />
-                      السنة المدفوعة: <strong className="text-amber-300 font-mono">{previewDates.maintStart}</strong> ←{' '}
-                      <strong className="text-amber-300 font-mono">{previewDates.maintEnd}</strong>
+                      الصيانة الوقائية المدمجة ضمن العقد لمدة{' '}
+                      <strong className="text-emerald-300">{freeM === 12 ? 'سنة كاملة (12 شهراً)' : '6 أشهر'}</strong>:{' '}
+                      <strong className="text-emerald-300 font-mono">{instDate}</strong> ←{' '}
+                      <strong className="text-amber-300 font-mono">{embeddedEnd}</strong>
+                      <div className="text-[10px] text-slate-400 mt-1">
+                        ملاحظة: لا حاجة لإنشاء عقد صيانة منفصل؛ يُجدّد عقد الصيانة لاحقاً عند انتهاء هذه المدة فقط.
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleCreateCompanionMaintenanceContract}
-                      className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold transition flex items-center justify-center gap-1.5"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      توليد عقد الصيانة السنوي الملازم لهذا التركيب
-                    </button>
                   </div>
                 );
               })()}
 
-              {/* Maintenance Specific Controls */}
+              {/* Standalone Maintenance Specific Controls (Strictly Renewal or External Client) */}
               {state.contractType === 'maintenance' && (() => {
-                const isComp = state.isCompanionMaintenance !== false;
-                const instDate = state.installationDate || state.contractDate;
-                const freeM = isComp ? Math.max(0, state.freeMaintMonths ?? 6) : 0;
+                const maintReason: MaintenanceReason =
+                  state.maintenanceReason === 'external' ? 'external' : 'renewal';
                 return (
                   <div className="border border-amber-500/35 rounded-xl p-3.5 bg-amber-500/5 space-y-2.5">
                     <h3 className="text-sm font-extrabold text-amber-400 border-b border-amber-500/20 pb-1.5">
-                      إعدادات عقد الصيانة الدورية السنوي
+                      عقد الصيانة المنفصل (حالات معتمدة فقط)
                     </h3>
 
                     <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
                       <button
                         type="button"
                         onClick={() => {
-                          const dates = recalcMaintDates(instDate, 6);
+                          const dates = recalcMaintDates(state.contractDate, 0);
                           setState((prev) => ({
                             ...prev,
-                            isCompanionMaintenance: true,
-                            installationDate: instDate,
-                            freeMaintMonths: 6,
+                            isCompanionMaintenance: false,
+                            maintenanceReason: 'renewal',
+                            freeMaintMonths: 0,
                             expiryDate: dates.maintEnd,
                             ...dates,
                           }));
                         }}
-                        className={`py-1.5 px-2 rounded-lg border transition ${
-                          isComp
-                            ? 'bg-amber-500 text-current border-amber-500'
+                        className={`py-2 px-2 rounded-lg border transition ${
+                          maintReason === 'renewal'
+                            ? 'bg-amber-500 text-slate-950 border-amber-500 font-black'
                             : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
                         }`}
                       >
-                        ملازم لعقد تركيب (6 شهور مجانية)
+                        تجديد بعد انتهاء المدة الأساسية
                       </button>
                       <button
                         type="button"
@@ -4656,62 +4598,35 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           setState((prev) => ({
                             ...prev,
                             isCompanionMaintenance: false,
+                            maintenanceReason: 'external',
                             freeMaintMonths: 0,
                             linkedInstallContract: '',
                             expiryDate: dates.maintEnd,
                             ...dates,
                           }));
                         }}
-                        className={`py-1.5 px-2 rounded-lg border transition ${
-                          !isComp
-                            ? 'bg-amber-500 text-current border-amber-500'
+                        className={`py-2 px-2 rounded-lg border transition ${
+                          maintReason === 'external'
+                            ? 'bg-amber-500 text-slate-950 border-amber-500 font-black'
                             : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
                         }`}
                       >
-                        عقد صيانة سنوي مستقل
+                        عميل بدون تركيب سابق لدينا
                       </button>
                     </div>
 
-                    {isComp && (
-                      <div className="grid grid-cols-3 gap-2 text-xs">
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-300 mb-1">رقم عقد التركيب</label>
-                          <input
-                            type="text"
-                            value={state.linkedInstallContract || ''}
-                            placeholder="RW-2026-0100"
-                            onChange={(e) => updateField('linkedInstallContract', e.target.value)}
-                            className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-amber-300 font-mono text-[11px] focus:outline-none focus:border-amber-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-300 mb-1">تاريخ التشغيل</label>
-                          <input
-                            type="date"
-                            value={instDate}
-                            onChange={(e) => {
-                              const nextInst = e.target.value;
-                              const dates = recalcMaintDates(nextInst, freeM);
-                              setState((prev) => ({ ...prev, installationDate: nextInst, expiryDate: dates.maintEnd, ...dates }));
-                            }}
-                            className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px] focus:outline-none focus:border-amber-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-300 mb-1">شهور مجانية</label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={24}
-                            value={freeM}
-                            onChange={(e) => {
-                              const nextFree = Math.max(0, parseInt(e.target.value, 10) || 0);
-                              const dates = recalcMaintDates(instDate, nextFree);
-                              setState((prev) => ({ ...prev, freeMaintMonths: nextFree, expiryDate: dates.maintEnd, ...dates }));
-                            }}
-                            className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono text-[11px] focus:outline-none focus:border-amber-500"
-                          />
-                        </div>
+                    {maintReason === 'renewal' && (
+                      <div className="text-xs">
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          مرجع عقد التوريد والتركيب السابق (للتجديد)
+                        </label>
+                        <input
+                          type="text"
+                          value={state.linkedInstallContract || ''}
+                          placeholder="RW-2026-0100"
+                          onChange={(e) => updateField('linkedInstallContract', e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-amber-300 font-mono text-[11px] focus:outline-none focus:border-amber-500"
+                        />
                       </div>
                     )}
 
@@ -5886,7 +5801,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                         onClick={() => handleApplyReminderTemplate(tpl.id)}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
                           reminderDraft.templateKey === tpl.id
-                            ? 'bg-amber-500 text-current'
+                            ? 'bg-amber-500 text-slate-950'
                             : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
                         }`}
                       >
@@ -6216,7 +6131,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsScheduleModalOpen(false)}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current font-black"
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black"
               >
                 حفظ وإغلاق
               </button>

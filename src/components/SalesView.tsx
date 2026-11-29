@@ -1,30 +1,52 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Client, Currency, Invoice, OfficialCurrencyCode } from '../types';
-import { FileText, Plus, Printer, Share2, X, CheckCircle2, AlertTriangle, Copy, ExternalLink, Coins } from 'lucide-react';
+import { Client, Currency, DailySale, Invoice, OfficialCurrencyCode } from '../types';
+import {
+  FileText,
+  Plus,
+  Printer,
+  Share2,
+  X,
+  CheckCircle2,
+  AlertTriangle,
+  Copy,
+  ExternalLink,
+  Coins,
+  Edit3,
+  Ban,
+  Trash2,
+} from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import {
   CURRENCY_META,
   convertDisplayToIls,
+  convertIlsToDisplay,
   formatMoney as formatMoneyWithSettings,
   getCurrencySymbol,
   getStoredExchangeRates,
   resolveCurrencySettings,
 } from '../utils/settings';
 import { buildWhatsAppUrl } from '../utils/whatsapp';
+import { getNextInvoiceNumber } from '../utils/invoiceNumber';
 
 interface SalesViewProps {
   invoices: Invoice[];
+  dailySales?: DailySale[];
   clients?: Client[];
   currencies?: Currency[];
   onAddInvoice: (inv: Invoice) => void;
+  onUpdateInvoice?: (inv: Invoice) => void;
+  onCancelInvoice?: (id: string, reason: string) => void;
   onUpdateInvoiceStatus?: (id: string, status: Invoice['status']) => void;
 }
 
 export const SalesView: React.FC<SalesViewProps> = ({
   invoices,
+  dailySales = [],
   clients = [],
   currencies = [],
   onAddInvoice,
+  onUpdateInvoice,
+  onCancelInvoice,
   onUpdateInvoiceStatus,
 }) => {
   const { settings } = useAppSettings();
@@ -34,6 +56,26 @@ export const SalesView: React.FC<SalesViewProps> = ({
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [waPanelOpen, setWaPanelOpen] = useState(false);
   const [waPhone, setWaPhone] = useState('');
+
+  // Edit & Cancel modal states
+  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [editInvForm, setEditInvForm] = useState<{
+    clientId: string;
+    clientName: string;
+    issueDate: string;
+    dueDate: string;
+    notes: string;
+    items: { description: string; qty: number; priceDisplay: number }[];
+  }>({
+    clientId: '',
+    clientName: '',
+    issueDate: '',
+    dueDate: '',
+    notes: '',
+    items: [],
+  });
+  const [cancelTarget, setCancelTarget] = useState<Invoice | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
 
   useEffect(() => {
     setInvoiceCurrency(settings.officialCurrency);
@@ -58,7 +100,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
     clientName: '',
     projectName: '',
     amount: 12000,
-    dueDate: new Date().toISOString().split('T')[0]
+    dueDate: new Date().toISOString().split('T')[0],
   });
 
   const openInvoicePreview = (inv: Invoice) => {
@@ -75,6 +117,14 @@ export const SalesView: React.FC<SalesViewProps> = ({
     const itemsSummary = inv.items
       .map((it, idx) => `${idx + 1}. ${it.description} (${it.qty} × ${formatMoney(it.price)})`)
       .join('\n');
+    const statusText =
+      inv.status === 'paid'
+        ? 'مدفوعة بالكامل'
+        : inv.status === 'partial'
+        ? 'مدفوعة جزئياً'
+        : inv.status === 'canceled'
+        ? 'ملغاة / مرتجع'
+        : 'غير مدفوعة';
     return [
       `*${settings.companyNameAr}*`,
       `فاتورة ضريبية رقم: ${inv.invoiceNumber} (${invoiceCurrency})`,
@@ -86,7 +136,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
       `الصافي قبل الضريبة: ${formatMoney(inv.subTotal)}`,
       `ضريبة القيمة المضافة (${settings.vatRate}%): ${formatMoney(inv.taxAmount)}`,
       `*الإجمالي المستحق: ${formatMoney(inv.totalAmount)}*`,
-      `الحالة: ${inv.status === 'paid' ? 'مدفوعة بالكامل' : inv.status === 'partial' ? 'مدفوعة جزئياً' : 'غير مدفوعة'}`,
+      `الحالة: ${statusText}`,
     ].join('\n');
   };
 
@@ -103,7 +153,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
     const invoice: Invoice = {
       id: `inv-${Date.now()}`,
-      invoiceNumber: `INV-2026-00${invoices.length + 1}`,
+      invoiceNumber: getNextInvoiceNumber(dailySales, invoices),
       clientId: matchedClient?.id || undefined,
       clientName: newInv.clientName,
       issueDate: new Date().toISOString().split('T')[0],
@@ -113,8 +163,13 @@ export const SalesView: React.FC<SalesViewProps> = ({
       totalAmount: totalInIls,
       status: 'unpaid',
       items: [
-        { description: `عقد توريد وتركيب منظومة طاقة شمسية - ${newInv.projectName}`, qty: 1, price: Number(subTotal.toFixed(2)), total: Number(subTotal.toFixed(2)) }
-      ]
+        {
+          description: `عقد توريد وتركيب منظومة طاقة شمسية - ${newInv.projectName}`,
+          qty: 1,
+          price: Number(subTotal.toFixed(2)),
+          total: Number(subTotal.toFixed(2)),
+        },
+      ],
     };
 
     onAddInvoice(invoice);
@@ -124,13 +179,109 @@ export const SalesView: React.FC<SalesViewProps> = ({
       clientName: '',
       projectName: '',
       amount: 12000,
-      dueDate: new Date().toISOString().split('T')[0]
+      dueDate: new Date().toISOString().split('T')[0],
     });
+  };
+
+  const openEditInvoiceModal = (inv: Invoice) => {
+    if (inv.status === 'canceled') return;
+    setEditingInvoice(inv);
+    setEditInvForm({
+      clientId: inv.clientId || '',
+      clientName: inv.clientName,
+      issueDate: inv.issueDate,
+      dueDate: inv.dueDate,
+      notes: inv.notes || '',
+      items:
+        inv.items.length > 0
+          ? inv.items.map((it) => ({
+              description: it.description,
+              qty: it.qty,
+              priceDisplay: convertIlsToDisplay(it.price, invoiceCurrencySettings),
+            }))
+          : [
+              {
+                description: 'توريد وتركيب منظومة طاقة شمسية',
+                qty: 1,
+                priceDisplay: convertIlsToDisplay(inv.subTotal, invoiceCurrencySettings),
+              },
+            ],
+    });
+  };
+
+  const editSummary = useMemo(() => {
+    const vatRate = (settings.vatRate || 0) / 100;
+    const subTotalIls = editInvForm.items.reduce((sum, it) => {
+      const unitIls = convertDisplayToIls(Number(it.priceDisplay) || 0, invoiceCurrencySettings);
+      return sum + (Number(it.qty) || 0) * unitIls;
+    }, 0);
+    const taxIls = Number((subTotalIls * vatRate).toFixed(2));
+    const totalIls = Number((subTotalIls + taxIls).toFixed(2));
+    return {
+      subTotalIls: Number(subTotalIls.toFixed(2)),
+      taxIls,
+      totalIls,
+    };
+  }, [editInvForm.items, settings.vatRate, invoiceCurrencySettings]);
+
+  const handleSaveEditInvoice = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingInvoice || !onUpdateInvoice) return;
+
+    const matchedClient =
+      clients.find((c) => c.id === editInvForm.clientId) ||
+      clients.find((c) => c.name.trim().toLowerCase() === editInvForm.clientName.trim().toLowerCase());
+
+    const mappedItems = editInvForm.items.map((it) => {
+      const priceIls = convertDisplayToIls(Number(it.priceDisplay) || 0, invoiceCurrencySettings);
+      const qty = Math.max(0, Number(it.qty) || 0);
+      return {
+        description: it.description.trim() || 'بند فاتورة',
+        qty,
+        price: Number(priceIls.toFixed(2)),
+        total: Number((qty * priceIls).toFixed(2)),
+      };
+    });
+
+    const updated: Invoice = {
+      ...editingInvoice,
+      clientId: matchedClient?.id || editInvForm.clientId || undefined,
+      clientName: editInvForm.clientName.trim(),
+      issueDate: editInvForm.issueDate || editingInvoice.issueDate,
+      dueDate: editInvForm.dueDate || editingInvoice.dueDate,
+      notes: editInvForm.notes.trim() || undefined,
+      items: mappedItems,
+      subTotal: editSummary.subTotalIls,
+      taxAmount: editSummary.taxIls,
+      totalAmount: editSummary.totalIls,
+    };
+
+    onUpdateInvoice(updated);
+    if (selectedInvoice?.id === updated.id) {
+      setSelectedInvoice(updated);
+    }
+    setEditingInvoice(null);
+  };
+
+  const handleConfirmCancelInvoice = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTarget || !onCancelInvoice) return;
+    const reason = cancelReason.trim() || 'إلغاء الفاتورة / تراجع عن البيع';
+    onCancelInvoice(cancelTarget.id, reason);
+    if (selectedInvoice?.id === cancelTarget.id) {
+      setSelectedInvoice({
+        ...selectedInvoice,
+        status: 'canceled',
+        cancelReason: reason,
+        canceledAt: new Date().toISOString(),
+      });
+    }
+    setCancelTarget(null);
+    setCancelReason('');
   };
 
   return (
     <div className="space-y-6">
-      
       {/* Header */}
       <div className={`${selectedInvoice ? 'no-print ' : ''}bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg space-y-4`}>
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -139,7 +290,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
               <FileText className="w-6 h-6 text-amber-400" />
               المبيعات وعروض الأسعار والفوترة (Smart Invoicing & VAT)
             </h2>
-            <p className="text-xs text-slate-400 mt-1">إصدار الفواتير الضريبية المعتمدة، حساب القيمة المضافة {settings.vatRate}%، وتحويل العملات عند العرض والطباعة.</p>
+            <p className="text-xs text-slate-400 mt-1">
+              إصدار الفواتير الضريبية المعتمدة، تعديل البنود، أو إلغاء الفاتورة مع عكس الذمم والقيود تلقائياً.
+            </p>
           </div>
           <button
             onClick={() => setIsModalOpen(true)}
@@ -167,7 +320,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
                     onClick={() => setInvoiceCurrency(code)}
                     className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap tabular-nums ${
                       active
-                        ? 'bg-amber-500 text-current shadow-sm'
+                        ? 'bg-amber-500 text-slate-950 shadow-sm'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                     }`}
                   >
@@ -189,35 +342,65 @@ export const SalesView: React.FC<SalesViewProps> = ({
           <table className="w-full text-right text-sm text-slate-300">
             <thead className="text-xs text-slate-400 bg-slate-950/50 uppercase border-b border-slate-800">
               <tr>
-                <th className="px-5 py-3.5">رقم الفاتورة</th>
-                <th className="px-5 py-3.5">العميل</th>
-                <th className="px-5 py-3.5">تاريخ الإصدار</th>
-                <th className="px-5 py-3.5">تاريخ الاستحقاق</th>
-                <th className="px-5 py-3.5">المبلغ الإجمالي (شامل الضريبة)</th>
-                <th className="px-5 py-3.5">الحالة</th>
-                <th className="px-5 py-3.5 text-center">الإجراءات</th>
+                <th className="px-4 py-3.5">رقم الفاتورة</th>
+                <th className="px-4 py-3.5">العميل</th>
+                <th className="px-4 py-3.5">تاريخ الإصدار</th>
+                <th className="px-4 py-3.5">تاريخ الاستحقاق</th>
+                <th className="px-4 py-3.5">المبلغ الإجمالي (شامل الضريبة)</th>
+                <th className="px-4 py-3.5">الحالة</th>
+                <th className="px-4 py-3.5 text-center">الإجراءات</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {invoices.map((inv) => {
-                const statusBadge = 
-                  inv.status === 'paid' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' :
-                  inv.status === 'partial' ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' :
-                  'bg-red-500/20 text-red-400 border-red-500/30';
+                const isCanceled = inv.status === 'canceled';
+                const statusBadge =
+                  inv.status === 'paid'
+                    ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                    : inv.status === 'partial'
+                    ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                    : isCanceled
+                    ? 'bg-slate-700/40 text-slate-400 border-slate-600/40'
+                    : 'bg-red-500/20 text-red-400 border-red-500/30';
 
-                const statusLabel = 
-                  inv.status === 'paid' ? 'مدفوعة بالكامل' :
-                  inv.status === 'partial' ? 'مدفوعة جزئياً' : 'غير مدفوعة';
+                const statusLabel =
+                  inv.status === 'paid'
+                    ? 'مدفوعة بالكامل'
+                    : inv.status === 'partial'
+                    ? 'مدفوعة جزئياً'
+                    : isCanceled
+                    ? 'ملغاة / مرتجع'
+                    : 'غير مدفوعة';
 
                 return (
-                  <tr key={inv.id} className="hover:bg-slate-800/40 transition">
-                    <td className="px-5 py-4 font-mono font-bold text-amber-400">{inv.invoiceNumber}</td>
-                    <td className="px-5 py-4 text-white font-medium">{inv.clientName}</td>
-                    <td className="px-5 py-4 text-xs text-slate-300">{inv.issueDate}</td>
-                    <td className="px-5 py-4 text-xs text-slate-300">{inv.dueDate}</td>
-                    <td className="px-5 py-4 font-bold text-white font-mono">{formatMoney(inv.totalAmount)}</td>
-                    <td className="px-5 py-4">
-                      {onUpdateInvoiceStatus ? (
+                  <tr key={inv.id} className={`hover:bg-slate-800/40 transition ${isCanceled ? 'opacity-65' : ''}`}>
+                    <td className="px-4 py-4 font-mono font-bold text-amber-400 whitespace-nowrap">
+                      {inv.invoiceNumber}
+                    </td>
+                    <td className="px-4 py-4 text-white font-medium">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{inv.clientName}</span>
+                        {inv.editedAt && !isCanceled && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                            معدّلة
+                          </span>
+                        )}
+                      </div>
+                      {isCanceled && inv.cancelReason && (
+                        <div className="text-[10px] text-rose-300 mt-0.5">سبب الإلغاء: {inv.cancelReason}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-4 text-xs text-slate-300 font-mono whitespace-nowrap">{inv.issueDate}</td>
+                    <td className="px-4 py-4 text-xs text-slate-300 font-mono whitespace-nowrap">{inv.dueDate}</td>
+                    <td
+                      className={`px-4 py-4 font-bold font-mono tabular-nums whitespace-nowrap ${
+                        isCanceled ? 'line-through text-slate-400' : 'text-white'
+                      }`}
+                    >
+                      {formatMoney(inv.totalAmount)}
+                    </td>
+                    <td className="px-4 py-4">
+                      {onUpdateInvoiceStatus && !isCanceled ? (
                         <select
                           value={inv.status}
                           onChange={(e) => onUpdateInvoiceStatus(inv.id, e.target.value as Invoice['status'])}
@@ -229,22 +412,54 @@ export const SalesView: React.FC<SalesViewProps> = ({
                           <option value="unpaid">غير مدفوعة</option>
                         </select>
                       ) : (
-                        <span className={`text-xs px-2.5 py-1 rounded-full border ${statusBadge}`}>
+                        <span className={`text-xs px-2.5 py-1 rounded-full border whitespace-nowrap ${statusBadge}`}>
                           {statusLabel}
                         </span>
                       )}
                     </td>
-                    <td className="px-5 py-4 text-center">
-                      <button
-                        onClick={() => openInvoicePreview(inv)}
-                        className="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-xs font-medium transition inline-flex items-center gap-1.5"
-                      >
-                        <FileText className="w-3.5 h-3.5" /> معاينة الفاتورة
-                      </button>
+                    <td className="px-4 py-4 text-center whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => openInvoicePreview(inv)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-xs font-medium transition inline-flex items-center gap-1"
+                        >
+                          <FileText className="w-3.5 h-3.5" /> معاينة
+                        </button>
+                        {!isCanceled && onUpdateInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => openEditInvoiceModal(inv)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-sky-300 hover:bg-slate-700 text-xs font-medium transition inline-flex items-center gap-1"
+                            title="تعديل الفاتورة"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" /> تعديل
+                          </button>
+                        )}
+                        {!isCanceled && onCancelInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCancelTarget(inv);
+                              setCancelReason('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 border border-rose-500/35 text-xs font-medium transition inline-flex items-center gap-1"
+                            title="إلغاء الفاتورة / تراجع عن البيع"
+                          >
+                            <Ban className="w-3.5 h-3.5" /> إلغاء
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
               })}
+              {invoices.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-xs text-slate-400">
+                    لا توجد فواتير ضريبية مسجلة حالياً.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -254,7 +469,6 @@ export const SalesView: React.FC<SalesViewProps> = ({
       {selectedInvoice && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0">
           <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-2xl w-full shadow-2xl p-6 space-y-6 print:border-slate-300 print:shadow-none print:max-w-none print:bg-white print:text-slate-900">
-            
             {/* Invoice Header inside modal */}
             <div className="flex items-center justify-between border-b border-slate-800 pb-4 print:border-slate-300">
               <div>
@@ -268,6 +482,16 @@ export const SalesView: React.FC<SalesViewProps> = ({
                 <p className="text-xs text-slate-400 print:text-slate-600">التاريخ: {selectedInvoice.issueDate}</p>
               </div>
             </div>
+
+            {selectedInvoice.status === 'canceled' && (
+              <div className="bg-rose-950/40 border border-rose-500/45 rounded-xl px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2 print:bg-rose-50 print:text-rose-800 print:border-rose-300">
+                <Ban className="w-4 h-4 shrink-0" />
+                <span>
+                  هذه الفاتورة <strong>ملغاة / مرتجعة</strong>
+                  {selectedInvoice.cancelReason ? ` — السبب: ${selectedInvoice.cancelReason}` : ''}
+                </span>
+              </div>
+            )}
 
             {/* Direct Invoice Currency Switcher (Preview & Print) */}
             <div className="no-print bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -283,7 +507,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
                     onClick={() => setInvoiceCurrency(code)}
                     className={`px-2.5 py-1 rounded-lg font-bold transition tabular-nums ${
                       invoiceCurrency === code
-                        ? 'bg-amber-500 text-current'
+                        ? 'bg-amber-500 text-slate-950'
                         : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
                     }`}
                   >
@@ -297,9 +521,13 @@ export const SalesView: React.FC<SalesViewProps> = ({
             <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 text-xs space-y-1 print:bg-slate-50 print:border-slate-300 print:text-slate-800">
               <p><strong className="text-white print:text-slate-900">إلى العميل:</strong> {selectedInvoice.clientName}</p>
               <p><strong className="text-white print:text-slate-900">تاريخ الاستحقاق:</strong> {selectedInvoice.dueDate}</p>
+              {selectedInvoice.notes && (
+                <p><strong className="text-white print:text-slate-900">ملاحظات:</strong> {selectedInvoice.notes}</p>
+              )}
               {invoiceCurrency !== 'ILS' && (
                 <p className="font-mono text-[11px] text-amber-300 print:text-slate-600 tabular-nums">
-                  سعر الصرف المعتمد: 1 {invoiceCurrency} = {invoiceCurrency === 'USD' ? exchangeRates.ilsPerUsd : exchangeRates.ilsPerJod} ₪
+                  سعر الصرف المعتمد: 1 {invoiceCurrency} ={' '}
+                  {invoiceCurrency === 'USD' ? exchangeRates.ilsPerUsd : exchangeRates.ilsPerJod} ₪
                 </p>
               )}
             </div>
@@ -321,7 +549,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
                       <td className="p-3 text-white print:text-slate-900">{item.description}</td>
                       <td className="p-3 tabular-nums">{item.qty}</td>
                       <td className="p-3 font-mono tabular-nums">{formatMoney(item.price)}</td>
-                      <td className="p-3 font-bold font-mono text-amber-400 print:text-slate-900 tabular-nums">{formatMoney(item.total)}</td>
+                      <td className="p-3 font-bold font-mono text-amber-400 print:text-slate-900 tabular-nums">
+                        {formatMoney(item.total)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -340,7 +570,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
               </div>
               <div className="flex justify-between text-white print:text-slate-900 font-bold text-sm pt-2 border-t border-slate-800 print:border-slate-300">
                 <span>المبلغ الإجمالي المستحق ({invoiceCurrency}):</span>
-                <span className="font-mono text-amber-400 print:text-slate-900 tabular-nums">{formatMoney(selectedInvoice.totalAmount)}</span>
+                <span className="font-mono text-amber-400 print:text-slate-900 tabular-nums">
+                  {formatMoney(selectedInvoice.totalAmount)}
+                </span>
               </div>
             </div>
 
@@ -401,8 +633,29 @@ export const SalesView: React.FC<SalesViewProps> = ({
             )}
 
             {/* Actions */}
-            <div className="no-print flex flex-wrap items-center justify-end gap-3 pt-2">
-              {onUpdateInvoiceStatus && selectedInvoice.status !== 'paid' && (
+            <div className="no-print flex flex-wrap items-center justify-end gap-2.5 pt-2">
+              {selectedInvoice.status !== 'canceled' && onUpdateInvoice && (
+                <button
+                  type="button"
+                  onClick={() => openEditInvoiceModal(selectedInvoice)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 text-sky-300 hover:bg-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
+                >
+                  <Edit3 className="w-4 h-4" /> تعديل الفاتورة
+                </button>
+              )}
+              {selectedInvoice.status !== 'canceled' && onCancelInvoice && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCancelTarget(selectedInvoice);
+                    setCancelReason('');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/35 hover:bg-rose-500/25 font-bold text-xs flex items-center gap-1.5 transition"
+                >
+                  <Ban className="w-4 h-4" /> إلغاء / مرتجع
+                </button>
+              )}
+              {onUpdateInvoiceStatus && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'canceled' && (
                 <button
                   onClick={() => {
                     onUpdateInvoiceStatus(selectedInvoice.id, 'paid');
@@ -433,7 +686,6 @@ export const SalesView: React.FC<SalesViewProps> = ({
                 إغلاق
               </button>
             </div>
-
           </div>
         </div>
       )}
@@ -500,7 +752,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">المبلغ الإجمالي (شامل الضريبة {settings.vatRate}%) ({currencySymbol})</label>
+                <label className="block text-slate-300 font-medium mb-1">
+                  المبلغ الإجمالي (شامل الضريبة {settings.vatRate}%) ({currencySymbol})
+                </label>
                 <input
                   type="number"
                   step="any"
@@ -547,6 +801,239 @@ export const SalesView: React.FC<SalesViewProps> = ({
         </div>
       )}
 
+      {/* Edit Invoice Modal */}
+      {editingInvoice && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-sky-500/40 rounded-2xl max-w-2xl w-full shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">تعديل الفاتورة الضريبية</h3>
+                <span className="text-xs font-mono text-amber-400">{editingInvoice.invoiceNumber}</span>
+              </div>
+              <button type="button" onClick={() => setEditingInvoice(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditInvoice} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">اسم العميل</label>
+                  <input
+                    type="text"
+                    required
+                    value={editInvForm.clientName}
+                    onChange={(e) => setEditInvForm({ ...editInvForm, clientName: e.target.value, clientId: '' })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">تاريخ الإصدار</label>
+                  <input
+                    type="date"
+                    required
+                    value={editInvForm.issueDate}
+                    onChange={(e) => setEditInvForm({ ...editInvForm, issueDate: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">تاريخ الاستحقاق</label>
+                  <input
+                    type="date"
+                    required
+                    value={editInvForm.dueDate}
+                    onChange={(e) => setEditInvForm({ ...editInvForm, dueDate: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-200">بنود الفاتورة ({currencySymbol} قبل الضريبة)</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditInvForm((prev) => ({
+                        ...prev,
+                        items: [...prev.items, { description: '', qty: 1, priceDisplay: 0 }],
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 font-bold flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> إضافة بند
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {editInvForm.items.map((it, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-12 gap-2 items-center bg-slate-950/70 p-2 rounded-xl border border-slate-800"
+                    >
+                      <input
+                        type="text"
+                        required
+                        value={it.description}
+                        onChange={(e) =>
+                          setEditInvForm((prev) => ({
+                            ...prev,
+                            items: prev.items.map((row, i) => (i === idx ? { ...row, description: e.target.value } : row)),
+                          }))
+                        }
+                        placeholder="وصف البند"
+                        className="col-span-6 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                      />
+                      <input
+                        type="number"
+                        step="any"
+                        min={0}
+                        required
+                        value={it.qty}
+                        onChange={(e) =>
+                          setEditInvForm((prev) => ({
+                            ...prev,
+                            items: prev.items.map((row, i) => (i === idx ? { ...row, qty: Number(e.target.value) } : row)),
+                          }))
+                        }
+                        placeholder="الكمية"
+                        className="col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono text-center"
+                      />
+                      <input
+                        type="number"
+                        step="any"
+                        min={0}
+                        required
+                        value={it.priceDisplay}
+                        onChange={(e) =>
+                          setEditInvForm((prev) => ({
+                            ...prev,
+                            items: prev.items.map((row, i) =>
+                              i === idx ? { ...row, priceDisplay: Number(e.target.value) } : row
+                            ),
+                          }))
+                        }
+                        placeholder="السعر"
+                        className="col-span-3 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono text-center"
+                      />
+                      <button
+                        type="button"
+                        disabled={editInvForm.items.length <= 1}
+                        onClick={() =>
+                          setEditInvForm((prev) => ({
+                            ...prev,
+                            items: prev.items.filter((_, i) => i !== idx),
+                          }))
+                        }
+                        className="col-span-1 p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 disabled:opacity-30 flex items-center justify-center"
+                        title="حذف البند"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">ملاحظات الفاتورة</label>
+                <input
+                  type="text"
+                  value={editInvForm.notes}
+                  onChange={(e) => setEditInvForm({ ...editInvForm, notes: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  placeholder="ملاحظات التعديل أو شروط السداد..."
+                />
+              </div>
+
+              <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-1 text-xs font-mono tabular-nums">
+                <div className="flex justify-between text-slate-300">
+                  <span>الصافي قبل الضريبة:</span>
+                  <span>{formatMoney(editSummary.subTotalIls)}</span>
+                </div>
+                <div className="flex justify-between text-slate-300">
+                  <span>الضريبة ({settings.vatRate}%):</span>
+                  <span>{formatMoney(editSummary.taxIls)}</span>
+                </div>
+                <div className="flex justify-between text-amber-400 font-black pt-1 border-t border-slate-800">
+                  <span>الإجمالي الجديد:</span>
+                  <span>{formatMoney(editSummary.totalIls)}</span>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingInvoice(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300"
+                >
+                  تراجع
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-sky-500 text-slate-950 font-bold hover:bg-sky-400"
+                >
+                  حفظ تعديلات الفاتورة
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Cancel Invoice Modal ("بطلنا بايعين") */}
+      {cancelTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-lg font-bold text-rose-300 flex items-center gap-2">
+                <Ban className="w-5 h-5" />
+                إلغاء الفاتورة / مرتجع بيع
+              </h3>
+              <button type="button" onClick={() => setCancelTarget(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-rose-950/30 border border-rose-500/30 rounded-xl p-3 text-xs text-slate-200">
+              سيتم إلغاء الفاتورة <strong className="font-mono text-amber-400">{cancelTarget.invoiceNumber}</strong> للعميل{' '}
+              <strong>{cancelTarget.clientName}</strong> بقيمة{' '}
+              <strong className="font-mono text-rose-300">{formatMoney(cancelTarget.totalAmount)}</strong> وعكس رصيد الذمم
+              والقيد المحاسبي الخاص بها.
+            </div>
+
+            <form onSubmit={handleConfirmCancelInvoice} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">سبب الإلغاء / التراجع عن البيع</label>
+                <input
+                  type="text"
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="مثال: تراجع العميل / إلغاء الاتفاق..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCancelTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300"
+                >
+                  إبقاء الفاتورة
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold"
+                >
+                  تأكيد إلغاء الفاتورة
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

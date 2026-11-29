@@ -58,20 +58,7 @@ export const initialPartners: Partner[] = [
   },
 ];
 
-export const initialPartnerMovements: PartnerMovement[] = [
-  {
-    id: 'pm-1',
-    date: '2026-11-27',
-    partnerId: 'part-2',
-    partnerName: 'م. عز الدين بدارين',
-    type: 'expense_paid_by_partner',
-    fundAccount: 'partner_pocket',
-    amount: 350,
-    description: 'دفع أجرة نقل ألواح Jinko 720W ومعدات Deye لموقع الخليل من حسابه الشخصي',
-    relatedExpenseId: 'exp-1',
-    recordedBy: 'م. عز الدين بدارين',
-  },
-];
+export const initialPartnerMovements: PartnerMovement[] = [];
 
 export const initialCurrencies: Currency[] = [
   { code: 'ILS', name: 'شيكل إسرائيلي جديد (الرسمية)', symbol: '₪', rateToUSD: 3.65 },
@@ -79,17 +66,7 @@ export const initialCurrencies: Currency[] = [
   { code: 'JOD', name: 'دينار أردني', symbol: 'د.أ', rateToUSD: 0.71 },
 ];
 
-export const initialClients: Client[] = [
-  {
-    id: 'cli-1',
-    name: 'أبو محمد منير الكومي',
-    phone: '0590000000',
-    email: 'client@alrawafid.ps',
-    address: 'الخليل - المنطقة الصناعية',
-    balance: 18500,
-    clientType: 'commercial',
-  },
-];
+export const initialClients: Client[] = [];
 
 export const DEFAULT_CONTRACT_SUPPLIERS: ContractSupplierDirectoryItem[] = [
   { id: 'sup-jinko-agent', name: 'وكيل Jinko المعتمد - الخليل', companyName: 'شركة وكيل Jinko للطاقة - الخليل', contactPerson: 'قسم مبيعات الوكيل', phone: '0590000101', term: 'cheque', days: 60 },
@@ -109,7 +86,7 @@ export const initialSuppliers: Supplier[] = [
     contactPerson: 'قسم مبيعات الوكيل',
     phone: '0590000101',
     email: 'jinko@hebron-energy.ps',
-    balance: 5320,
+    balance: 0,
     country: 'فلسطين - الخليل',
     paymentTerm: 'cheque',
     paymentDays: 60,
@@ -133,7 +110,7 @@ export const initialSuppliers: Supplier[] = [
     contactPerson: 'مهندس مشاريع الرياح',
     phone: '0590000103',
     email: 'wind@horizons.ps',
-    balance: 4200,
+    balance: 0,
     country: 'فلسطين',
     paymentTerm: 'cheque',
     paymentDays: 90,
@@ -145,7 +122,7 @@ export const initialSuppliers: Supplier[] = [
     contactPerson: 'إدارة توزيع Deye',
     phone: '0590000104',
     email: 'deye@rawafed.ps',
-    balance: 18100,
+    balance: 0,
     country: 'فلسطين - الخليل',
     paymentTerm: 'cheque',
     paymentDays: 60,
@@ -157,7 +134,7 @@ export const initialSuppliers: Supplier[] = [
     contactPerson: 'قسم الحماية والقواطع',
     phone: '0590000105',
     email: 'breakers@industrial.ps',
-    balance: 350,
+    balance: 0,
     country: 'فلسطين',
     paymentTerm: 'cheque',
     paymentDays: 30,
@@ -169,7 +146,7 @@ export const initialSuppliers: Supplier[] = [
     contactPerson: 'فني اللوحات الرئيسية',
     phone: '0590000106',
     email: 'boards@electric.ps',
-    balance: 950,
+    balance: 0,
     country: 'فلسطين - الخليل',
     paymentTerm: 'cheque',
     paymentDays: 45,
@@ -301,45 +278,38 @@ export const CONTRACT_CURRENCY_META: Record<ContractCurrencyCode, { symbol: stri
 };
 
 export const DEFAULT_CONTRACT_STATE: ContractState = {
-  contractType: 'supply',
+  contractType: 'turnkey',
   currency: 'ILS',
   copies: 2,
-  contractNumber: 'RWF-2026-104',
-  contractDate: '2026-11-27',
+  contractNumber: 'RWF-2026-001',
+  contractDate: new Date().toISOString().split('T')[0],
   signingLocation: 'الخليل - فلسطين',
-  clientName: 'أبو محمد منير الكومي',
-  clientId: '904512873',
-  clientPhone: '0590000000',
-  clientAddress: 'الخليل - المنطقة الصناعية',
+  clientName: '',
+  clientId: '',
+  clientPhone: '',
+  clientAddress: 'الخليل - فلسطين',
   visitsPerYear: 4,
-  installationDate: '2026-12-01',
+  installationDate: new Date().toISOString().split('T')[0],
   freeMaintMonths: 6,
-  isCompanionMaintenance: true,
+  isCompanionMaintenance: false,
   linkedInstallContract: '',
-  annualMaintFee: 1800,
-  maintStart: '2027-06-01',
-  maintEnd: '2028-06-01',
-  maintRenew: '2028-05-02',
-  mountingSurface: 'supply_only',
+  annualMaintFee: 0,
+  maintStart: '',
+  maintEnd: '',
+  maintRenew: '',
+  mountingSurface: 'concrete_roof',
   cableDistanceMeters: 20,
   clientCashPercent: 50,
   targetMarginPercent: 18,
   laborCost: 0,
   includeAppendix2: false,
   appendix2Items: [],
-  contractTotal: 36000,
+  contractTotal: 0,
   taxMode: 'inclusive',
-  downPayment: 18000,
-  installmentsCount: 3,
-  paymentNotes: 'دفعة أولى نقداً عند التوقيع، والباقي بموجب شيكات بنكية شهرية متتالية',
-  selectedItems: [
-    { eqId: 'eq-inv-deye-12kw', qty: 1, supplierId: 'sup-deye-main' },
-    { eqId: 'eq-solar-jinko-720', qty: 14, supplierId: 'sup-jinko-agent' },
-    { eqId: 'eq-wind-turbine-3kw', qty: 1, supplierId: 'sup-wind-horizons' },
-    { eqId: 'eq-bat-deye-16', qty: 2, supplierId: 'sup-deye-main' },
-    { eqId: 'eq-brk-dc-1000v', qty: 1, supplierId: 'sup-breakers-ind' },
-    { eqId: 'eq-brk-ats', qty: 1, supplierId: 'sup-panels-board' },
-  ],
+  downPayment: 0,
+  installmentsCount: 1,
+  paymentNotes: 'دفعة أولى عند التوقيع، والباقي وفق جدول السداد المتفق عليه.',
+  selectedItems: [],
 };
 
 export const initialSolarSystems: SolarSystemPackage[] = [
@@ -361,75 +331,15 @@ export const initialSolarSystems: SolarSystemPackage[] = [
   },
 ];
 
-export const initialChecks: CheckRecord[] = [
-  {
-    id: 'chk-1',
-    checkNumber: 'CHK-99201',
-    bankName: 'بنك فلسطين',
-    amount: 6166,
-    dueDate: '2026-12-27',
-    drawerName: 'أبو محمد منير الكومي',
-    type: 'incoming',
-    status: 'pending',
-    notes: 'قسط أول - عقد RWF-2026-104',
-  },
-];
+export const initialChecks: CheckRecord[] = [];
 
-export const initialTickets: MaintenanceTicket[] = [
-  {
-    id: 'tkt-1',
-    clientName: 'أبو محمد منير الكومي',
-    clientPhone: '0590000000',
-    systemInfo: 'منظومة هجينة Deye 12kW + Jinko 720W + توربين رياح 3kW',
-    issueDescription: 'زيارة متابعة دورية وفحص برمجيات العاكس ومنظم الشحن (Check List).',
-    status: 'open',
-    priority: 'normal',
-    date: '2026-11-28',
-    technician: 'م. مالك حريبات',
-  },
-];
+export const initialTickets: MaintenanceTicket[] = [];
 
-export const initialPayrolls: TechnicianPayroll[] = [
-  {
-    id: 'pay-1',
-    technicianName: 'م. مالك حريبات',
-    projectName: 'مشروع أبو محمد منير الكومي (الخليل)',
-    amount: 1500,
-    date: '2026-11-27',
-    status: 'paid',
-  },
-];
+export const initialPayrolls: TechnicianPayroll[] = [];
 
-export const initialExpenses: ExpenseRecord[] = [
-  {
-    id: 'exp-1',
-    date: '2026-11-27',
-    category: 'transport',
-    amount: 350,
-    description: 'نقل ألواح Jinko 720W ومعدات Deye لموقع الخليل - المنطقة الصناعية',
-    paymentMethod: 'cash',
-    recordedBy: 'م. عز الدين بدارين',
-    paidSource: 'partner',
-    paidByPartnerId: 'part-2',
-    paidByPartnerName: 'م. عز الدين بدارين',
-  },
-];
+export const initialExpenses: ExpenseRecord[] = [];
 
-export const initialDailySales: DailySale[] = [
-  {
-    id: 'sale-1',
-    date: '2026-11-27',
-    invoiceNumber: 'RWF-2026-104',
-    clientName: 'أبو محمد منير الكومي',
-    projectName: 'عقد توريد منظومة شمسية ورياح 12kW - الخليل',
-    amount: 38500,
-    tax: 0,
-    paymentMethod: 'check',
-    status: 'partial',
-    salesRep: 'م. عز الدين بدارين',
-    collectedTo: 'bank',
-  },
-];
+export const initialDailySales: DailySale[] = [];
 
 export const initialProducts: Product[] = [
   // 1. Solar Panels
@@ -1151,132 +1061,11 @@ export const initialProducts: Product[] = [
   },
 ];
 
-export const initialProjects: Project[] = [
-  {
-    id: 'proj-1',
-    clientId: 'cli-1',
-    clientName: 'أبو محمد منير الكومي',
-    clientPhone: '0590000000',
-    clientAddress: 'الخليل - المنطقة الصناعية',
-    projectName: 'عقد RWF-2026-104 — نظام طاقة شمسية ورياح (Deye 12kW + Jinko + 3kW رياح)',
-    status: 'active',
-    totalContractValue: 38500,
-    startDate: '2026-11-27',
-    assignedEngineer: 'م. مالك حريبات',
-    materials: [],
-    milestones: [
-      {
-        id: 'ms-1',
-        title: 'الدفعة الأولى عند التوقيع',
-        amount: 20000,
-        dueDate: '2026-11-27',
-        status: 'paid',
-        paymentMethod: 'cash',
-      },
-      {
-        id: 'ms-2',
-        title: '3 أقساط بنكية متتالية',
-        amount: 18500,
-        dueDate: '2026-12-27',
-        status: 'pending',
-        paymentMethod: 'check',
-      },
-    ],
-    sitePhotos: [],
-    notes: 'عقد رقم RWF-2026-104 - الخليل - المنطقة الصناعية',
-  },
-];
+export const initialProjects: Project[] = [];
 
-export const initialInvoices: Invoice[] = [
-  {
-    id: 'inv-1',
-    invoiceNumber: 'RWF-2026-104',
-    projectId: 'proj-1',
-    clientName: 'أبو محمد منير الكومي',
-    issueDate: '2026-11-27',
-    dueDate: '2026-12-27',
-    subTotal: 38500,
-    taxAmount: 0,
-    totalAmount: 38500,
-    status: 'partial',
-    items: [
-      {
-        description: 'توريد منظومة هجينة Deye 12kW + 14 لوح Jinko 720W + توربين رياح 3kW + بطاريتين 16kWh',
-        qty: 1,
-        price: 38500,
-        total: 38500,
-      },
-    ],
-  },
-];
+export const initialInvoices: Invoice[] = [];
 
-export const initialJournalEntries: JournalEntry[] = [
-  {
-    id: 'je-1',
-    date: '2026-11-27',
-    description: 'استلام دفعة أولى نقداً — عقد RWF-2026-104 (أبو محمد منير الكومي)',
-    debitAccount: 'الصندوق الرئيسي (1110)',
-    creditAccount: 'حساب العملاء - ذمم مدينة (1210)',
-    amount: 20000,
-  },
-];
+export const initialJournalEntries: JournalEntry[] = [];
 
-export const initialDailyGoals: DailyGoal[] = [
-  {
-    id: 'goal-1',
-    date: '2026-11-29',
-    dueDate: '2026-11-29',
-    deadline: '16:30',
-    title: 'إغلاق عرض سعر منظومة هجينة 10kW وتأكيد الدفعة الأولى',
-    assigneeName: 'م. عز الدين بدارين',
-    teamRole: 'sales',
-    category: 'sales_target',
-    targetValue: 25000,
-    unitLabel: '₪',
-    status: 'pending',
-    notes: 'متابعة عميل المنطقة الصناعية بالخليل قبل نهاية الدوام',
-  },
-  {
-    id: 'goal-2',
-    date: '2026-11-29',
-    dueDate: '2026-11-29',
-    deadline: '12:00',
-    title: 'فحص برمجيات عاكس Deye 12kW وتأريض الألواح لمشروع الكومي',
-    assigneeName: 'م. مالك حريبات',
-    teamRole: 'technician',
-    category: 'maintenance',
-    targetValue: 1,
-    unitLabel: 'زيارة',
-    status: 'achieved',
-    achievedAt: '2026-11-29T10:15:00Z',
-    notes: 'تم فحص التوصيلات وتحديث برمجيات الواي فاي بنجاح',
-  },
-  {
-    id: 'goal-3',
-    date: '2026-11-29',
-    dueDate: '2026-11-29',
-    deadline: '17:00',
-    title: 'تجهيز قواعد الألومنيوم وكوابل 6mm² لتركيب 14 لوح Jinko 720W',
-    assigneeName: 'فريق التركيب الميداني',
-    teamRole: 'technician',
-    category: 'installation',
-    targetValue: 14,
-    unitLabel: 'لوح',
-    status: 'pending',
-  },
-  {
-    id: 'goal-4',
-    date: '2026-11-29',
-    dueDate: '2026-11-29',
-    deadline: '14:00',
-    title: 'التواصل مع 3 عملاء مرشحين لعروض أنظمة الطاقة السكنية',
-    assigneeName: 'فريق المبيعات',
-    teamRole: 'sales',
-    category: 'follow_up',
-    targetValue: 3,
-    unitLabel: 'عملاء',
-    status: 'achieved',
-    achievedAt: '2026-11-29T11:30:00Z',
-  },
-];
+export const initialDailyGoals: DailyGoal[] = [];
 

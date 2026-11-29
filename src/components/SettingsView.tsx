@@ -1,7 +1,7 @@
-import React, { useRef, useState } from 'react';
-import { OfficialCurrencyCode, UserRole } from '../types';
+import React, { useMemo, useRef, useState } from 'react';
+import { ErpBackupSnapshot, OfficialCurrencyCode, UserRole } from '../types';
 import { useAppSettings } from '../contexts/SettingsContext';
-import { BOOTSTRAP_ADMIN_EMAIL, SHARED_WORKSPACE_ID, useAuth } from '../contexts/AuthContext';
+import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from '../contexts/AuthContext';
 import { CURRENCY_META } from '../utils/settings';
 import { THEME_OPTIONS } from './Navbar';
 import { RawafidLogo, OFFICIAL_LOGO_PATH } from './RawafidLogo';
@@ -31,10 +31,9 @@ import {
 } from 'lucide-react';
 import {
   BUILT_IN_WHATSAPP_TEMPLATES,
+  compressImageToDataUrl,
   ContractWhatsAppTemplate,
-  loadCustomWhatsAppTemplates,
   resolveSampleWhatsAppPreview,
-  saveCustomWhatsAppTemplates,
   WHATSAPP_DYNAMIC_VARIABLES,
 } from '../utils/contractWhatsAppFormatter';
 
@@ -54,29 +53,6 @@ const DEFAULT_ARABIC_WA_TEMPLATE_BODY = [
   'يرجى التكرم بمراجعة المرفقات، ويسعدنا تواصلكم على الرقم {هاتف_الشركة}.',
 ].join('\n');
 
-export interface ErpBackupSnapshot {
-  projects: any[];
-  clients: any[];
-  suppliers: any[];
-  ledgerEntries: any[];
-  products?: any[];
-  invoices?: any[];
-  dailySales?: any[];
-  expenses?: any[];
-  checks?: any[];
-  payrolls?: any[];
-  tickets?: any[];
-  solarSystems?: any[];
-  currencies?: any[];
-  partners?: any[];
-  partnerMovements?: any[];
-  savedContracts?: any[];
-  contractCatalog?: any[];
-  contractAttachments?: any[];
-  dailyGoals?: any[];
-  settings?: Record<string, any>;
-}
-
 interface SettingsViewProps {
   currentTheme: string;
   onThemeChange: (theme: string) => void;
@@ -88,7 +64,9 @@ interface SettingsViewProps {
   ) => void;
   onReseedMissingProducts?: () => number;
   onMigrateLocalToCloud?: () => Promise<{ uploadedCount: number }>;
+  onResetOperationalData?: () => Promise<void>;
   backupSnapshot?: ErpBackupSnapshot;
+  onRestoreBackupSnapshot?: (snapshot: Record<string, any>) => Promise<void>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -98,7 +76,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSyncPartnerFromManager,
   onReseedMissingProducts,
   onMigrateLocalToCloud,
+  onResetOperationalData,
   backupSnapshot,
+  onRestoreBackupSnapshot,
 }) => {
   const { settings, updateSettings, resetSettings } = useAppSettings();
   const {
@@ -113,9 +93,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } = useAuth();
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isMigrating, setIsMigrating] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const [savingUid, setSavingUid] = useState<string | null>(null);
-  const [waTemplates, setWaTemplates] = useState<ContractWhatsAppTemplate[]>(() =>
-    loadCustomWhatsAppTemplates()
+  const waTemplates: ContractWhatsAppTemplate[] = useMemo(
+    () => (Array.isArray(settings.customWaTemplates) ? settings.customWaTemplates : []),
+    [settings.customWaTemplates]
   );
   const [editingTplId, setEditingTplId] = useState<string | null>(null);
   const [tplName, setTplName] = useState('');
@@ -133,18 +117,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }, 4500);
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        updateSettings({ logoDataUrl: reader.result });
-        localStorage.setItem('rawafid_logo_v1', reader.result);
-        showNotice('تم تحديث شعار الشركة بنجاح وسينعكس في الشريط العلوي والعقود وعروض الأسعار.');
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageToDataUrl(file, 140000);
+      updateSettings({ logoDataUrl: compressed.dataUrl });
+      showNotice('تم ضغط وحفظ شعار الشركة سحابياً بنجاح وسينعكس في الشريط العلوي والعقود وعروض الأسعار.');
+    } catch {
+      showNotice('تعذر قراءة أو ضغط ملف الشعار.');
+    }
   };
 
   const handleManagerChange = (idx: number, field: 'name' | 'phone', val: string) => {
@@ -226,8 +209,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       nextList = [created, ...waTemplates];
       showNotice(`تم حفظ القالب المهني "${cleanName}" بنجاح ويمكن استخدامه الآن في العقود.`);
     }
-    setWaTemplates(nextList);
-    saveCustomWhatsAppTemplates(nextList);
+    updateSettings({ customWaTemplates: nextList });
     setEditingTplId(null);
     setTplName('');
     setTplDesc('');
@@ -251,8 +233,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleDeleteWaTemplate = (id: string) => {
     const nextList = waTemplates.filter((t) => t.id !== id);
-    setWaTemplates(nextList);
-    saveCustomWhatsAppTemplates(nextList);
+    updateSettings({ customWaTemplates: nextList });
     if (editingTplId === id) {
       setEditingTplId(null);
       setTplName('');
@@ -263,44 +244,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleBackup = () => {
-    const localStorageSnapshot: Record<string, any> = {};
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith('rawafid_')) {
-        try {
-          localStorageSnapshot[key] = JSON.parse(localStorage.getItem(key) || 'null');
-        } catch {
-          localStorageSnapshot[key] = localStorage.getItem(key);
-        }
-      }
-    }
-
-    const exportedPayload = {
-      appName: settings.companyNameAr || 'الروافد لحلول الطاقة البديلة - ERP',
-      schemaVersion: '2.0',
+    const exportedPayload: ErpBackupSnapshot = backupSnapshot ?? {
+      version: '3.0-cloud',
       exportedAt: new Date().toISOString(),
-      projects: backupSnapshot?.projects ?? localStorageSnapshot.rawafid_projects ?? [],
-      clients: backupSnapshot?.clients ?? localStorageSnapshot.rawafid_clients ?? [],
-      suppliers: backupSnapshot?.suppliers ?? localStorageSnapshot.rawafid_suppliers ?? [],
-      ledgerEntries: backupSnapshot?.ledgerEntries ?? localStorageSnapshot.rawafid_journal ?? [],
-      products: backupSnapshot?.products ?? localStorageSnapshot.rawafid_products ?? [],
-      invoices: backupSnapshot?.invoices ?? localStorageSnapshot.rawafid_invoices ?? [],
-      dailySales: backupSnapshot?.dailySales ?? localStorageSnapshot.rawafid_sales ?? [],
-      expenses: backupSnapshot?.expenses ?? localStorageSnapshot.rawafid_expenses ?? [],
-      checks: backupSnapshot?.checks ?? localStorageSnapshot.rawafid_checks ?? [],
-      payrolls: backupSnapshot?.payrolls ?? localStorageSnapshot.rawafid_payrolls ?? [],
-      tickets: backupSnapshot?.tickets ?? localStorageSnapshot.rawafid_tickets ?? [],
-      solarSystems: backupSnapshot?.solarSystems ?? localStorageSnapshot.rawafid_solar_systems ?? [],
-      currencies: backupSnapshot?.currencies ?? localStorageSnapshot.rawafid_currencies ?? [],
-      partners: backupSnapshot?.partners ?? localStorageSnapshot.rawafid_partners ?? [],
-      partnerMovements: backupSnapshot?.partnerMovements ?? localStorageSnapshot.rawafid_partner_movements ?? [],
-      savedContracts: backupSnapshot?.savedContracts ?? localStorageSnapshot.rawafid_contracts_saved_v5 ?? [],
-      contractCatalog: backupSnapshot?.contractCatalog ?? localStorageSnapshot.rawafid_contract_catalog_v5 ?? [],
-      contractAttachments:
-        backupSnapshot?.contractAttachments ?? localStorageSnapshot.rawafid_contract_attachments_v1 ?? [],
-      dailyGoals: backupSnapshot?.dailyGoals ?? localStorageSnapshot.rawafid_daily_goals_v1 ?? [],
-      settings: backupSnapshot?.settings ?? settings,
-      localStorageSnapshot,
+      companyName: settings.companyNameAr || 'الروافد لحلول الطاقة البديلة - ERP',
+      settings,
+      projects: [],
+      clients: [],
+      suppliers: [],
+      ledgerEntries: [],
+      products: [],
+      invoices: [],
+      dailySales: [],
+      expenses: [],
+      checks: [],
+      payrolls: [],
+      tickets: [],
+      solarSystems: [],
+      currencies: [],
+      partners: [],
+      partnerMovements: [],
+      savedContracts: [],
+      contractCatalog: [],
+      contractAttachments: [],
+      dailyGoals: [],
+      quotations: [],
+      wizardTemplates: [],
+      suppliersDirectory: settings.suppliersDirectory || [],
     };
 
     const jsonText = JSON.stringify(exportedPayload, null, 2);
@@ -308,66 +278,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const objectUrl = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = objectUrl;
-    anchor.download = `rawafid_erp_backup_${new Date().toISOString().split('T')[0]}.json`;
+    anchor.download = `rawafid_cloud_backup_${new Date().toISOString().split('T')[0]}.json`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
     showNotice(
-      `تم تصدير النسخة الاحتياطية بنجاح (${exportedPayload.projects.length} مشروع، ${exportedPayload.clients.length} عميل، ${exportedPayload.suppliers.length} مورد، ${exportedPayload.ledgerEntries.length} قيد محاسبي).`
+      `تم تصدير النسخة الاحتياطية السحابية بنجاح (${exportedPayload.projects.length} مشروع، ${exportedPayload.products.length} صنف، ${exportedPayload.savedContracts.length} عقد، ${exportedPayload.clients.length} عميل، ${exportedPayload.quotations.length} عرض سعر).`
     );
   };
 
   const handleRestore = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const parsed = JSON.parse(event.target?.result as string);
-
-        const structuredMap: Array<[string, string]> = [
-          ['projects', 'rawafid_projects'],
-          ['clients', 'rawafid_clients'],
-          ['suppliers', 'rawafid_suppliers'],
-          ['ledgerEntries', 'rawafid_journal'],
-          ['products', 'rawafid_products'],
-          ['invoices', 'rawafid_invoices'],
-          ['dailySales', 'rawafid_sales'],
-          ['expenses', 'rawafid_expenses'],
-          ['checks', 'rawafid_checks'],
-          ['payrolls', 'rawafid_payrolls'],
-          ['tickets', 'rawafid_tickets'],
-          ['solarSystems', 'rawafid_solar_systems'],
-          ['currencies', 'rawafid_currencies'],
-          ['partners', 'rawafid_partners'],
-          ['partnerMovements', 'rawafid_partner_movements'],
-          ['savedContracts', 'rawafid_contracts_saved_v5'],
-          ['contractCatalog', 'rawafid_contract_catalog_v5'],
-          ['contractAttachments', 'rawafid_contract_attachments_v1'],
-          ['dailyGoals', 'rawafid_daily_goals_v1'],
-        ];
-
-        structuredMap.forEach(([field, lsKey]) => {
-          if (Array.isArray(parsed[field])) {
-            localStorage.setItem(lsKey, JSON.stringify(parsed[field]));
-          }
-        });
-
-        const snapshotObj =
-          parsed.localStorageSnapshot && typeof parsed.localStorageSnapshot === 'object'
-            ? parsed.localStorageSnapshot
-            : parsed;
-
-        Object.keys(snapshotObj).forEach((key) => {
-          if (key.startsWith('rawafid_')) {
-            const val = typeof snapshotObj[key] === 'string' ? snapshotObj[key] : JSON.stringify(snapshotObj[key]);
-            localStorage.setItem(key, val);
-          }
-        });
-        window.location.reload();
+        if (!parsed || typeof parsed !== 'object') {
+          showNotice('ملف النسخة الاحتياطية غير صالح.');
+          return;
+        }
+        if (!onRestoreBackupSnapshot) {
+          showNotice('معالج الاسترجاع السحابي غير متاح حالياً.');
+          return;
+        }
+        setIsRestoringBackup(true);
+        await onRestoreBackupSnapshot(parsed);
+        showNotice('تمت استعادة النسخة الاحتياطية وحفظ جميع السجلات في قاعدة البيانات السحابية بنجاح.');
       } catch {
-        showNotice('تعذر قراءة ملف النسخة الاحتياطية — تأكد من أنه ملف JSON صالح.');
+        showNotice('تعذر قراءة أو استعادة ملف النسخة الاحتياطية — تأكد من أنه ملف JSON صالح.');
+      } finally {
+        setIsRestoringBackup(false);
       }
     };
     reader.readAsText(file, 'UTF-8');
@@ -435,8 +378,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="button"
                   onClick={() => {
                     updateSettings({ logoDataUrl: OFFICIAL_LOGO_PATH });
-                    localStorage.removeItem('rawafid_logo_v1');
-                    showNotice('تمت استعادة شعار الروافد الرسمي.');
+                    showNotice('تمت استعادة شعار الروافد الرسمي وحفظه سحابياً.');
                   }}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 text-[11px] font-medium transition"
                 >
@@ -811,6 +753,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 إضافة/تحديث الأصناف القياسية الناقصة في المستودع (ألواح، كابلات، قواطع، هياكل، أدوات)
               </button>
             )}
+
+            {onResetOperationalData && (
+              <div className="sm:col-span-2 pt-2 border-t border-slate-800 space-y-2">
+                {!confirmResetOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetOpen(true)}
+                    className="w-full p-3 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/35 text-red-400 font-bold flex items-center justify-center gap-2 transition"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    تصفير السجلات التشغيلية والتجريبية (بدء استخدام نظيف)
+                  </button>
+                ) : (
+                  <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/40 space-y-2.5 text-xs">
+                    <p className="text-red-300 font-bold leading-relaxed">
+                      تنبيه: سيتم مسح العملاء، المشاريع، الفواتير، المبيعات اليومية، المصاريف، الشيكات، الصيانة، العقود، والأرصدة مع الإبقاء على المخزون ودليل الموردين والأسعار. هل تريد المتابعة؟
+                    </p>
+                    <div className="flex flex-wrap gap-2 justify-end">
+                      <button
+                        type="button"
+                        disabled={isResetting}
+                        onClick={() => setConfirmResetOpen(false)}
+                        className="px-3.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold"
+                      >
+                        تراجع
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isResetting}
+                        onClick={async () => {
+                          setIsResetting(true);
+                          try {
+                            await onResetOperationalData();
+                            setConfirmResetOpen(false);
+                            showNotice('تم تصفير جميع السجلات التشغيلية والتجريبية بنجاح — النظام جاهز لاستخدام نظيف.');
+                          } finally {
+                            setIsResetting(false);
+                          }
+                        }}
+                        className="px-4 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-bold flex items-center gap-1.5 disabled:opacity-60"
+                      >
+                        {isResetting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                        تأكيد التصفير النظيف الآن
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1136,7 +1127,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {(profile.role === 'admin' || user?.email === BOOTSTRAP_ADMIN_EMAIL) && (
+              {(profile.role === 'admin' || isBootstrapAdminEmail(user?.email)) && (
                 <div className="space-y-2.5">
                   <h4 className="font-bold text-amber-400 flex items-center gap-1.5">
                     <Users className="w-4 h-4" />
@@ -1205,10 +1196,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
               )}
+
+              <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 leading-relaxed">
+                <strong>تنبيه النطاق المصرّح به للنشر (Production Domain):</strong>{' '}
+                تأكد من إضافة النطاق <span className="font-mono text-amber-300">rawafid-nu.vercel.app</span> ضمن قائمة
+                <span className="font-mono mx-1">Authentication → Settings → Authorized domains</span> في لوحة تحكم Firebase لضمان تسجيل دخول Google من أي جهاز أو متصفح.
+                {isRestoringBackup && (
+                  <span className="block mt-1 text-emerald-300 font-bold">جاري مزامنة النسخة الاحتياطية المسترجعة إلى السحابة...</span>
+                )}
+              </div>
             </div>
           ) : (
             <p className="text-xs text-slate-400">
-              النظام يعمل حالياً في الوضع المحلي (LocalStorage). سجّل الدخول بحساب Google لتفعيل المزامنة السحابية الفورية وحفظ البيانات عبر الأجهزة.
+              المزامنة السحابية هي الوضع المعتمد في النظام لحفظ كافة البيانات مركزياً ومشاركتها عبر الأجهزة. سجّل الدخول بحساب Google المصرّح به للوصول إلى قاعدة البيانات.
             </p>
           )}
         </div>

@@ -32,30 +32,12 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showPriceWarnings: true,
   showEngineeringWarnings: true,
   convertDisplayByRate: true,
+  theme: 'slate',
+  expiryAlertWindowDays: 30,
 };
 
 export function loadAppSettings(): AppSettings {
-  try {
-    const raw = localStorage.getItem(APP_SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_APP_SETTINGS;
-    const parsed = JSON.parse(raw);
-    const previousGeneratedLogo = '/src/assets/images/rawafid_erp_logo_1795950653846.jpg';
-    const migratedLogo =
-      !parsed?.logoDataUrl || parsed.logoDataUrl === previousGeneratedLogo
-        ? DEFAULT_APP_SETTINGS.logoDataUrl
-        : parsed.logoDataUrl;
-    return {
-      ...DEFAULT_APP_SETTINGS,
-      ...parsed,
-      logoDataUrl: migratedLogo,
-      managers:
-        Array.isArray(parsed?.managers) && parsed.managers.length > 0
-          ? parsed.managers
-          : DEFAULT_APP_SETTINGS.managers,
-    };
-  } catch {
-    return DEFAULT_APP_SETTINGS;
-  }
+  return DEFAULT_APP_SETTINGS;
 }
 
 export function getCurrencySymbol(settings?: AppSettings): string {

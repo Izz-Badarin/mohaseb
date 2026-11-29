@@ -18,7 +18,17 @@ import {
   Truck,
 } from 'lucide-react';
 import { RawafidLogo } from './RawafidLogo';
-import { Product, Client, Project, Invoice, MaintenanceTicket, CheckRecord, Supplier, UserRole } from '../types';
+import {
+  Product,
+  Client,
+  Project,
+  Invoice,
+  MaintenanceTicket,
+  CheckRecord,
+  Supplier,
+  UserRole,
+  ErpBackupSnapshot,
+} from '../types';
 import { ActiveTab } from './Sidebar';
 import { NotificationCenter } from './NotificationCenter';
 import { useAppSettings } from '../contexts/SettingsContext';
@@ -60,6 +70,8 @@ interface NavbarProps {
   tickets: MaintenanceTicket[];
   checks?: CheckRecord[];
   onNavigateTab: (tab: ActiveTab) => void;
+  backupSnapshot?: ErpBackupSnapshot;
+  onRestoreBackupSnapshot?: (snapshot: Record<string, any>) => Promise<void>;
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -81,6 +93,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   tickets,
   checks = [],
   onNavigateTab,
+  backupSnapshot,
+  onRestoreBackupSnapshot,
 }) => {
   const { settings, currencySymbol, formatMoney } = useAppSettings();
   const { profile, isCloudActive, isSigningIn, authError, signInWithGoogle, logout, clearAuthError } = useAuth();
@@ -175,6 +189,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       active: 'قيد التنفيذ',
       installed: 'تم التركيب',
       warranty: 'الضمان',
+      canceled: 'ملغي',
     };
     projects.forEach((proj) => {
       const match =
@@ -201,6 +216,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       paid: 'مدفوعة',
       partial: 'مدفوعة جزئياً',
       unpaid: 'غير مدفوعة',
+      canceled: 'ملغاة',
     };
     invoices.forEach((inv) => {
       const match =
@@ -295,45 +311,62 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const handleBackup = () => {
-    const backupData: Record<string, any> = {};
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith('rawafid_')) {
-        try {
-          backupData[key] = JSON.parse(localStorage.getItem(key) || '[]');
-        } catch {
-          backupData[key] = localStorage.getItem(key);
-        }
-      }
-    }
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
+    const payload: ErpBackupSnapshot = backupSnapshot ?? {
+      version: '3.0-cloud',
+      exportedAt: new Date().toISOString(),
+      companyName: settings.companyNameAr,
+      settings,
+      projects,
+      clients,
+      suppliers,
+      ledgerEntries: [],
+      products,
+      invoices,
+      dailySales: [],
+      expenses: [],
+      checks,
+      payrolls: [],
+      tickets,
+      solarSystems: [],
+      currencies: [],
+      partners: [],
+      partnerMovements: [],
+      savedContracts: [],
+      contractCatalog: [],
+      contractAttachments: [],
+      dailyGoals: [],
+      quotations: [],
+      wizardTemplates: [],
+      suppliersDirectory: settings.suppliersDirectory || [],
+    };
+    const jsonText = JSON.stringify(payload, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `rawafid_solar_backup_${new Date().toISOString().split('T')[0]}.json`);
+    downloadAnchor.href = objectUrl;
+    downloadAnchor.download = `rawafid_cloud_backup_${new Date().toISOString().split('T')[0]}.json`;
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
   };
 
   const handleRestore = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
     const fileReader = new FileReader();
-    if (e.target.files && e.target.files[0]) {
-      fileReader.readAsText(e.target.files[0], 'UTF-8');
-      fileReader.onload = (event) => {
-        try {
-          const parsed = JSON.parse(event.target?.result as string);
-          Object.keys(parsed).forEach((key) => {
-            if (key.startsWith('rawafid_')) {
-              const val = typeof parsed[key] === 'string' ? parsed[key] : JSON.stringify(parsed[key]);
-              localStorage.setItem(key, val);
-            }
-          });
-          window.location.reload();
-        } catch {
-          // ignore malformed file
+    fileReader.onload = async (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        if (parsed && typeof parsed === 'object') {
+          await onRestoreBackupSnapshot?.(parsed);
         }
-      };
-    }
+      } catch {
+        // ignore malformed file
+      }
+    };
+    fileReader.readAsText(file, 'UTF-8');
   };
 
   return (

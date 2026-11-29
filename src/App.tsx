@@ -48,7 +48,19 @@ import {
   ContractAttachment,
   DailyGoal,
   ExpiringContractAlert,
+  SavedQuotation,
+  ContractWizardTemplate,
+  ErpBackupSnapshot,
 } from './types';
+import {
+  AlertTriangle,
+  Cloud,
+  Loader2,
+  LogIn,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
+import { RawafidLogo } from './components/RawafidLogo';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
@@ -73,13 +85,16 @@ import {
 import {
   ErpCollectionName,
   checkWorkspaceHasData,
+  checkWorkspaceInitialized,
   deleteErpDoc,
+  formatFirestoreErrorAr,
   pushCollectionDataset,
   saveWorkspaceSettings,
   subscribeWorkspaceCollection,
   upsertErpDoc,
 } from './services/firestoreErp';
 import { getCategoryFallbackImage } from './utils/productThumbnails';
+import { DEFAULT_APP_SETTINGS } from './utils/settings';
 
 function findMatchingClient(list: Client[], clientId?: string, clientName?: string): Client | undefined {
   if (clientId) {
@@ -203,14 +218,25 @@ export function checkActiveContractsExpiringSoon(
 }
 
 function AppContent() {
-  const { settings, updateSettings } = useAppSettings();
-  const { profile, isCloudActive } = useAuth();
+  const { settings, updateSettings, settingsSyncError, clearSettingsSyncError } = useAppSettings();
+  const {
+    profile,
+    isCloudActive,
+    authReady,
+    authError,
+    isSigningIn,
+    signInWithGoogle,
+    clearAuthError,
+  } = useAuth();
   const canSyncCloud = Boolean(
     isCloudActive &&
       profile?.workspaceId &&
       (profile.role !== 'pending' || profile.workspaceId === `ws-${profile.uid}`)
   );
   const seededWorkspaceRef = useRef<string | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [isCloudHydrating, setIsCloudHydrating] = useState(false);
+  const uidSuffix = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [contractsSubTab, setContractsSubTab] = useState<ContractsSubTab>('editor');
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('daily-sales');
@@ -274,50 +300,20 @@ function AppContent() {
     }
   };
 
-  const [currentTheme, setCurrentTheme] = useState<string>(() => {
-    return localStorage.getItem('rawafid_theme') || 'slate';
-  });
+  const currentTheme = settings.theme || 'slate';
+  const handleThemeChange = (theme: string) => {
+    updateSettings({ theme });
+  };
 
   useEffect(() => {
-    localStorage.setItem('rawafid_theme', currentTheme);
     document.documentElement.setAttribute('data-theme', currentTheme);
   }, [currentTheme]);
 
-  // State with LocalStorage persistence
-  const [projects, setProjects] = useState<Project[]>(() => {
-    const saved = localStorage.getItem('rawafid_projects');
-    return saved ? JSON.parse(saved) : initialProjects;
-  });
-
-  const [products, setProducts] = useState<Product[]>(() => {
-    const saved = localStorage.getItem('rawafid_products');
-    if (!saved) {
-      localStorage.setItem('rawafid_catalog_v2_merged', 'true');
-      return initialProducts;
-    }
-    const parsed: Product[] = JSON.parse(saved);
-    if (!localStorage.getItem('rawafid_catalog_v2_merged')) {
-      localStorage.setItem('rawafid_catalog_v2_merged', 'true');
-      return migrateInitialProducts(parsed);
-    }
-    return parsed.map((p) => ({
-      ...p,
-      imageUrl: p.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name),
-    }));
-  });
-
-  const [solarSystems, setSolarSystems] = useState<SolarSystemPackage[]>(() => {
-    const saved = localStorage.getItem('rawafid_solar_systems');
-    return saved ? JSON.parse(saved) : initialSolarSystems;
-  });
-
-  const [currencies, setCurrencies] = useState<Currency[]>(() => {
-    const saved = localStorage.getItem('rawafid_currencies');
-    if (!saved) return initialCurrencies;
-    const parsed: Currency[] = JSON.parse(saved);
-    const hasIls = parsed.some((c) => c.code === 'ILS');
-    return hasIls ? parsed : [initialCurrencies[0], ...parsed];
-  });
+  // Centralized Firestore-synced ERP states (zero browser LocalStorage/SessionStorage persistence)
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [solarSystems, setSolarSystems] = useState<SolarSystemPackage[]>([]);
+  const [currencies, setCurrencies] = useState<Currency[]>(initialCurrencies);
 
   const normalizePartnerConsistency = (list: Partner[]): Partner[] => {
     const legacyAsymRoles = new Set([
@@ -350,306 +346,384 @@ function AppContent() {
     });
   };
 
-  const [partners, setPartners] = useState<Partner[]>(() => {
-    const saved = localStorage.getItem('rawafid_partners');
-    if (!saved) {
-      localStorage.setItem('rawafid_partners_zero_capital_v1', 'true');
-      localStorage.setItem('rawafid_partners_unified_v2', 'true');
-      return initialPartners;
-    }
-    let parsed: Partner[] = JSON.parse(saved);
-    if (!localStorage.getItem('rawafid_partners_zero_capital_v1')) {
-      localStorage.setItem('rawafid_partners_zero_capital_v1', 'true');
-      const savedMovsRaw = localStorage.getItem('rawafid_partner_movements_v1');
-      const savedMovs: PartnerMovement[] = savedMovsRaw ? JSON.parse(savedMovsRaw) : [];
-      const hasCapitalDeposit = savedMovs.some((m) => m.type === 'capital_deposit');
-      if (!hasCapitalDeposit) {
-        parsed = parsed.map((p) =>
-          (p.id === 'part-1' || p.id === 'part-2') && p.investedCapital === 120000
-            ? { ...p, investedCapital: 0 }
-            : p
-        );
-      }
-    }
-    if (!localStorage.getItem('rawafid_partners_unified_v2')) {
-      localStorage.setItem('rawafid_partners_unified_v2', 'true');
-      parsed = normalizePartnerConsistency(parsed);
-    }
-    return parsed;
-  });
+  const [partners, setPartners] = useState<Partner[]>([]);
+  const [partnerMovements, setPartnerMovements] = useState<PartnerMovement[]>([]);
+  const [checks, setChecks] = useState<CheckRecord[]>([]);
+  const [tickets, setTickets] = useState<MaintenanceTicket[]>([]);
+  const [payrolls, setPayrolls] = useState<TechnicianPayroll[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [dailySales, setDailySales] = useState<DailySale[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
+  const [contractCatalog, setContractCatalog] = useState<ContractEquipmentItem[]>([]);
+  const [savedContracts, setSavedContracts] = useState<SavedContract[]>([]);
+  const [dailyGoals, setDailyGoals] = useState<DailyGoal[]>([]);
+  const [contractAttachments, setContractAttachments] = useState<ContractAttachment[]>([]);
+  const [quotations, setQuotations] = useState<SavedQuotation[]>([]);
+  const [wizardTemplates, setWizardTemplates] = useState<ContractWizardTemplate[]>([]);
 
-  const [partnerMovements, setPartnerMovements] = useState<PartnerMovement[]>(() => {
-    const saved = localStorage.getItem('rawafid_partner_movements_v1');
-    return saved ? JSON.parse(saved) : initialPartnerMovements;
-  });
-
-  const [checks, setChecks] = useState<CheckRecord[]>(() => {
-    const saved = localStorage.getItem('rawafid_checks');
-    return saved ? JSON.parse(saved) : initialChecks;
-  });
-
-  const [tickets, setTickets] = useState<MaintenanceTicket[]>(() => {
-    const saved = localStorage.getItem('rawafid_tickets');
-    return saved ? JSON.parse(saved) : initialTickets;
-  });
-
-  const [payrolls, setPayrolls] = useState<TechnicianPayroll[]>(() => {
-    const saved = localStorage.getItem('rawafid_payrolls');
-    return saved ? JSON.parse(saved) : initialPayrolls;
-  });
-
-  const [suppliers, setSuppliers] = useState<Supplier[]>(() => {
-    const saved = localStorage.getItem('rawafid_suppliers');
-    return saved ? JSON.parse(saved) : initialSuppliers;
-  });
-
-  const [clients, setClients] = useState<Client[]>(() => {
-    const saved = localStorage.getItem('rawafid_clients');
-    return saved ? JSON.parse(saved) : initialClients;
-  });
-
-  const [dailySales, setDailySales] = useState<DailySale[]>(() => {
-    const saved = localStorage.getItem('rawafid_daily_sales');
-    return saved ? JSON.parse(saved) : initialDailySales;
-  });
-
-  const [expenses, setExpenses] = useState<ExpenseRecord[]>(() => {
-    const saved = localStorage.getItem('rawafid_expenses');
-    return saved ? JSON.parse(saved) : initialExpenses;
-  });
-
-  const [invoices, setInvoices] = useState<Invoice[]>(() => {
-    const saved = localStorage.getItem('rawafid_invoices');
-    return saved ? JSON.parse(saved) : initialInvoices;
-  });
-
-  const [journalEntries, setJournalEntries] = useState<JournalEntry[]>(() => {
-    const saved = localStorage.getItem('rawafid_journal');
-    return saved ? JSON.parse(saved) : initialJournalEntries;
-  });
-
-  const [contractCatalog, setContractCatalog] = useState<ContractEquipmentItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_catalog_v3');
-      return saved ? JSON.parse(saved) : DEFAULT_CONTRACT_CATALOG;
-    } catch {
-      return DEFAULT_CONTRACT_CATALOG;
-    }
-  });
-
-  const [suppliersDirectory, setSuppliersDirectory] = useState<ContractSupplierDirectoryItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_suppliers_v1');
-      return saved ? JSON.parse(saved) : DEFAULT_CONTRACT_SUPPLIERS;
-    } catch {
-      return DEFAULT_CONTRACT_SUPPLIERS;
-    }
-  });
-
-  const [savedContracts, setSavedContracts] = useState<SavedContract[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_saved_contracts_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
-
-  const [dailyGoals, setDailyGoals] = useState<DailyGoal[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_daily_goals_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return initialDailyGoals;
-  });
-
-  const [contractAttachments, setContractAttachments] = useState<ContractAttachment[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_contract_attachments_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
-
-  useEffect(() => {
-    if (activeTab !== 'dashboard') return;
-    try {
-      const saved = localStorage.getItem('rawafid_saved_contracts_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) setSavedContracts(parsed);
-      }
-    } catch {}
-  }, [activeTab]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_projects', JSON.stringify(projects));
-  }, [projects]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_products', JSON.stringify(products));
-  }, [products]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_solar_systems', JSON.stringify(solarSystems));
-  }, [solarSystems]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_currencies', JSON.stringify(currencies));
-  }, [currencies]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_partners', JSON.stringify(partners));
-  }, [partners]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_partner_movements_v1', JSON.stringify(partnerMovements));
-  }, [partnerMovements]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_checks', JSON.stringify(checks));
-  }, [checks]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_tickets', JSON.stringify(tickets));
-  }, [tickets]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_payrolls', JSON.stringify(payrolls));
-  }, [payrolls]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_suppliers', JSON.stringify(suppliers));
-  }, [suppliers]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_clients', JSON.stringify(clients));
-  }, [clients]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_daily_sales', JSON.stringify(dailySales));
-  }, [dailySales]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_expenses', JSON.stringify(expenses));
-  }, [expenses]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_invoices', JSON.stringify(invoices));
-  }, [invoices]);
-
-  useEffect(() => {
-    localStorage.setItem('rawafid_journal', JSON.stringify(journalEntries));
-  }, [journalEntries]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_catalog_v3', JSON.stringify(contractCatalog));
-    } catch {}
-  }, [contractCatalog]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_suppliers_v1', JSON.stringify(suppliersDirectory));
-    } catch {}
-  }, [suppliersDirectory]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_daily_goals_v1', JSON.stringify(dailyGoals));
-    } catch {}
-  }, [dailyGoals]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_contract_attachments_v1', JSON.stringify(contractAttachments));
-    } catch {}
-  }, [contractAttachments]);
-
-  // Keep suppliersDirectory synchronized with ERP suppliers
-  useEffect(() => {
-    setSuppliersDirectory((prev) => {
-      const byId = new Map(prev.map((d) => [d.id, d]));
-      let changed = false;
-      suppliers.forEach((sup) => {
-        const existing = byId.get(sup.id);
-        const mapped: ContractSupplierDirectoryItem = {
-          id: sup.id,
-          name: sup.name,
-          companyName: sup.companyName || sup.name,
-          contactPerson: sup.contactPerson,
-          phone: sup.phone,
-          term: sup.paymentTerm || 'credit',
-          days: sup.paymentDays ?? 30,
-        };
-        if (
-          !existing ||
-          existing.name !== mapped.name ||
-          existing.companyName !== mapped.companyName ||
-          existing.contactPerson !== mapped.contactPerson ||
-          existing.phone !== mapped.phone ||
-          existing.term !== mapped.term ||
-          existing.days !== mapped.days
-        ) {
-          byId.set(sup.id, mapped);
-          changed = true;
-        }
+  const suppliersDirectory = useMemo<ContractSupplierDirectoryItem[]>(() => {
+    const base =
+      Array.isArray(settings.suppliersDirectory) && settings.suppliersDirectory.length > 0
+        ? settings.suppliersDirectory
+        : DEFAULT_CONTRACT_SUPPLIERS;
+    const byId = new Map(base.map((d) => [d.id, d]));
+    suppliers.forEach((sup) => {
+      byId.set(sup.id, {
+        id: sup.id,
+        name: sup.name,
+        companyName: sup.companyName || sup.name,
+        contactPerson: sup.contactPerson,
+        phone: sup.phone,
+        term: sup.paymentTerm || 'credit',
+        days: sup.paymentDays ?? 30,
       });
-      return changed ? Array.from(byId.values()) : prev;
     });
-  }, [suppliers]);
+    return Array.from(byId.values());
+  }, [settings.suppliersDirectory, suppliers]);
+
+  const setSuppliersDirectory = (
+    updater:
+      | ContractSupplierDirectoryItem[]
+      | ((prev: ContractSupplierDirectoryItem[]) => ContractSupplierDirectoryItem[])
+  ) => {
+    const nextDir = typeof updater === 'function' ? updater(suppliersDirectory) : updater;
+    updateSettings({ suppliersDirectory: nextDir });
+  };
 
   const syncUpsert = (col: ErpCollectionName, item: Record<string, any>) => {
     if (canSyncCloud && profile?.workspaceId) {
-      void upsertErpDoc(col, profile.workspaceId, item);
+      void upsertErpDoc(col, profile.workspaceId, item).catch((err) => {
+        setCloudSyncError(formatFirestoreErrorAr(err));
+      });
     }
   };
 
   const syncDelete = (col: ErpCollectionName, id: string) => {
     if (canSyncCloud && profile?.workspaceId) {
-      void deleteErpDoc(col, id);
+      void deleteErpDoc(col, id).catch((err) => {
+        setCloudSyncError(formatFirestoreErrorAr(err));
+      });
     }
   };
 
-  const migrateLocalToCloud = async (): Promise<{ uploadedCount: number }> => {
+  const clearLegacyBrowserStorage = () => {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith('rawafid_')) {
+          keysToRemove.push(key);
+        }
+      }
+      keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+      const ssKeys: string[] = [];
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const key = window.sessionStorage.key(i);
+        if (key && key.startsWith('rawafid_')) {
+          ssKeys.push(key);
+        }
+      }
+      ssKeys.forEach((k) => window.sessionStorage.removeItem(k));
+    } catch {
+      // Ignore storage access restrictions
+    }
+  };
+
+  const readLegacyJson = <T,>(key: string): T | null => {
+    try {
+      const raw = window.localStorage.getItem(key);
+      return raw ? (JSON.parse(raw) as T) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const migrateLegacyLocalStorageToCloud = async (
+    seedMissingDefaults = false
+  ): Promise<{ uploadedCount: number }> => {
     if (!canSyncCloud || !profile?.workspaceId) {
       return { uploadedCount: 0 };
     }
     const wsId = profile.workspaceId;
     let uploadedCount = 0;
 
-    uploadedCount += await pushCollectionDataset('projects', wsId, projects);
-    uploadedCount += await pushCollectionDataset('products', wsId, products);
-    uploadedCount += await pushCollectionDataset('clients', wsId, clients);
-    uploadedCount += await pushCollectionDataset('suppliers', wsId, suppliers);
-    uploadedCount += await pushCollectionDataset('invoices', wsId, invoices);
-    uploadedCount += await pushCollectionDataset('dailySales', wsId, dailySales);
-    uploadedCount += await pushCollectionDataset('expenses', wsId, expenses);
-    uploadedCount += await pushCollectionDataset('checks', wsId, checks);
-    uploadedCount += await pushCollectionDataset('payrolls', wsId, payrolls);
-    uploadedCount += await pushCollectionDataset('tickets', wsId, tickets);
-    uploadedCount += await pushCollectionDataset('solarSystems', wsId, solarSystems);
-    uploadedCount += await pushCollectionDataset(
-      'currencies',
-      wsId,
-      currencies.map((c) => ({ ...c, id: c.code }))
-    );
-    uploadedCount += await pushCollectionDataset('partners', wsId, partners);
-    uploadedCount += await pushCollectionDataset('partnerMovements', wsId, partnerMovements);
-    uploadedCount += await pushCollectionDataset('journalEntries', wsId, journalEntries);
-    uploadedCount += await pushCollectionDataset('contractCatalog', wsId, contractCatalog);
-    uploadedCount += await pushCollectionDataset('contractAttachments', wsId, contractAttachments);
-    await saveWorkspaceSettings(wsId, settings);
+    const legacyProjects = readLegacyJson<Project[]>('rawafid_projects');
+    const legacyProducts = readLegacyJson<Product[]>('rawafid_products');
+    const legacyClients = readLegacyJson<Client[]>('rawafid_clients');
+    const legacySuppliers = readLegacyJson<Supplier[]>('rawafid_suppliers');
+    const legacyInvoices = readLegacyJson<Invoice[]>('rawafid_invoices');
+    const legacyDailySales = readLegacyJson<DailySale[]>('rawafid_daily_sales');
+    const legacyExpenses = readLegacyJson<ExpenseRecord[]>('rawafid_expenses');
+    const legacyChecks = readLegacyJson<CheckRecord[]>('rawafid_checks');
+    const legacyPayrolls = readLegacyJson<TechnicianPayroll[]>('rawafid_payrolls');
+    const legacyTickets = readLegacyJson<MaintenanceTicket[]>('rawafid_tickets');
+    const legacySolar = readLegacyJson<SolarSystemPackage[]>('rawafid_solar_systems');
+    const legacyCurrencies = readLegacyJson<Currency[]>('rawafid_currencies');
+    const legacyPartners = readLegacyJson<Partner[]>('rawafid_partners');
+    const legacyMovements = readLegacyJson<PartnerMovement[]>('rawafid_partner_movements_v1');
+    const legacyJournals = readLegacyJson<JournalEntry[]>('rawafid_journal');
+    const legacyContracts = readLegacyJson<SavedContract[]>('rawafid_saved_contracts_v1');
+    const legacyCatalog = readLegacyJson<ContractEquipmentItem[]>('rawafid_catalog_v3');
+    const legacyAttachments = readLegacyJson<ContractAttachment[]>('rawafid_contract_attachments_v1');
+    const legacyGoals = readLegacyJson<DailyGoal[]>('rawafid_daily_goals_v1');
+    const legacyQuotations = readLegacyJson<SavedQuotation[]>('rawafid_quotations_v1');
+    const legacyTemplates = readLegacyJson<ContractWizardTemplate[]>('rawafid_wizard_templates_v1');
+    const legacySettings = readLegacyJson<Partial<typeof settings>>('rawafid_app_settings_v1');
+    const legacyTheme = (() => {
+      try {
+        return window.localStorage.getItem('rawafid_theme');
+      } catch {
+        return null;
+      }
+    })();
+    const legacyLogo = (() => {
+      try {
+        return window.localStorage.getItem('rawafid_logo_v1');
+      } catch {
+        return null;
+      }
+    })();
+    const legacyDir = readLegacyJson<ContractSupplierDirectoryItem[]>('rawafid_suppliers_v1');
+    const legacyWaTemplates = readLegacyJson<any[]>('rawafid_wa_custom_templates_v1');
+    const legacyAlertDays = readLegacyJson<number>('rawafid_contract_alert_window_v1');
+    const legacyWaSchedule = readLegacyJson<any>('rawafid_wa_schedule_config_v1');
+    const legacyWaLogs = readLegacyJson<any>('rawafid_wa_reminder_logs_v1');
+    const legacyReadAlerts = readLegacyJson<string[]>('rawafid_read_notifications');
+    const legacyDismissedAlerts = readLegacyJson<string[]>('rawafid_dismissed_notifications');
 
+    const pushIfAny = async (col: ErpCollectionName, list: Record<string, any>[] | null) => {
+      if (Array.isArray(list) && list.length > 0) {
+        uploadedCount += await pushCollectionDataset(col, wsId, list);
+      }
+    };
+
+    const seedProductIds = new Set(initialProducts.map((p) => p.id));
+    const seedSupplierIds = new Set(initialSuppliers.map((s) => s.id));
+    const seedSolarIds = new Set(initialSolarSystems.map((s) => s.id));
+    const seedCurrencyCodes = new Set(initialCurrencies.map((c) => c.code));
+    const seedPartnerIds = new Set(initialPartners.map((p) => p.id));
+    const seedCatalogIds = new Set(DEFAULT_CONTRACT_CATALOG.map((c) => c.id));
+
+    await pushIfAny('projects', legacyProjects);
+    if (Array.isArray(legacyProducts) && legacyProducts.length > 0) {
+      const itemsToPush = seedMissingDefaults
+        ? migrateInitialProducts(legacyProducts)
+        : legacyProducts.filter((p) => !seedProductIds.has(p.id));
+      await pushIfAny('products', itemsToPush);
+    } else if (seedMissingDefaults) {
+      await pushIfAny('products', initialProducts);
+    }
+
+    await pushIfAny('clients', legacyClients);
+
+    if (Array.isArray(legacySuppliers) && legacySuppliers.length > 0) {
+      const itemsToPush = seedMissingDefaults
+        ? legacySuppliers
+        : legacySuppliers.filter((s) => !seedSupplierIds.has(s.id));
+      await pushIfAny('suppliers', itemsToPush);
+    } else if (seedMissingDefaults) {
+      await pushIfAny('suppliers', initialSuppliers);
+    }
+
+    await pushIfAny('invoices', legacyInvoices);
+    await pushIfAny('dailySales', legacyDailySales);
+    await pushIfAny('expenses', legacyExpenses);
+    await pushIfAny('checks', legacyChecks);
+    await pushIfAny('payrolls', legacyPayrolls);
+    await pushIfAny('tickets', legacyTickets);
+
+    if (Array.isArray(legacySolar) && legacySolar.length > 0) {
+      await pushIfAny('solarSystems', seedMissingDefaults ? legacySolar : legacySolar.filter((s) => !seedSolarIds.has(s.id)));
+    } else if (seedMissingDefaults) {
+      await pushIfAny('solarSystems', initialSolarSystems);
+    }
+
+    if (Array.isArray(legacyCurrencies) && legacyCurrencies.length > 0) {
+      const mapped = (seedMissingDefaults ? legacyCurrencies : legacyCurrencies.filter((c) => !seedCurrencyCodes.has(c.code))).map(
+        (c) => ({ ...c, id: c.code })
+      );
+      await pushIfAny('currencies', mapped);
+    } else if (seedMissingDefaults) {
+      await pushIfAny('currencies', initialCurrencies.map((c) => ({ ...c, id: c.code })));
+    }
+
+    if (Array.isArray(legacyPartners) && legacyPartners.length > 0) {
+      await pushIfAny('partners', seedMissingDefaults ? legacyPartners : legacyPartners.filter((p) => !seedPartnerIds.has(p.id)));
+    } else if (seedMissingDefaults) {
+      await pushIfAny('partners', initialPartners);
+    }
+
+    await pushIfAny('partnerMovements', legacyMovements);
+    await pushIfAny('journalEntries', legacyJournals);
+    await pushIfAny('savedContracts', legacyContracts);
+
+    if (Array.isArray(legacyCatalog) && legacyCatalog.length > 0) {
+      await pushIfAny('contractCatalog', seedMissingDefaults ? legacyCatalog : legacyCatalog.filter((c) => !seedCatalogIds.has(c.id)));
+    } else if (seedMissingDefaults) {
+      await pushIfAny('contractCatalog', DEFAULT_CONTRACT_CATALOG);
+    }
+
+    await pushIfAny('contractAttachments', legacyAttachments);
+    await pushIfAny('dailyGoals', legacyGoals);
+    await pushIfAny('quotations', legacyQuotations);
+    await pushIfAny('wizardTemplates', legacyTemplates);
+
+    const hasLegacySettingsPatch = Boolean(
+      legacySettings ||
+        legacyTheme ||
+        legacyLogo ||
+        legacyDir ||
+        legacyWaTemplates ||
+        legacyAlertDays ||
+        legacyWaSchedule ||
+        legacyWaLogs ||
+        legacyReadAlerts ||
+        legacyDismissedAlerts
+    );
+
+    if (seedMissingDefaults || hasLegacySettingsPatch) {
+      const mergedSettings = {
+        ...DEFAULT_APP_SETTINGS,
+        ...settings,
+        ...(legacySettings || {}),
+        ...(legacyTheme ? { theme: legacyTheme } : {}),
+        ...(legacyLogo && legacyLogo.length <= 190000 ? { logoDataUrl: legacyLogo } : {}),
+        ...(Array.isArray(legacyDir) && legacyDir.length > 0 ? { suppliersDirectory: legacyDir } : {}),
+        ...(Array.isArray(legacyWaTemplates) && legacyWaTemplates.length > 0 ? { customWaTemplates: legacyWaTemplates } : {}),
+        ...(typeof legacyAlertDays === 'number' && legacyAlertDays > 0 ? { expiryAlertWindowDays: legacyAlertDays } : {}),
+        ...(legacyWaSchedule ? { waScheduleConfig: legacyWaSchedule } : {}),
+        ...(legacyWaLogs ? { waReminderLogs: legacyWaLogs } : {}),
+        ...(Array.isArray(legacyReadAlerts) ? { readAlertIds: legacyReadAlerts.slice(-500) } : {}),
+        ...(Array.isArray(legacyDismissedAlerts) ? { dismissedAlertIds: legacyDismissedAlerts.slice(-500) } : {}),
+      };
+      await saveWorkspaceSettings(wsId, mergedSettings);
+      uploadedCount += 1;
+    }
+
+    clearLegacyBrowserStorage();
     return { uploadedCount };
+  };
+
+  const handleRestoreBackupSnapshot = async (snapshot: Record<string, any>): Promise<void> => {
+    const parseSnapField = <T,>(directKey: string, legacyKey: string): T | null => {
+      if (Array.isArray(snapshot[directKey])) return snapshot[directKey] as T;
+      const legacyContainer =
+        snapshot.localStorageSnapshot && typeof snapshot.localStorageSnapshot === 'object'
+          ? snapshot.localStorageSnapshot
+          : snapshot;
+      if (legacyContainer && Array.isArray(legacyContainer[legacyKey])) {
+        return legacyContainer[legacyKey] as T;
+      }
+      return null;
+    };
+
+    const nextProjects = parseSnapField<Project[]>('projects', 'rawafid_projects');
+    const nextClients = parseSnapField<Client[]>('clients', 'rawafid_clients');
+    const nextSuppliers = parseSnapField<Supplier[]>('suppliers', 'rawafid_suppliers');
+    const nextJournals = parseSnapField<JournalEntry[]>('ledgerEntries', 'rawafid_journal');
+    const nextProducts = parseSnapField<Product[]>('products', 'rawafid_products');
+    const nextInvoices = parseSnapField<Invoice[]>('invoices', 'rawafid_invoices');
+    const nextDailySales = parseSnapField<DailySale[]>('dailySales', 'rawafid_daily_sales');
+    const nextExpenses = parseSnapField<ExpenseRecord[]>('expenses', 'rawafid_expenses');
+    const nextChecks = parseSnapField<CheckRecord[]>('checks', 'rawafid_checks');
+    const nextPayrolls = parseSnapField<TechnicianPayroll[]>('payrolls', 'rawafid_payrolls');
+    const nextTickets = parseSnapField<MaintenanceTicket[]>('tickets', 'rawafid_tickets');
+    const nextSolar = parseSnapField<SolarSystemPackage[]>('solarSystems', 'rawafid_solar_systems');
+    const nextCurrencies = parseSnapField<Currency[]>('currencies', 'rawafid_currencies');
+    const nextPartners = parseSnapField<Partner[]>('partners', 'rawafid_partners');
+    const nextMovements = parseSnapField<PartnerMovement[]>('partnerMovements', 'rawafid_partner_movements_v1');
+    const nextContracts = parseSnapField<SavedContract[]>('savedContracts', 'rawafid_saved_contracts_v1');
+    const nextCatalog = parseSnapField<ContractEquipmentItem[]>('contractCatalog', 'rawafid_catalog_v3');
+    const nextAttachments = parseSnapField<ContractAttachment[]>('contractAttachments', 'rawafid_contract_attachments_v1');
+    const nextGoals = parseSnapField<DailyGoal[]>('dailyGoals', 'rawafid_daily_goals_v1');
+    const nextQuotations = parseSnapField<SavedQuotation[]>('quotations', 'rawafid_quotations_v1');
+    const nextTemplates = parseSnapField<ContractWizardTemplate[]>('wizardTemplates', 'rawafid_wizard_templates_v1');
+    const nextDir = parseSnapField<ContractSupplierDirectoryItem[]>('suppliersDirectory', 'rawafid_suppliers_v1');
+
+    if (nextProjects) setProjects(nextProjects);
+    if (nextClients) setClients(nextClients);
+    if (nextSuppliers) setSuppliers(nextSuppliers);
+    if (nextJournals) setJournalEntries(nextJournals);
+    if (nextProducts) setProducts(nextProducts);
+    if (nextInvoices) setInvoices(nextInvoices);
+    if (nextDailySales) setDailySales(nextDailySales);
+    if (nextExpenses) setExpenses(nextExpenses);
+    if (nextChecks) setChecks(nextChecks);
+    if (nextPayrolls) setPayrolls(nextPayrolls);
+    if (nextTickets) setTickets(nextTickets);
+    if (nextSolar) setSolarSystems(nextSolar);
+    if (nextCurrencies) setCurrencies(nextCurrencies);
+    if (nextPartners) setPartners(nextPartners);
+    if (nextMovements) setPartnerMovements(nextMovements);
+    if (nextContracts) setSavedContracts(nextContracts);
+    if (nextCatalog) setContractCatalog(nextCatalog);
+    if (nextAttachments) setContractAttachments(nextAttachments);
+    if (nextGoals) setDailyGoals(nextGoals);
+    if (nextQuotations) setQuotations(nextQuotations);
+    if (nextTemplates) setWizardTemplates(nextTemplates);
+
+    const settingsPatch: Partial<typeof settings> = {
+      ...(snapshot.settings && typeof snapshot.settings === 'object' ? snapshot.settings : {}),
+      ...(nextDir ? { suppliersDirectory: nextDir } : {}),
+    };
+    if (Object.keys(settingsPatch).length > 0) {
+      updateSettings(settingsPatch);
+    }
+
+    if (canSyncCloud && profile?.workspaceId) {
+      const wsId = profile.workspaceId;
+      try {
+        if (nextProjects) await pushCollectionDataset('projects', wsId, nextProjects);
+        if (nextClients) await pushCollectionDataset('clients', wsId, nextClients);
+        if (nextSuppliers) await pushCollectionDataset('suppliers', wsId, nextSuppliers);
+        if (nextJournals) await pushCollectionDataset('journalEntries', wsId, nextJournals);
+        if (nextProducts) await pushCollectionDataset('products', wsId, nextProducts);
+        if (nextInvoices) await pushCollectionDataset('invoices', wsId, nextInvoices);
+        if (nextDailySales) await pushCollectionDataset('dailySales', wsId, nextDailySales);
+        if (nextExpenses) await pushCollectionDataset('expenses', wsId, nextExpenses);
+        if (nextChecks) await pushCollectionDataset('checks', wsId, nextChecks);
+        if (nextPayrolls) await pushCollectionDataset('payrolls', wsId, nextPayrolls);
+        if (nextTickets) await pushCollectionDataset('tickets', wsId, nextTickets);
+        if (nextSolar) await pushCollectionDataset('solarSystems', wsId, nextSolar);
+        if (nextCurrencies) {
+          await pushCollectionDataset(
+            'currencies',
+            wsId,
+            nextCurrencies.map((c) => ({ ...c, id: c.code }))
+          );
+        }
+        if (nextPartners) await pushCollectionDataset('partners', wsId, nextPartners);
+        if (nextMovements) await pushCollectionDataset('partnerMovements', wsId, nextMovements);
+        if (nextContracts) await pushCollectionDataset('savedContracts', wsId, nextContracts);
+        if (nextCatalog) await pushCollectionDataset('contractCatalog', wsId, nextCatalog);
+        if (nextAttachments) await pushCollectionDataset('contractAttachments', wsId, nextAttachments);
+        if (nextGoals) await pushCollectionDataset('dailyGoals', wsId, nextGoals);
+        if (nextQuotations) await pushCollectionDataset('quotations', wsId, nextQuotations);
+        if (nextTemplates) await pushCollectionDataset('wizardTemplates', wsId, nextTemplates);
+        if (Object.keys(settingsPatch).length > 0) {
+          await saveWorkspaceSettings(wsId, { ...settings, ...settingsPatch });
+        }
+      } catch (err) {
+        setCloudSyncError(formatFirestoreErrorAr(err));
+        throw err;
+      }
+    }
+  };
+
+  const handleSaveContract = (saved: SavedContract) => {
+    setSavedContracts((prev) => {
+      const next = [saved, ...prev.filter((x) => x.id !== saved.id)];
+      return next.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    });
+    syncUpsert('savedContracts', saved);
+  };
+
+  const handleDeleteSavedContract = (id: string) => {
+    setSavedContracts((prev) => prev.filter((x) => x.id !== id));
+    syncDelete('savedContracts', id);
   };
 
   const handleAddContractAttachment = (att: ContractAttachment) => {
@@ -662,100 +736,135 @@ function AppContent() {
     syncDelete('contractAttachments', id);
   };
 
-  // Phase 1: Real-Time Firestore Workspace Subscriptions + Auto-Seeding on Empty Workspace
+  const handleSaveQuotation = (q: SavedQuotation) => {
+    setQuotations((prev) => {
+      const idx = prev.findIndex((x) => x.id === q.id);
+      const next = idx >= 0 ? prev.map((x) => (x.id === q.id ? q : x)) : [q, ...prev];
+      return [...next].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    });
+    syncUpsert('quotations', q);
+  };
+
+  const handleDeleteQuotation = (id: string) => {
+    setQuotations((prev) => prev.filter((x) => x.id !== id));
+    syncDelete('quotations', id);
+  };
+
+  const handleSaveWizardTemplate = (tpl: ContractWizardTemplate) => {
+    setWizardTemplates((prev) => [tpl, ...prev.filter((x) => x.id !== tpl.id)]);
+    syncUpsert('wizardTemplates', tpl);
+  };
+
+  const handleDeleteWizardTemplate = (id: string) => {
+    setWizardTemplates((prev) => prev.filter((x) => x.id !== id));
+    syncDelete('wizardTemplates', id);
+  };
+
+  // Real-Time Firestore Workspace Subscriptions + One-Time Legacy Migration & Safe First-Time Seeding
   useEffect(() => {
     if (!canSyncCloud || !profile?.workspaceId) return;
     const wsId = profile.workspaceId;
     let active = true;
-    let initialSyncSettled = false;
+    setIsCloudHydrating(true);
+    setCloudSyncError(null);
+
+    const onSubError = (err: unknown) => {
+      if (!active) return;
+      setCloudSyncError(formatFirestoreErrorAr(err));
+    };
 
     const bootstrapWorkspace = async () => {
       try {
-        const hasData = await checkWorkspaceHasData(wsId);
+        const [isInitialized, hasProducts] = await Promise.all([
+          checkWorkspaceInitialized(wsId),
+          checkWorkspaceHasData(wsId),
+        ]);
         if (!active) return;
         const seedKey = `${profile.uid}:${wsId}`;
-        if (!hasData && seededWorkspaceRef.current !== seedKey) {
+        if (seededWorkspaceRef.current !== seedKey) {
           seededWorkspaceRef.current = seedKey;
-          await migrateLocalToCloud();
+          const shouldSeedDefaults = !isInitialized && !hasProducts;
+          await migrateLegacyLocalStorageToCloud(shouldSeedDefaults);
+        } else {
+          clearLegacyBrowserStorage();
         }
-      } catch {
-        // Error handler already logs/raises if Firestore permissions disallow
+      } catch (err) {
+        if (active) {
+          setCloudSyncError(formatFirestoreErrorAr(err));
+        }
       } finally {
         if (active) {
-          initialSyncSettled = true;
+          setIsCloudHydrating(false);
         }
       }
     };
     void bootstrapWorkspace();
 
     const unsubscribers = [
-      subscribeWorkspaceCollection<Project>('projects', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setProjects(items);
-      }),
-      subscribeWorkspaceCollection<Product>('products', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) {
+      subscribeWorkspaceCollection<Project>('projects', wsId, (items) => active && setProjects(items), onSubError),
+      subscribeWorkspaceCollection<Product>(
+        'products',
+        wsId,
+        (items) => {
+          if (!active) return;
           setProducts(
             items.map((p) => ({
               ...p,
               imageUrl: p.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name),
             }))
           );
-        }
-      }),
-      subscribeWorkspaceCollection<Client>('clients', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setClients(items);
-      }),
-      subscribeWorkspaceCollection<Supplier>('suppliers', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setSuppliers(items);
-      }),
-      subscribeWorkspaceCollection<Invoice>('invoices', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setInvoices(items);
-      }),
-      subscribeWorkspaceCollection<DailySale>('dailySales', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setDailySales(items);
-      }),
-      subscribeWorkspaceCollection<ExpenseRecord>('expenses', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setExpenses(items);
-      }),
-      subscribeWorkspaceCollection<CheckRecord>('checks', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setChecks(items);
-      }),
-      subscribeWorkspaceCollection<TechnicianPayroll>('payrolls', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setPayrolls(items);
-      }),
-      subscribeWorkspaceCollection<MaintenanceTicket>('tickets', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setTickets(items);
-      }),
-      subscribeWorkspaceCollection<SolarSystemPackage>('solarSystems', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setSolarSystems(items);
-      }),
+        },
+        onSubError
+      ),
+      subscribeWorkspaceCollection<Client>('clients', wsId, (items) => active && setClients(items), onSubError),
+      subscribeWorkspaceCollection<Supplier>('suppliers', wsId, (items) => active && setSuppliers(items), onSubError),
+      subscribeWorkspaceCollection<Invoice>('invoices', wsId, (items) => active && setInvoices(items), onSubError),
+      subscribeWorkspaceCollection<DailySale>('dailySales', wsId, (items) => active && setDailySales(items), onSubError),
+      subscribeWorkspaceCollection<ExpenseRecord>('expenses', wsId, (items) => active && setExpenses(items), onSubError),
+      subscribeWorkspaceCollection<CheckRecord>('checks', wsId, (items) => active && setChecks(items), onSubError),
+      subscribeWorkspaceCollection<TechnicianPayroll>('payrolls', wsId, (items) => active && setPayrolls(items), onSubError),
+      subscribeWorkspaceCollection<MaintenanceTicket>('tickets', wsId, (items) => active && setTickets(items), onSubError),
+      subscribeWorkspaceCollection<SolarSystemPackage>('solarSystems', wsId, (items) => active && setSolarSystems(items), onSubError),
       subscribeWorkspaceCollection<Currency>('currencies', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setCurrencies(items);
-      }),
+        if (!active) return;
+        setCurrencies(items.length > 0 ? items : initialCurrencies);
+      }, onSubError),
       subscribeWorkspaceCollection<Partner>('partners', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setPartners(normalizePartnerConsistency(items));
-      }),
-      subscribeWorkspaceCollection<PartnerMovement>('partnerMovements', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setPartnerMovements(items);
-      }),
-      subscribeWorkspaceCollection<JournalEntry>('journalEntries', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setJournalEntries(items);
-      }),
-      subscribeWorkspaceCollection<ContractEquipmentItem>('contractCatalog', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setContractCatalog(items);
-      }),
-      subscribeWorkspaceCollection<SavedContract>('savedContracts', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) {
-          setSavedContracts(items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')));
-        }
-      }),
-      subscribeWorkspaceCollection<ContractAttachment>('contractAttachments', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) {
-          setContractAttachments(
-            items.sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''))
-          );
-        }
-      }),
+        if (!active) return;
+        setPartners(normalizePartnerConsistency(items));
+      }, onSubError),
+      subscribeWorkspaceCollection<PartnerMovement>('partnerMovements', wsId, (items) => active && setPartnerMovements(items), onSubError),
+      subscribeWorkspaceCollection<JournalEntry>('journalEntries', wsId, (items) => active && setJournalEntries(items), onSubError),
+      subscribeWorkspaceCollection<ContractEquipmentItem>('contractCatalog', wsId, (items) => active && setContractCatalog(items), onSubError),
+      subscribeWorkspaceCollection<SavedContract>(
+        'savedContracts',
+        wsId,
+        (items) => {
+          if (!active) return;
+          setSavedContracts([...items].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')));
+        },
+        onSubError
+      ),
+      subscribeWorkspaceCollection<ContractAttachment>(
+        'contractAttachments',
+        wsId,
+        (items) => {
+          if (!active) return;
+          setContractAttachments([...items].sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || '')));
+        },
+        onSubError
+      ),
+      subscribeWorkspaceCollection<DailyGoal>('dailyGoals', wsId, (items) => active && setDailyGoals(items), onSubError),
+      subscribeWorkspaceCollection<SavedQuotation>(
+        'quotations',
+        wsId,
+        (items) => {
+          if (!active) return;
+          setQuotations([...items].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')));
+        },
+        onSubError
+      ),
+      subscribeWorkspaceCollection<ContractWizardTemplate>('wizardTemplates', wsId, (items) => active && setWizardTemplates(items), onSubError),
     ];
 
     return () => {
@@ -1620,7 +1729,11 @@ function AppContent() {
     setDailySales((prev) => [enrichedSale, ...prev]);
     syncUpsert('dailySales', enrichedSale);
 
-    if ((enrichedSale.paymentMethod === 'credit' || enrichedSale.status === 'unpaid') && matchedClient) {
+    if (
+      enrichedSale.status !== 'canceled' &&
+      (enrichedSale.paymentMethod === 'credit' || enrichedSale.status === 'unpaid') &&
+      matchedClient
+    ) {
       const updatedClient: Client = {
         ...matchedClient,
         balance: Number((matchedClient.balance + enrichedSale.amount).toFixed(2)),
@@ -1630,7 +1743,7 @@ function AppContent() {
     }
 
     const je: JournalEntry = {
-      id: `je-${Date.now()}`,
+      id: `je-ds-${uidSuffix()}`,
       date: enrichedSale.date,
       description: `مبيعات يومية - فاتورة ${enrichedSale.invoiceNumber} للعميل ${enrichedSale.clientName}`,
       debitAccount:
@@ -1644,6 +1757,97 @@ function AppContent() {
     };
     setJournalEntries((prev) => [je, ...prev]);
     syncUpsert('journalEntries', je);
+  };
+
+  const handleUpdateDailySale = (updatedSale: DailySale) => {
+    const oldSale = dailySales.find((s) => s.id === updatedSale.id);
+    if (!oldSale || oldSale.status === 'canceled') return;
+
+    const finalSale: DailySale = {
+      ...updatedSale,
+      editedAt: new Date().toISOString(),
+    };
+    setDailySales((prev) => prev.map((s) => (s.id === finalSale.id ? finalSale : s)));
+    syncUpsert('dailySales', finalSale);
+
+    const oldReceivable =
+      oldSale.status !== 'canceled' && (oldSale.paymentMethod === 'credit' || oldSale.status === 'unpaid')
+        ? oldSale.amount
+        : 0;
+    const newReceivable =
+      finalSale.status !== 'canceled' && (finalSale.paymentMethod === 'credit' || finalSale.status === 'unpaid')
+        ? finalSale.amount
+        : 0;
+    const delta = Number((newReceivable - oldReceivable).toFixed(2));
+    const matchedClient = findMatchingClient(clients, finalSale.clientId || oldSale.clientId, finalSale.clientName);
+
+    if (delta !== 0 && matchedClient) {
+      const updatedClient: Client = {
+        ...matchedClient,
+        balance: Number((matchedClient.balance + delta).toFixed(2)),
+      };
+      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+      syncUpsert('clients', updatedClient);
+    }
+
+    if (oldSale.amount !== finalSale.amount) {
+      const diff = Number((finalSale.amount - oldSale.amount).toFixed(2));
+      const todayIso = new Date().toISOString().split('T')[0];
+      const je: JournalEntry = {
+        id: `je-ds-edit-${uidSuffix()}`,
+        date: todayIso,
+        description: `تعديل عملية بيع يومي ${finalSale.invoiceNumber || finalSale.id} (${finalSale.clientName})`,
+        debitAccount: diff >= 0 ? 'حساب العملاء / التسويات (1210)' : 'مبيعات معدلة / مردودات (4120)',
+        creditAccount: diff >= 0 ? 'إيرادات عقود التركيب والبيع (4110)' : 'حساب العملاء / التسويات (1210)',
+        amount: Math.abs(diff),
+      };
+      setJournalEntries((prev) => [je, ...prev]);
+      syncUpsert('journalEntries', je);
+    }
+  };
+
+  const handleCancelDailySale = (saleId: string, reason: string) => {
+    const oldSale = dailySales.find((s) => s.id === saleId);
+    if (!oldSale || oldSale.status === 'canceled') return;
+
+    const nowIso = new Date().toISOString();
+    const todayIso = nowIso.split('T')[0];
+    const canceledSale: DailySale = {
+      ...oldSale,
+      status: 'canceled',
+      cancelReason: reason.trim() || 'تم إلغاء عملية البيع / مرتجع بيع',
+      canceledAt: nowIso,
+    };
+    setDailySales((prev) => prev.map((s) => (s.id === saleId ? canceledSale : s)));
+    syncUpsert('dailySales', canceledSale);
+
+    const matchedClient = findMatchingClient(clients, oldSale.clientId, oldSale.clientName);
+    const wasCredit = oldSale.paymentMethod === 'credit' || oldSale.status === 'unpaid';
+    if (wasCredit && matchedClient) {
+      const updatedClient: Client = {
+        ...matchedClient,
+        balance: Number((matchedClient.balance - oldSale.amount).toFixed(2)),
+      };
+      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+      syncUpsert('clients', updatedClient);
+    }
+
+    const revJe: JournalEntry = {
+      id: `je-ds-cancel-${uidSuffix()}`,
+      date: todayIso,
+      description: `إلغاء ومرتجع بيع يومي ${oldSale.invoiceNumber || ''} (${oldSale.clientName}) — السبب: ${canceledSale.cancelReason}`,
+      debitAccount: 'مبيعات ملغاة ومردودة (4120)',
+      creditAccount: wasCredit
+        ? 'حساب العملاء - ذمم مدينة (1210)'
+        : oldSale.paymentMethod === 'bank_transfer'
+          ? 'الحساب البنكي - بنك فلسطين (1120)'
+          : oldSale.paymentMethod === 'check'
+            ? 'أوراق القبض - شيكات واردة (1130)'
+            : 'الصندوق الرئيسي (1110)',
+      amount: oldSale.amount,
+    };
+    setJournalEntries((prev) => [revJe, ...prev]);
+    syncUpsert('journalEntries', revJe);
   };
 
   const handleAddExpense = (newExp: ExpenseRecord) => {
@@ -1664,7 +1868,7 @@ function AppContent() {
           : 'الصندوق الرئيسي (1110)';
 
     const newJe: JournalEntry = {
-      id: `je-${Date.now()}`,
+      id: `je-exp-${uidSuffix()}`,
       date: newExp.date,
       description: `مصروف يومي: ${newExp.description}${newExp.paidSource === 'partner' ? ` (دفعها ${partnerDisplayName})` : ''}`,
       debitAccount: 'مصاريف تشغيلية (5100)',
@@ -1676,7 +1880,7 @@ function AppContent() {
 
     if (newExp.paidSource === 'partner' && newExp.paidByPartnerId) {
       const mov: PartnerMovement = {
-        id: `pm-exp-${Date.now()}`,
+        id: `pm-exp-${uidSuffix()}`,
         date: newExp.date,
         partnerId: newExp.paidByPartnerId,
         partnerName: partnerDisplayName,
@@ -1699,7 +1903,7 @@ function AppContent() {
       ...(matchedClient ? { clientId: matchedClient.id } : {}),
     };
 
-    const jeId = `je-inv-${Date.now()}`;
+    const jeId = `je-inv-${uidSuffix()}`;
     const isImmediatePaid = enrichedInv.status === 'paid';
     const storedInv: Invoice = isImmediatePaid
       ? { ...enrichedInv, paidJournalId: enrichedInv.paidJournalId || jeId }
@@ -1708,7 +1912,7 @@ function AppContent() {
     setInvoices((prev) => [storedInv, ...prev]);
     syncUpsert('invoices', storedInv);
 
-    if (!isImmediatePaid && matchedClient) {
+    if (!isImmediatePaid && storedInv.status !== 'canceled' && matchedClient) {
       const updatedClient: Client = {
         ...matchedClient,
         balance: Number((matchedClient.balance + storedInv.totalAmount).toFixed(2)),
@@ -1731,7 +1935,11 @@ function AppContent() {
 
   const handleUpdateInvoiceStatus = (invoiceId: string, status: Invoice['status']) => {
     const inv = invoices.find((i) => i.id === invoiceId);
-    if (!inv || inv.status === status) return;
+    if (!inv || inv.status === status || inv.status === 'canceled') return;
+    if (status === 'canceled') {
+      handleCancelInvoice(invoiceId, 'تم إلغاء الفاتورة / مرتجع بيع');
+      return;
+    }
 
     const matchedClient = findMatchingClient(clients, inv.clientId, inv.clientName);
     const todayIso = new Date().toISOString().split('T')[0];
@@ -1739,7 +1947,7 @@ function AppContent() {
     let updatedInv: Invoice = { ...inv, status };
 
     if (status === 'paid' && !inv.paidJournalId) {
-      const payJeId = `je-inv-pay-${Date.now()}`;
+      const payJeId = `je-inv-pay-${uidSuffix()}`;
       const je: JournalEntry = {
         id: payJeId,
         date: todayIso,
@@ -1763,7 +1971,7 @@ function AppContent() {
       updatedInv = { ...updatedInv, paidJournalId: payJeId };
     } else if (inv.status === 'paid' && status !== 'paid' && inv.paidJournalId) {
       const revJe: JournalEntry = {
-        id: `je-inv-rev-${Date.now()}`,
+        id: `je-inv-rev-${uidSuffix()}`,
         date: todayIso,
         description: `عكس تحصيل فاتورة مبيعات ${inv.invoiceNumber} (${inv.clientName})`,
         debitAccount: 'حساب العملاء - ذمم مدينة (1210)',
@@ -1787,6 +1995,101 @@ function AppContent() {
 
     setInvoices((prev) => prev.map((item) => (item.id === invoiceId ? updatedInv : item)));
     syncUpsert('invoices', updatedInv);
+  };
+
+  const handleUpdateInvoice = (updatedInv: Invoice) => {
+    const oldInv = invoices.find((i) => i.id === updatedInv.id);
+    if (!oldInv || oldInv.status === 'canceled') return;
+
+    const finalInv: Invoice = {
+      ...updatedInv,
+      editedAt: new Date().toISOString(),
+    };
+    setInvoices((prev) => prev.map((i) => (i.id === finalInv.id ? finalInv : i)));
+    syncUpsert('invoices', finalInv);
+
+    const oldOutstanding = oldInv.status === 'paid' || oldInv.status === 'canceled' ? 0 : oldInv.totalAmount;
+    const newOutstanding = finalInv.status === 'paid' || finalInv.status === 'canceled' ? 0 : finalInv.totalAmount;
+    const balanceDelta = Number((newOutstanding - oldOutstanding).toFixed(2));
+    const matchedClient = findMatchingClient(clients, finalInv.clientId || oldInv.clientId, finalInv.clientName);
+
+    if (balanceDelta !== 0 && matchedClient) {
+      const updatedClient: Client = {
+        ...matchedClient,
+        balance: Number((matchedClient.balance + balanceDelta).toFixed(2)),
+      };
+      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+      syncUpsert('clients', updatedClient);
+    }
+
+    if (oldInv.totalAmount !== finalInv.totalAmount) {
+      const diff = Number((finalInv.totalAmount - oldInv.totalAmount).toFixed(2));
+      const todayIso = new Date().toISOString().split('T')[0];
+      const je: JournalEntry = {
+        id: `je-inv-edit-${uidSuffix()}`,
+        date: todayIso,
+        description: `تعديل فاتورة مبيعات ${finalInv.invoiceNumber} (${finalInv.clientName})`,
+        debitAccount: diff >= 0 ? 'حساب العملاء - ذمم مدينة (1210)' : 'مبيعات معدلة / مردودات (4120)',
+        creditAccount: diff >= 0 ? 'إيرادات عقود التركيب والبيع (4110)' : 'حساب العملاء - ذمم مدينة (1210)',
+        amount: Math.abs(diff),
+      };
+      setJournalEntries((prev) => [je, ...prev]);
+      syncUpsert('journalEntries', je);
+    }
+  };
+
+  const handleCancelInvoice = (invoiceId: string, reason: string) => {
+    const oldInv = invoices.find((i) => i.id === invoiceId);
+    if (!oldInv || oldInv.status === 'canceled') return;
+
+    const nowIso = new Date().toISOString();
+    const todayIso = nowIso.split('T')[0];
+    const canceledInv: Invoice = {
+      ...oldInv,
+      status: 'canceled',
+      cancelReason: reason.trim() || 'تم إلغاء الفاتورة / تراجع عن البيع',
+      canceledAt: nowIso,
+    };
+
+    setInvoices((prev) => prev.map((i) => (i.id === invoiceId ? canceledInv : i)));
+    syncUpsert('invoices', canceledInv);
+
+    const matchedClient = findMatchingClient(clients, oldInv.clientId, oldInv.clientName);
+    const wasPaid = oldInv.status === 'paid';
+
+    if (!wasPaid && matchedClient) {
+      const updatedClient: Client = {
+        ...matchedClient,
+        balance: Number((matchedClient.balance - oldInv.totalAmount).toFixed(2)),
+      };
+      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+      syncUpsert('clients', updatedClient);
+    }
+
+    const revJe: JournalEntry = {
+      id: `je-inv-cancel-${uidSuffix()}`,
+      date: todayIso,
+      description: `إلغاء فاتورة مبيعات ${oldInv.invoiceNumber} (${oldInv.clientName}) — السبب: ${canceledInv.cancelReason}`,
+      debitAccount: 'مبيعات ملغاة ومردودة (4120)',
+      creditAccount: wasPaid ? 'الحساب البنكي (1120)' : 'حساب العملاء - ذمم مدينة (1210)',
+      amount: oldInv.totalAmount,
+    };
+    setJournalEntries((prev) => [revJe, ...prev]);
+    syncUpsert('journalEntries', revJe);
+
+    if (oldInv.contractId) {
+      const pendingLinkedChecks = checks.filter(
+        (c) => c.contractId === oldInv.contractId && c.type === 'incoming' && c.status === 'pending'
+      );
+      if (pendingLinkedChecks.length > 0) {
+        const canceledSet = new Set(pendingLinkedChecks.map((c) => c.id));
+        const nextChecks = checks.map((c) =>
+          canceledSet.has(c.id) ? { ...c, status: 'canceled' as const } : c
+        );
+        setChecks(nextChecks);
+        nextChecks.filter((c) => canceledSet.has(c.id)).forEach((c) => syncUpsert('checks', c));
+      }
+    }
   };
 
   const handleAddJournalEntry = (entry: JournalEntry) => {
@@ -1826,7 +2129,11 @@ function AppContent() {
     }
     syncUpsert('clients', targetClient);
 
-    let finalProj: Project = { ...payload.project, clientId: targetClient.id };
+    let finalProj: Project = {
+      ...payload.project,
+      clientId: targetClient.id,
+      ...(payload.contractId ? { contractId: payload.contractId } : {}),
+    };
     const createdJournals: JournalEntry[] = [];
 
     if ((finalProj.status === 'active' || finalProj.status === 'installed') && finalProj.materials.length > 0) {
@@ -1855,12 +2162,16 @@ function AppContent() {
     setProjects((prev) => [finalProj, ...prev]);
     syncUpsert('projects', finalProj);
 
-    const finalInvoice: Invoice = { ...payload.invoice, clientId: targetClient.id };
+    const finalInvoice: Invoice = {
+      ...payload.invoice,
+      clientId: targetClient.id,
+      ...(payload.contractId ? { contractId: payload.contractId } : {}),
+    };
     setInvoices((prev) => [finalInvoice, ...prev]);
     syncUpsert('invoices', finalInvoice);
 
     const arJe: JournalEntry = {
-      id: `je-ct-ar-${Date.now()}`,
+      id: `je-ct-ar-${uidSuffix()}`,
       date: finalInvoice.issueDate,
       description: `عقد وفاتورة ${finalInvoice.invoiceNumber} للعميل ${finalInvoice.clientName}`,
       debitAccount: 'حساب العملاء - ذمم مدينة (1210)',
@@ -1876,9 +2187,205 @@ function AppContent() {
       const finalChecks = payload.checks.map((chk) => ({
         ...chk,
         clientId: targetClient.id,
+        ...(payload.contractId ? { contractId: payload.contractId } : {}),
       }));
       setChecks((prev) => [...finalChecks, ...prev]);
       finalChecks.forEach((chk) => syncUpsert('checks', chk));
+    }
+  };
+
+  const handleCancelContractWithReversal = (contractId: string, reason: string) => {
+    const target = savedContracts.find((c) => c.id === contractId);
+    if (!target) return;
+
+    const cleanReason = reason.trim() || 'إلغاء العقد والتراجع عن البيع';
+    const contractNum = target.state.contractNumber;
+    const nowIso = new Date().toISOString();
+    const todayIso = nowIso.split('T')[0];
+
+    const updatedContract: SavedContract = {
+      ...target,
+      updatedAt: nowIso,
+      state: {
+        ...target.state,
+        contractStatus: 'canceled',
+      },
+    };
+    setSavedContracts((prev) => prev.map((c) => (c.id === contractId ? updatedContract : c)));
+    syncUpsert('savedContracts', updatedContract);
+
+    const newJournals: JournalEntry[] = [];
+
+    // 1. Reverse linked project & return deducted stock
+    const linkedProject = projects.find(
+      (p) =>
+        p.status !== 'canceled' &&
+        (p.contractId === contractId || (contractNum && p.projectName.includes(contractNum)))
+    );
+    if (linkedProject) {
+      let returnedCost = 0;
+      if (linkedProject.stockDeducted && linkedProject.materials.length > 0) {
+        const qtyByProd = new Map<string, number>();
+        for (const m of linkedProject.materials) {
+          qtyByProd.set(m.productId, (qtyByProd.get(m.productId) || 0) + m.quantity);
+          returnedCost += (m.unitCost || 0) * m.quantity;
+        }
+        const changedProducts: Product[] = [];
+        const nextProducts = products.map((p) => {
+          const addQty = qtyByProd.get(p.id);
+          if (!addQty) return p;
+          const up = { ...p, stockQty: p.stockQty + addQty };
+          changedProducts.push(up);
+          return up;
+        });
+        if (changedProducts.length > 0) {
+          setProducts(nextProducts);
+          changedProducts.forEach((p) => syncUpsert('products', p));
+        }
+        if (returnedCost > 0) {
+          newJournals.push({
+            id: `je-ct-retstock-${uidSuffix()}`,
+            date: todayIso,
+            description: `إرجاع مواد مشروع ملغى للعقد ${contractNum} (${cleanReason})`,
+            debitAccount: 'مخزون المستودع (1310)',
+            creditAccount: 'تكلفة المشاريع والبضاعة المباعة (5200)',
+            amount: Number(returnedCost.toFixed(2)),
+          });
+        }
+      }
+      const canceledProj: Project = {
+        ...linkedProject,
+        status: 'canceled',
+        stockDeducted: false,
+        notes: `${linkedProject.notes ? `${linkedProject.notes}\n` : ''}[ملغى]: ${cleanReason}`,
+      };
+      setProjects((prev) => prev.map((p) => (p.id === canceledProj.id ? canceledProj : p)));
+      syncUpsert('projects', canceledProj);
+    }
+
+    // 2. Cancel linked invoice & adjust client balance
+    const linkedInv = invoices.find(
+      (inv) =>
+        inv.status !== 'canceled' &&
+        (inv.contractId === contractId || (contractNum && inv.invoiceNumber === contractNum))
+    );
+    if (linkedInv) {
+      const canceledInv: Invoice = {
+        ...linkedInv,
+        status: 'canceled',
+        cancelReason: cleanReason,
+        canceledAt: nowIso,
+      };
+      setInvoices((prev) => prev.map((i) => (i.id === canceledInv.id ? canceledInv : i)));
+      syncUpsert('invoices', canceledInv);
+
+      const matchedClient = findMatchingClient(clients, linkedInv.clientId, linkedInv.clientName);
+      const wasPaid = linkedInv.status === 'paid';
+      if (!wasPaid && matchedClient) {
+        const updatedClient: Client = {
+          ...matchedClient,
+          balance: Number((matchedClient.balance - linkedInv.totalAmount).toFixed(2)),
+        };
+        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+        syncUpsert('clients', updatedClient);
+      }
+
+      newJournals.push({
+        id: `je-ct-cancel-${uidSuffix()}`,
+        date: todayIso,
+        description: `إلغاء عقد وفاتورة ${linkedInv.invoiceNumber} (${linkedInv.clientName}) — السبب: ${cleanReason}`,
+        debitAccount: 'مبيعات ملغاة ومردودة (4120)',
+        creditAccount: wasPaid ? 'الحساب البنكي (1120)' : 'حساب العملاء - ذمم مدينة (1210)',
+        amount: linkedInv.totalAmount,
+      });
+    }
+
+    if (newJournals.length > 0) {
+      setJournalEntries((prev) => [...newJournals, ...prev]);
+      newJournals.forEach((je) => syncUpsert('journalEntries', je));
+    }
+
+    // 3. Cancel pending incoming checks linked to this contract
+    const linkedPendingChecks = checks.filter(
+      (chk) =>
+        chk.type === 'incoming' &&
+        chk.status === 'pending' &&
+        (chk.contractId === contractId || (contractNum && (chk.notes || '').includes(contractNum)))
+    );
+    if (linkedPendingChecks.length > 0) {
+      const idsToCancel = new Set(linkedPendingChecks.map((c) => c.id));
+      const updatedChecks = checks.map((c) =>
+        idsToCancel.has(c.id) ? { ...c, status: 'canceled' as const } : c
+      );
+      setChecks(updatedChecks);
+      updatedChecks.filter((c) => idsToCancel.has(c.id)).forEach((c) => syncUpsert('checks', c));
+    }
+  };
+
+  const handleResetOperationalData = async (): Promise<void> => {
+    const oldProjects = [...projects];
+    const oldClients = [...clients];
+    const oldInvoices = [...invoices];
+    const oldDailySales = [...dailySales];
+    const oldExpenses = [...expenses];
+    const oldChecks = [...checks];
+    const oldPayrolls = [...payrolls];
+    const oldTickets = [...tickets];
+    const oldPartnerMovements = [...partnerMovements];
+    const oldJournals = [...journalEntries];
+    const oldContracts = [...savedContracts];
+    const oldAttachments = [...contractAttachments];
+    const oldGoals = [...dailyGoals];
+    const oldQuotations = [...quotations];
+    const oldTemplates = [...wizardTemplates];
+
+    const zeroSuppliers = suppliers.map((s) => ({ ...s, balance: 0, transactions: [] }));
+    const zeroPartners = partners.map((p) => ({ ...p, investedCapital: 0 }));
+
+    setProjects([]);
+    setClients([]);
+    setInvoices([]);
+    setDailySales([]);
+    setExpenses([]);
+    setChecks([]);
+    setPayrolls([]);
+    setTickets([]);
+    setPartnerMovements([]);
+    setJournalEntries([]);
+    setSavedContracts([]);
+    setContractAttachments([]);
+    setDailyGoals([]);
+    setQuotations([]);
+    setWizardTemplates([]);
+    setSuppliers(zeroSuppliers);
+    setPartners(zeroPartners);
+
+    clearLegacyBrowserStorage();
+
+    if (canSyncCloud && profile?.workspaceId) {
+      const wsId = profile.workspaceId;
+      const deleteAll = async (col: ErpCollectionName, list: Array<{ id: string }>) => {
+        for (const item of list) {
+          await deleteErpDoc(col, item.id);
+        }
+      };
+      await deleteAll('projects', oldProjects);
+      await deleteAll('clients', oldClients);
+      await deleteAll('invoices', oldInvoices);
+      await deleteAll('dailySales', oldDailySales);
+      await deleteAll('expenses', oldExpenses);
+      await deleteAll('checks', oldChecks);
+      await deleteAll('payrolls', oldPayrolls);
+      await deleteAll('tickets', oldTickets);
+      await deleteAll('partnerMovements', oldPartnerMovements);
+      await deleteAll('journalEntries', oldJournals);
+      await deleteAll('savedContracts', oldContracts);
+      await deleteAll('contractAttachments', oldAttachments);
+      await deleteAll('dailyGoals', oldGoals);
+      await deleteAll('quotations', oldQuotations);
+      await deleteAll('wizardTemplates', oldTemplates);
+      await pushCollectionDataset('suppliers', wsId, zeroSuppliers);
+      await pushCollectionDataset('partners', wsId, zeroPartners);
     }
   };
 
@@ -1888,25 +2395,29 @@ function AppContent() {
       id: `goal-${Date.now()}`,
     };
     setDailyGoals((prev) => [created, ...prev]);
+    syncUpsert('dailyGoals', created);
   };
 
   const handleToggleDailyGoalStatus = (goalId: string) => {
     const nowIso = new Date().toISOString();
-    setDailyGoals((prev) =>
-      prev.map((g) => {
-        if (g.id !== goalId) return g;
-        const nextStatus = g.status === 'achieved' ? 'pending' : 'achieved';
-        return {
-          ...g,
-          status: nextStatus,
-          achievedAt: nextStatus === 'achieved' ? nowIso : undefined,
-        };
-      })
-    );
+    const target = dailyGoals.find((g) => g.id === goalId);
+    if (!target) return;
+    const nextStatus: DailyGoal['status'] = target.status === 'achieved' ? 'pending' : 'achieved';
+    const updated: DailyGoal = {
+      ...target,
+      status: nextStatus,
+      ...(nextStatus === 'achieved' ? { achievedAt: nowIso } : {}),
+    };
+    if (nextStatus !== 'achieved') {
+      delete updated.achievedAt;
+    }
+    setDailyGoals((prev) => prev.map((g) => (g.id === goalId ? updated : g)));
+    syncUpsert('dailyGoals', updated);
   };
 
   const handleDeleteDailyGoal = (goalId: string) => {
     setDailyGoals((prev) => prev.filter((g) => g.id !== goalId));
+    syncDelete('dailyGoals', goalId);
   };
 
   const lowStockCount = products.filter((p) => p.stockQty <= p.minLimit).length;
@@ -1919,6 +2430,105 @@ function AppContent() {
     [savedContracts]
   );
 
+  const cloudBackupSnapshot: ErpBackupSnapshot = {
+    version: '3.0-cloud',
+    exportedAt: new Date().toISOString(),
+    companyName: settings.companyNameAr,
+    settings,
+    projects,
+    clients,
+    suppliers,
+    ledgerEntries: journalEntries,
+    products,
+    invoices,
+    dailySales,
+    expenses,
+    checks,
+    payrolls,
+    tickets,
+    solarSystems,
+    currencies,
+    partners,
+    partnerMovements,
+    savedContracts,
+    contractCatalog,
+    contractAttachments,
+    dailyGoals,
+    quotations,
+    wizardTemplates,
+    suppliersDirectory,
+  };
+
+  if (!authReady) {
+    return (
+      <div
+        dir="rtl"
+        className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 gap-4"
+      >
+        <RawafidLogo variant="full" width={128} height={88} customSrc={settings.logoDataUrl || undefined} />
+        <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
+        <p className="text-sm font-bold text-slate-200">
+          جاري الاتصال بقاعدة البيانات السحابية ومزامنة الجلسة...
+        </p>
+      </div>
+    );
+  }
+
+  if (!isCloudActive) {
+    return (
+      <div
+        dir="rtl"
+        className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4"
+      >
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-5 text-center">
+          <div className="flex justify-center">
+            <div className="bg-white rounded-2xl p-3 border border-amber-500/30 shadow-md">
+              <RawafidLogo variant="full" width={130} height={86} customSrc={settings.logoDataUrl || undefined} />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-black text-white">{settings.companyNameAr}</h1>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              نظام المحاسبة والعقود والمخازن المركزي (Cloud Firestore ERP). سجل الدخول بحساب Google المصرّح به للوصول إلى قاعدة البيانات الموحدة عبر كافة الأجهزة والمتصفحات.
+            </p>
+          </div>
+
+          {authError && (
+            <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs font-bold text-right flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <div className="flex-1">{authError}</div>
+              <button type="button" onClick={clearAuthError} className="text-red-300 hover:text-white">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={isSigningIn}
+            onClick={() => void signInWithGoogle()}
+            className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition"
+          >
+            {isSigningIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+            تسجيل الدخول عبر Google
+          </button>
+
+          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-400 text-right space-y-1">
+            <div className="font-bold text-sky-400 flex items-center gap-1.5">
+              <Cloud className="w-3.5 h-3.5 shrink-0" />
+              حفظ فوري ومشترك عبر جميع الأجهزة
+            </div>
+            <p>
+              يتم حفظ الأصناف والمستودعات والعقود والعملاء والأسعار والمخزون مباشرة في قاعدة البيانات السحابية ولا تضيع بعد تحديث الموقع أو إعادة النشر.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const activeSyncError = cloudSyncError || settingsSyncError;
+
   return (
     <div
       data-theme={currentTheme}
@@ -1930,7 +2540,7 @@ function AppContent() {
       {/* Top Navbar */}
       <Navbar
         currentTheme={currentTheme}
-        onThemeChange={setCurrentTheme}
+        onThemeChange={handleThemeChange}
         products={products}
         clients={clients}
         suppliers={suppliers}
@@ -1939,6 +2549,8 @@ function AppContent() {
         tickets={tickets}
         checks={checks}
         onNavigateTab={navigateToTab}
+        backupSnapshot={cloudBackupSnapshot}
+        onRestoreBackupSnapshot={handleRestoreBackupSnapshot}
       />
 
       {/* Main Body Layout */}
@@ -1956,6 +2568,46 @@ function AppContent() {
             settings.displayDensity === 'compact' ? 'p-3 md:p-5' : 'p-4 md:p-7'
           } overflow-y-auto print:p-0 print:bg-none print:bg-white print:overflow-visible`}
         >
+          {profile?.role === 'pending' && (
+            <div className="no-print max-w-[1440px] mx-auto mb-4 p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <strong>حسابك بانتظار اعتماد الإدارة:</strong> أنت تعمل حالياً ضمن مساحة تجربة معزولة (
+                <span className="font-mono">{profile.workspaceId}</span>). لعرض وتعديل بيانات الشركة المشتركة عبر الأجهزة (
+                <span className="font-mono">rawafid-main</span>)، يرجى مطالبة مدير النظام بترقية صلاحيتك من تبويب «الإعدادات ← صلاحيات الفريق».
+              </div>
+            </div>
+          )}
+
+          {activeSyncError && (
+            <div className="no-print max-w-[1440px] mx-auto mb-4 p-3.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <div>
+                  <strong>خطأ في المزامنة السحابية: </strong>
+                  {activeSyncError}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudSyncError(null);
+                  clearSettingsSyncError();
+                }}
+                className="text-red-300 hover:text-white shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {isCloudHydrating && (
+            <div className="no-print max-w-[1440px] mx-auto mb-4 px-3.5 py-2 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-300 text-xs flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>جاري مزامنة بيانات مساحة العمل السحابية...</span>
+            </div>
+          )}
+
           <MotionConfig reducedMotion="user">
             <AnimatePresence mode="wait">
               <motion.div
@@ -2000,10 +2652,20 @@ function AppContent() {
                 suppliersDirectory={suppliersDirectory}
                 initialSubTab={contractsSubTab}
                 navNonce={navNonce}
+                savedContracts={savedContracts}
+                onSaveContract={handleSaveContract}
+                onDeleteSavedContract={handleDeleteSavedContract}
+                onCancelContractWithReversal={handleCancelContractWithReversal}
                 contractAttachments={contractAttachments}
                 projects={projects}
                 onAddContractAttachment={handleAddContractAttachment}
                 onDeleteContractAttachment={handleDeleteContractAttachment}
+                savedQuotations={quotations}
+                onSaveQuotation={handleSaveQuotation}
+                onDeleteQuotation={handleDeleteQuotation}
+                wizardTemplates={wizardTemplates}
+                onSaveWizardTemplate={handleSaveWizardTemplate}
+                onDeleteWizardTemplate={handleDeleteWizardTemplate}
                 onRegisterProjectFromContract={(newProj) => {
                   handleAddProject(newProj);
                 }}
@@ -2058,6 +2720,8 @@ function AppContent() {
                 clients={clients}
                 invoices={invoices}
                 dailySales={dailySales}
+                projects={projects}
+                checks={checks}
                 onAddClient={handleAddClient}
                 onUpdateClient={handleUpdateClient}
               />
@@ -2071,7 +2735,11 @@ function AppContent() {
                 suppliers={suppliers}
                 currencies={currencies}
                 onAddDailySale={handleAddDailySale}
+                onUpdateDailySale={handleUpdateDailySale}
+                onCancelDailySale={handleCancelDailySale}
                 onAddInvoice={handleAddInvoice}
+                onUpdateInvoice={handleUpdateInvoice}
+                onCancelInvoice={handleCancelInvoice}
                 onAddCheck={handleAddCheck}
                 onUpdateCheckStatus={handleUpdateCheckStatus}
                 onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
@@ -2131,6 +2799,7 @@ function AppContent() {
                 payrolls={payrolls}
                 partners={partners}
                 partnerMovements={partnerMovements}
+                suppliers={suppliers}
                 journalEntries={journalEntries}
                 currencies={currencies}
                 onAddPartner={handleAddPartner}
@@ -2145,33 +2814,14 @@ function AppContent() {
             {activeTab === 'settings' && (
               <SettingsView
                 currentTheme={currentTheme}
-                onThemeChange={setCurrentTheme}
+                onThemeChange={handleThemeChange}
                 onSyncCurrencyRates={handleSyncCurrencyRates}
                 onSyncPartnerFromManager={handleSyncPartnerFromManager}
                 onReseedMissingProducts={handleReseedMissingProducts}
-                onMigrateLocalToCloud={migrateLocalToCloud}
-                backupSnapshot={{
-                  projects,
-                  clients,
-                  suppliers,
-                  ledgerEntries: journalEntries,
-                  products,
-                  invoices,
-                  dailySales,
-                  expenses,
-                  checks,
-                  payrolls,
-                  tickets,
-                  solarSystems,
-                  currencies,
-                  partners,
-                  partnerMovements,
-                  savedContracts,
-                  contractCatalog,
-                  contractAttachments,
-                  dailyGoals,
-                  settings,
-                }}
+                onMigrateLocalToCloud={() => migrateLegacyLocalStorageToCloud(false)}
+                onResetOperationalData={handleResetOperationalData}
+                backupSnapshot={cloudBackupSnapshot}
+                onRestoreBackupSnapshot={handleRestoreBackupSnapshot}
               />
             )}
               </motion.div>
@@ -2185,7 +2835,8 @@ function AppContent() {
         products={products}
         clients={clients}
         partners={partners}
-        dailySalesCount={dailySales.length}
+        dailySales={dailySales}
+        invoices={invoices}
         onAddDailySale={handleAddDailySale}
         onAddExpense={handleAddExpense}
         onAddProject={handleAddProject}

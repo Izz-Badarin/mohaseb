@@ -19,7 +19,16 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType } from '.
 import { UserProfile, UserRole } from '../types';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'eng.izzbadarin@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAILS = [
+  'eng.izzbadarin@gmail.com',
+  'p8440@ppu.edu.ps',
+];
 export const SHARED_WORKSPACE_ID = 'rawafid-main';
+
+export function isBootstrapAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return BOOTSTRAP_ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
 
 interface AuthContextValue {
   user: User | null;
@@ -76,9 +85,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const userRef = doc(db, 'users', firebaseUser.uid);
+      const isBootstrap = isBootstrapAdminEmail(firebaseUser.email);
       try {
         const snap = await getDoc(userRef);
-        const isBootstrap = firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL;
         if (!snap.exists()) {
           const initialPayload: Record<string, unknown> = {
             uid: firebaseUser.uid,
@@ -93,9 +102,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             initialPayload.photoURL = firebaseUser.photoURL.slice(0, 500);
           }
           await setDoc(userRef, initialPayload);
+        } else if (isBootstrap) {
+          const existingData = snap.data();
+          if (
+            existingData?.role !== 'admin' ||
+            existingData?.workspaceId !== SHARED_WORKSPACE_ID
+          ) {
+            await updateDoc(userRef, {
+              role: 'admin',
+              workspaceId: SHARED_WORKSPACE_ID,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
+      } catch (err: any) {
+        console.error('Auth profile init error:', err);
+        setAuthError('تعذر تهيئة ملف المستخدم في قاعدة البيانات — تحقق من اتصال الإنترنت وصلاحيات Firebase.');
       }
 
       unsubProfile = onSnapshot(
@@ -106,7 +128,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setProfile(data);
 
             const canManageTeam =
-              data.role === 'admin' || firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL;
+              data.role === 'admin' || isBootstrapAdminEmail(firebaseUser.email);
             if (canManageTeam && !unsubTeam) {
               unsubTeam = onSnapshot(
                 collection(db, 'users'),
@@ -115,7 +137,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   setTeamUsers(list);
                 },
                 (err) => {
-                  handleFirestoreError(err, OperationType.LIST, 'users');
+                  console.error('Team users listener error:', err);
+                  setAuthError('تعذر قراءة قائمة فريق العمل من قاعدة البيانات السحابية.');
                 }
               );
             } else if (!canManageTeam && unsubTeam) {
@@ -128,7 +151,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         },
         (err) => {
           setAuthReady(true);
-          handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`);
+          console.error('User profile listener error:', err);
+          setAuthError('تعذر مزامنة ملف المستخدم مع السحابة.');
         }
       );
     });
@@ -151,6 +175,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthError('تم إغلاق نافذة تسجيل الدخول قبل إتمام المصادقة.');
       } else if (code === 'auth/popup-blocked') {
         setAuthError('حظر المتصفح نافذة Google المنبثقة — يرجى السماح بالنوافذ المنبثقة ثم المحاولة.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          'نطاق الموقع غير مصرح به في إعدادات Firebase Authentication — يرجى إضافة النطاق (مثل rawafid-nu.vercel.app) إلى Authorized domains في وحدة تحكم Firebase.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('تعذر الاتصال بخدمة المصادقة — يرجى التحقق من اتصال الإنترنت ثم إعادة المحاولة.');
       } else {
         setAuthError(err?.message || 'تعذر تسجيل الدخول عبر Google.');
       }

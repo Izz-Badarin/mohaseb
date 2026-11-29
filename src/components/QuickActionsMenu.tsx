@@ -17,6 +17,7 @@ import {
   DailySale,
   ExpenseRecord,
   FundAccountType,
+  Invoice,
   JournalEntry,
   Partner,
   PartnerMovement,
@@ -26,6 +27,7 @@ import {
 } from '../types';
 import { ActiveTab } from './Sidebar';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { getNextInvoiceNumber } from '../utils/invoiceNumber';
 
 type QuickActionType = 'sale' | 'expense' | 'project' | 'journal' | 'partner_movement' | null;
 
@@ -33,7 +35,8 @@ interface QuickActionsMenuProps {
   products: Product[];
   clients: Client[];
   partners?: Partner[];
-  dailySalesCount: number;
+  dailySales?: DailySale[];
+  invoices?: Invoice[];
   onAddDailySale: (sale: DailySale) => void;
   onAddExpense: (exp: ExpenseRecord) => void;
   onAddProject: (proj: Project) => void;
@@ -57,7 +60,8 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
   products,
   clients,
   partners = [],
-  dailySalesCount,
+  dailySales = [],
+  invoices = [],
   onAddDailySale,
   onAddExpense,
   onAddProject,
@@ -170,7 +174,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
     const sale: DailySale = {
       id: `sale-${Date.now()}`,
       date: today(),
-      invoiceNumber: `INV-2026-00${dailySalesCount + 1}`,
+      invoiceNumber: getNextInvoiceNumber(dailySales, invoices),
       clientName: saleForm.clientName,
       projectName: saleForm.projectName,
       amount: amountIls,
@@ -240,14 +244,7 @@ export const QuickActionsMenu: React.FC<QuickActionsMenuProps> = ({
       totalContractValue: contractValue,
       startDate: today(),
       assignedEngineer: projectForm.assignedEngineer,
-      materials: [
-        {
-          productId: products[0]?.id || 'p-1',
-          productName: products[0]?.name || 'لوح شمسي 720 واط',
-          quantity: 20,
-          unitCost: products[0]?.costPrice || 380,
-        },
-      ],
+      materials: [],
       milestones: [
         {
           id: `m-${Date.now()}`,

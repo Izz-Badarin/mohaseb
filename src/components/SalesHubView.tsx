@@ -16,7 +16,11 @@ interface SalesHubViewProps {
   suppliers?: Supplier[];
   currencies?: Currency[];
   onAddDailySale: (sale: DailySale) => void;
+  onUpdateDailySale?: (sale: DailySale) => void;
+  onCancelDailySale?: (id: string, reason: string) => void;
   onAddInvoice: (inv: Invoice) => void;
+  onUpdateInvoice?: (inv: Invoice) => void;
+  onCancelInvoice?: (id: string, reason: string) => void;
   onAddCheck: (chk: CheckRecord) => void;
   onUpdateCheckStatus: (id: string, status: CheckRecord['status']) => void;
   onUpdateInvoiceStatus?: (id: string, status: Invoice['status']) => void;
@@ -32,7 +36,11 @@ export const SalesHubView: React.FC<SalesHubViewProps> = ({
   suppliers = [],
   currencies = [],
   onAddDailySale,
+  onUpdateDailySale,
+  onCancelDailySale,
   onAddInvoice,
+  onUpdateInvoice,
+  onCancelInvoice,
   onAddCheck,
   onUpdateCheckStatus,
   onUpdateInvoiceStatus,
@@ -78,7 +86,7 @@ export const SalesHubView: React.FC<SalesHubViewProps> = ({
               <span className="relative z-10">{t.label}</span>
               <span
                 className={`relative z-10 text-[10px] px-1.5 py-0.5 rounded-md font-mono tabular-nums ${
-                  active ? 'bg-black/20 text-current' : 'bg-slate-800 text-amber-400'
+                  active ? 'bg-black/20 text-slate-950 font-black' : 'bg-slate-800 text-amber-400'
                 }`}
               >
                 {t.count}
@@ -89,14 +97,24 @@ export const SalesHubView: React.FC<SalesHubViewProps> = ({
       </div>
 
       {subTab === 'daily-sales' && (
-        <DailySalesView dailySales={dailySales} clients={clients} onAddDailySale={onAddDailySale} />
+        <DailySalesView
+          dailySales={dailySales}
+          invoices={invoices}
+          clients={clients}
+          onAddDailySale={onAddDailySale}
+          onUpdateDailySale={onUpdateDailySale}
+          onCancelDailySale={onCancelDailySale}
+        />
       )}
       {subTab === 'invoices' && (
         <SalesView
           invoices={invoices}
+          dailySales={dailySales}
           clients={clients}
           currencies={currencies}
           onAddInvoice={onAddInvoice}
+          onUpdateInvoice={onUpdateInvoice}
+          onCancelInvoice={onCancelInvoice}
           onUpdateInvoiceStatus={onUpdateInvoiceStatus}
         />
       )}

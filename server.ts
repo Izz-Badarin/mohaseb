@@ -10,6 +10,49 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
+// Lightweight per-IP daily quota safeguard for free image generation
+const DAILY_IMAGE_LIMIT = 30;
+const imageRateMap = new Map<string, { day: string; count: number; lastAt: number }>();
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.ip || 'local';
+}
+
+function checkImageRateLimit(ip: string): { allowed: boolean; remaining: number; reason?: string } {
+  const today = new Date().toISOString().split('T')[0];
+  const now = Date.now();
+  const prev = imageRateMap.get(ip);
+
+  if (!prev || prev.day !== today) {
+    imageRateMap.set(ip, { day: today, count: 1, lastAt: now });
+    return { allowed: true, remaining: DAILY_IMAGE_LIMIT - 1 };
+  }
+
+  if (now - prev.lastAt < 2500) {
+    return {
+      allowed: false,
+      remaining: Math.max(0, DAILY_IMAGE_LIMIT - prev.count),
+      reason: 'يرجى الانتظار بضع ثوانٍ بين كل طلب توليد صورة وآخر.',
+    };
+  }
+
+  if (prev.count >= DAILY_IMAGE_LIMIT) {
+    return {
+      allowed: false,
+      remaining: 0,
+      reason: `تم الوصول للحد اليومي المجاني (${DAILY_IMAGE_LIMIT} صورة يومياً). سيتم تجديد الحصة غداً أو يمكنك رفع صورة من جهازك.`,
+    };
+  }
+
+  prev.count += 1;
+  prev.lastAt = now;
+  return { allowed: true, remaining: DAILY_IMAGE_LIMIT - prev.count };
+}
+
 function getGeminiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY,
@@ -21,29 +64,120 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-function sanitizeSvg(rawSvg: string): string | null {
-  const trimmed = rawSvg.trim();
-  const match = trimmed.match(/<svg[\s\S]*<\/svg>/i);
-  if (!match) return null;
+const CATEGORY_PHOTO_HINTS: Record<string, { subject: string; arSpecs: string }> = {
+  panels: {
+    subject: 'monocrystalline bifacial photovoltaic solar panel with silver aluminum frame and dark blue silicon cells',
+    arSpecs: 'كفاءة عالية، خلايا سيليكون أحادية البلورة، زجاج مقسى مقاوم للعوامل الجوية',
+  },
+  inverters: {
+    subject: 'modern industrial hybrid solar inverter box with LCD display screen, cooling fins, and DC/AC terminal ports',
+    arSpecs: 'عاكس هجين متعدد الأوضاع مزود بشاشة LCD وحماية مدمجة من زيادة الحمل',
+  },
+  batteries: {
+    subject: 'LiFePO4 lithium energy storage rack battery cabinet with LED indicators and heavy copper busbar terminals',
+    arSpecs: 'بطارية فوسفات حديد الليثيوم LiFePO4 بعمر افتراضي طويل ونظام إدارة BMS',
+  },
+  wind: {
+    subject: 'horizontal-axis three-blade renewable energy wind turbine generator sleek metallic industrial unit',
+    arSpecs: 'توربين رياح منخفض الضجيج عالي الكفاءة للعمل مع المنظومات الهجينة',
+  },
+  breakers: {
+    subject: 'industrial DIN-rail DC solar miniature circuit breaker and surge protection device SPD electrical switchgear',
+    arSpecs: 'قاطع حماية DC/AC مصمم لأنظمة الطاقة الشمسية وفق معايير السلامة الكهربائية',
+  },
+  cables: {
+    subject: 'coiled red and black tinned copper PV solar power cable 6mm UV-resistant insulated wire',
+    arSpecs: 'كابل نحاس مطلي بالقصدير معزول بطبقة مزدوجة مقاومة للأشعة فوق البنفسجية UV',
+  },
+  mounting: {
+    subject: 'anodized extruded aluminum solar panel mounting rail L-foot roof bracket and mid-clamp hardware',
+    arSpecs: 'هيكل تثبيت ألومنيوم مؤكسد مقاوم للتآكل والرياح القوية مع براغي ستانلس ستيل',
+  },
+  accessories: {
+    subject: 'waterproof IP68 MC4 solar connectors and photovoltaic electrical installation accessories kit',
+    arSpecs: 'ملحقات توصيل وتثبيت احترافية مقاومة للماء والغبار بمعيار IP68',
+  },
+};
 
-  let svg = match[0];
-  // Strip dangerous elements and inline event handlers
-  svg = svg
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '')
-    .replace(/data:text\/html/gi, '');
+function sanitizePromptSegment(input: string): string {
+  return input
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s.,+\-/()]/gu, '')
+    .trim()
+    .slice(0, 120);
+}
 
-  if (!svg.includes('viewBox=')) {
-    svg = svg.replace('<svg', '<svg viewBox="0 0 320 240"');
+async function fetchPollinationsImage(promptText: string): Promise<{ dataUrl: string; provider: string }> {
+  const encoded = encodeURIComponent(promptText);
+  const seed = Math.floor(1000 + Math.random() * 900000);
+  const urls = [
+    `https://image.pollinations.ai/prompt/${encoded}?width=512&height=384&model=flux&nologo=true&seed=${seed}`,
+    `https://image.pollinations.ai/prompt/${encoded}?width=512&height=384&nologo=true&seed=${seed}`,
+  ];
+
+  let lastStatus = 0;
+  let lastReason = '';
+
+  for (const url of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      const resp = await fetch(url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          Accept: 'image/*',
+          'User-Agent': 'Rawafid-ERP/1.0',
+        },
+      });
+      clearTimeout(timer);
+
+      if (resp.status === 429) {
+        lastStatus = 429;
+        lastReason = 'خدمة توليد الصور المجانية مزدحمة مؤقتاً (حد الطلبات). يرجى المحاولة بعد قليل.';
+        continue;
+      }
+
+      if (!resp.ok) {
+        lastStatus = resp.status;
+        lastReason = `فشل جلب الصورة من المزود (HTTP ${resp.status}).`;
+        continue;
+      }
+
+      const contentType = resp.headers.get('content-type') || 'image/jpeg';
+      if (!contentType.startsWith('image/')) {
+        lastStatus = 502;
+        lastReason = 'الاستجابة من مزود الصور لم تكن بصيغة صورة صالحة.';
+        continue;
+      }
+
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.length < 512) {
+        lastStatus = 502;
+        lastReason = 'الصورة المولدة فارغة أو تالفة.';
+        continue;
+      }
+
+      const mime = contentType.split(';')[0].trim();
+      return {
+        dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+        provider: url.includes('model=flux') ? 'pollinations-flux' : 'pollinations-default',
+      };
+    } catch (err: any) {
+      clearTimeout(timer);
+      if (err?.name === 'AbortError') {
+        lastStatus = 504;
+        lastReason = 'انتهت مهلة الاتصال بخدمة توليد الصور المجانية. حاول مجدداً.';
+      } else {
+        lastStatus = 502;
+        lastReason = err?.message || 'تعذر الاتصال بمزود الصور المجاني.';
+      }
+    }
   }
-  if (!svg.includes('xmlns=')) {
-    svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-  }
 
-  return svg;
+  const error: any = new Error(lastReason || 'تعذر توليد صورة المنتج حالياً.');
+  error.statusCode = lastStatus || 502;
+  throw error;
 }
 
 async function startServer() {
@@ -51,106 +185,124 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'rawafid-erp', aiConfigured: Boolean(process.env.GEMINI_API_KEY) });
+    res.json({
+      ok: true,
+      service: 'rawafid-erp',
+      freeImageGeneration: true,
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    });
   });
 
   app.post('/api/ai/generate-product-image', async (req: Request, res: Response) => {
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        res.status(500).json({
-          error: 'مفتاح Gemini AI غير مضبوط في متغيرات البيئة (GEMINI_API_KEY).',
-        });
-        return;
-      }
-
       const rawName =
         typeof req.body?.name === 'string'
           ? req.body.name
           : typeof req.body?.productName === 'string'
             ? req.body.productName
             : '';
-      const name = rawName.trim();
-      const category = typeof req.body?.category === 'string' ? req.body.category.trim() : 'solar equipment';
-      const brand = typeof req.body?.brand === 'string' ? req.body.brand.trim() : '';
-      const model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
-      const specs = typeof req.body?.specs === 'string' ? req.body.specs.trim() : '';
+      const name = sanitizePromptSegment(rawName);
+      const categoryKey =
+        typeof req.body?.category === 'string' ? req.body.category.trim().toLowerCase() : 'accessories';
+      const brand = typeof req.body?.brand === 'string' ? sanitizePromptSegment(req.body.brand) : '';
+      const model = typeof req.body?.model === 'string' ? sanitizePromptSegment(req.body.model) : '';
+      const specs = typeof req.body?.specs === 'string' ? sanitizePromptSegment(req.body.specs) : '';
 
       if (!name) {
         res.status(400).json({ error: 'يرجى كتابة اسم الصنف أولاً لتوليد صورة مناسبة.' });
         return;
       }
 
-      const ai = getGeminiClient();
-
-      const prompt = [
-        'You are an industrial product illustrator for a solar, wind, and electrical contracting warehouse ERP.',
-        'Generate a crisp, clean, realistic vector SVG technical product illustration (NO <script>, NO event handlers, NO external images) for this product:',
-        `- Product Name: ${name}`,
-        `- Category: ${category}`,
-        brand ? `- Brand: ${brand}` : '',
-        model ? `- Model: ${model}` : '',
-        specs ? `- Specs: ${specs}` : '',
-        '',
-        'Requirements:',
-        '1. svg must have viewBox="0 0 320 240" and xmlns="http://www.w3.org/2000/svg".',
-        '2. Use clean dark studio background (#0f172a to #1e293b linearGradient), crisp metallic/copper/blue/amber gradients, realistic product details (e.g., photovoltaic cells & busbars for panels, LCD screen & terminal ports for inverters, LiFePO4 rack terminals & LED status bar for batteries, turbine blades & hub for wind, DIN rail & toggle switches for breakers, copper strands & coil for cables, aluminum rails & clamps for mounting).',
-        '3. Include a clean small badge at the bottom with concise English/model label (avoid broken RTL characters inside SVG).',
-        '4. Also return a short Arabic technical specs line (1 concise line) suitable for warehouse catalog.',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              svg: {
-                type: Type.STRING,
-                description: 'Complete valid <svg viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg">...</svg> markup.',
-              },
-              suggestedSpecs: {
-                type: Type.STRING,
-                description: 'Concise 1-line Arabic technical specification summary for the product.',
-              },
-            },
-            required: ['svg', 'suggestedSpecs'],
-          },
-        },
-      });
-
-      const rawText = response.text || '';
-      let parsed: { svg?: string; suggestedSpecs?: string } = {};
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        const fallbackSvg = sanitizeSvg(rawText);
-        if (fallbackSvg) {
-          parsed = { svg: fallbackSvg, suggestedSpecs: '' };
-        }
-      }
-
-      const cleanSvg = parsed.svg ? sanitizeSvg(parsed.svg) : null;
-      if (!cleanSvg) {
-        res.status(502).json({
-          error: 'لم يتمكن الذكاء الاصطناعي من إرجاع رسم SVG صالح لهذا الصنف. حاول مجدداً بتفاصيل أوضح.',
+      const clientIp = getClientIp(req);
+      const rateCheck = checkImageRateLimit(clientIp);
+      if (!rateCheck.allowed) {
+        res.status(429).json({
+          error: rateCheck.reason || 'تم تجاوز الحد المسموح مؤقتاً، حاول بعد قليل.',
+          remaining: rateCheck.remaining,
         });
         return;
       }
 
-      const base64 = Buffer.from(cleanSvg, 'utf-8').toString('base64');
+      const catHint = CATEGORY_PHOTO_HINTS[categoryKey] || CATEGORY_PHOTO_HINTS.accessories;
+      let studioPrompt = [
+        'clean commercial studio product photography of',
+        catHint.subject,
+        brand ? `brand ${brand}` : '',
+        model ? `model ${model}` : '',
+        `(${name})`,
+        specs ? `with ${specs}` : '',
+        'isolated centered on dark slate industrial studio background, sharp focus, realistic metallic and glass textures, soft rim lighting, 4k industrial catalog photo, no watermark, no text overlay',
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      let suggestedSpecs = specs || catHint.arSpecs;
+      let usedGemini = false;
+
+      // Optional enhancement via Gemini when GEMINI_API_KEY is available
+      if (process.env.GEMINI_API_KEY) {
+        try {
+          const ai = getGeminiClient();
+          const geminiResp = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: [
+              'Create a concise English commercial studio photography prompt (max 35 words) and a concise 1-line Arabic technical summary for a solar/electrical warehouse product:',
+              `Name: ${name}`,
+              `Category: ${categoryKey}`,
+              brand ? `Brand: ${brand}` : '',
+              model ? `Model: ${model}` : '',
+              specs ? `Specs: ${specs}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  englishPhotoPrompt: {
+                    type: Type.STRING,
+                    description: 'Concise studio product photography prompt in English, no text overlays.',
+                  },
+                  suggestedSpecsAr: {
+                    type: Type.STRING,
+                    description: 'Short 1-line Arabic warehouse technical specification.',
+                  },
+                },
+                required: ['englishPhotoPrompt', 'suggestedSpecsAr'],
+              },
+            },
+          });
+
+          const parsed = JSON.parse(geminiResp.text || '{}') as {
+            englishPhotoPrompt?: string;
+            suggestedSpecsAr?: string;
+          };
+          if (parsed.englishPhotoPrompt && parsed.englishPhotoPrompt.trim().length > 10) {
+            studioPrompt = `${parsed.englishPhotoPrompt.trim()}, clean studio product photo on dark background, no text, no watermark`;
+          }
+          if (parsed.suggestedSpecsAr && parsed.suggestedSpecsAr.trim()) {
+            suggestedSpecs = parsed.suggestedSpecsAr.trim();
+          }
+          usedGemini = true;
+        } catch (geminiErr) {
+          console.warn('Gemini prompt enrichment skipped, falling back to deterministic prompt:', geminiErr);
+        }
+      }
+
+      const generated = await fetchPollinationsImage(studioPrompt);
+
       res.json({
-        imageUrl: `data:image/svg+xml;base64,${base64}`,
-        suggestedSpecs: typeof parsed.suggestedSpecs === 'string' ? parsed.suggestedSpecs.trim() : '',
-        model: 'gemini-4-hydrogen',
+        imageUrl: generated.dataUrl,
+        suggestedSpecs,
+        provider: usedGemini ? `gemini+${generated.provider}` : generated.provider,
+        remainingDaily: rateCheck.remaining,
       });
     } catch (err: any) {
       console.error('AI product image generation failed:', err);
-      res.status(500).json({
-        error: err?.message || 'حدث خطأ أثناء الاتصال بخدمة الذكاء الاصطناعي.',
+      const status = typeof err?.statusCode === 'number' && err.statusCode >= 400 ? err.statusCode : 500;
+      res.status(status).json({
+        error: err?.message || 'حدث خطأ أثناء توليد صورة المنتج بالذكاء الاصطناعي.',
       });
     }
   });

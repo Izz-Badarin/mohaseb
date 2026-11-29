@@ -10,6 +10,7 @@ import {
   ContractSupplierDirectoryItem,
   ContractType,
   ContractWizardTemplate,
+  MaintenanceReason,
 } from '../types';
 import { CONTRACT_CURRENCY_META } from '../mockData';
 import {
@@ -153,7 +154,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
   const [includeWind, setIncludeWind] = useState<boolean>(false);
   const [includeProtectionAndMounting, setIncludeProtectionAndMounting] = useState<boolean>(true);
   const [visitsPerYear, setVisitsPerYear] = useState<number>(4);
-  const [isCompanionMaintenance, setIsCompanionMaintenance] = useState<boolean>(true);
+  const [maintenanceReason, setMaintenanceReason] = useState<MaintenanceReason>('renewal');
   const [freeMaintMonths, setFreeMaintMonths] = useState<number>(6);
   const [linkedInstallContract, setLinkedInstallContract] = useState<string>('');
 
@@ -381,6 +382,14 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     const nextDist = tpl.cableDistanceMeters ?? 20;
 
     setContractType(tpl.contractType);
+    if (tpl.freeMaintMonths === 12 || tpl.freeMaintMonths === 6) {
+      setFreeMaintMonths(tpl.freeMaintMonths);
+    } else if (tpl.contractType === 'turnkey') {
+      setFreeMaintMonths(6);
+    }
+    if (tpl.maintenanceReason) {
+      setMaintenanceReason(tpl.maintenanceReason);
+    }
     setSiteType(tpl.siteType);
     setTargetKw(tpl.targetKw);
     setPhaseType(tpl.phaseType);
@@ -447,6 +456,8 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       createdAt: new Date().toISOString(),
       isBuiltIn: false,
       contractType,
+      freeMaintMonths: contractType === 'turnkey' ? (freeMaintMonths === 12 ? 12 : 6) : undefined,
+      maintenanceReason: contractType === 'maintenance' ? maintenanceReason : undefined,
       siteType,
       targetKw,
       phaseType,
@@ -590,9 +601,13 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
         : `${SITE_LABELS[siteType]} • الهدف: ${PRIORITY_NEED_LABELS[priorityNeed]} • التثبيت: ${MOUNTING_SURFACE_LABELS[mountingSurface]} (${phaseType === '3p' ? '3 فاز' : '1 فاز'})`;
 
     const effectiveFreeMonths =
-      contractType === 'turnkey' ? 6 : contractType === 'maintenance' && isCompanionMaintenance ? Math.max(0, freeMaintMonths) : 0;
-    const paidMaintStart = addMonthsIso(contractDate, effectiveFreeMonths);
-    const paidMaintEnd = addMonthsIso(paidMaintStart, 12);
+      contractType === 'turnkey' ? (freeMaintMonths === 12 ? 12 : 6) : 0;
+    const paidMaintStart =
+      contractType === 'turnkey' ? contractDate : contractDate;
+    const paidMaintEnd =
+      contractType === 'turnkey'
+        ? addMonthsIso(contractDate, effectiveFreeMonths)
+        : addMonthsIso(contractDate, 12);
     const paidMaintRenew = addDaysIso(paidMaintEnd, -30);
 
     const builtState: ContractState = {
@@ -609,12 +624,17 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       visitsPerYear,
       installationDate: contractDate,
       freeMaintMonths: effectiveFreeMonths,
-      isCompanionMaintenance: contractType === 'turnkey' ? true : isCompanionMaintenance,
-      linkedInstallContract: linkedInstallContract.trim(),
+      isCompanionMaintenance: false,
+      maintenanceReason: contractType === 'maintenance' ? maintenanceReason : undefined,
+      linkedInstallContract:
+        contractType === 'maintenance' && maintenanceReason === 'renewal'
+          ? linkedInstallContract.trim()
+          : '',
       annualMaintFee: 1800,
       maintStart: paidMaintStart,
       maintEnd: paidMaintEnd,
       maintRenew: paidMaintRenew,
+      expiryDate: contractType === 'maintenance' ? paidMaintEnd : undefined,
       mountingSurface: contractType === 'supply' ? 'supply_only' : mountingSurface,
       cableDistanceMeters,
       clientCashPercent,
@@ -631,7 +651,13 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       warrantySummary:
         contractType === 'supply'
           ? 'كفالات مصنعية أصلية حسب ملحق (1) عند التركيب وفق الأصول الفنية ومعايير التأريض.'
-          : `ضمان تركيب وتشغيل (${warrantyYears}) سنوات + 6 شهور صيانة مجانية من التشغيل، إضافة للكفالات المصنعية بملحق (1).`,
+          : contractType === 'turnkey'
+          ? `ضمان تركيب وتشغيل (${warrantyYears}) سنوات + صيانة وقائية رسمية مدمجة لمدة (${
+              effectiveFreeMonths === 12 ? 'سنة كاملة / 12 شهراً' : '6 أشهر'
+            }) من التشغيل، إضافة للكفالات المصنعية بملحق (1).`
+          : maintenanceReason === 'renewal'
+          ? `عقد صيانة دورية لتجديد الخدمة بعد انتهاء المدة الأساسية (${visitsPerYear} زيارات سنوية).`
+          : `عقد صيانة دورية لعميل خارجي لم يُنفّذ له التوريد والتركيب سابقاً (${visitsPerYear} زيارات سنوية).`,
       customTerms: customTerms.trim(),
       clientNeedsSummary: needsSummary,
       selectedItems: finalItems,
@@ -779,8 +805,8 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                 {[
                   {
                     id: 'turnkey' as ContractType,
-                    title: 'عقد توريد وتركيب وتشغيل شامل',
-                    desc: 'شامل المعدات والتركيب والتشغيل، مع 6 شهور صيانة مجانية ثم عقد صيانة سنوي ملازم (13 مادة).',
+                    title: 'عقد موحد: توريد وتركيب وصيانة',
+                    desc: 'عقد موحد للتوريد والتركيب والتشغيل يتضمن الصيانة الوقائية الرسمية بشكل مدمج لمدة (6 أشهر أو سنة) حسب اختيار العميل، دون الحاجة لعقد صيانة منفصل.',
                   },
                   {
                     id: 'supply' as ContractType,
@@ -789,8 +815,8 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                   },
                   {
                     id: 'maintenance' as ContractType,
-                    title: 'عقد صيانة دورية سنوي',
-                    desc: 'عقد ملازم لعقد التركيب (أول 6 شهور مجانية ثم سنوي مدفوع) أو عقد صيانة مستقل (9 مواد).',
+                    title: 'عقد صيانة منفصل (تجديد / عميل خارجي)',
+                    desc: 'مخصص حصراً لتجديد عقد الصيانة بعد انتهاء المدة الأساسية أو لعملاء لم يُنفَّذ لهم التوريد والتركيب لدينا سابقاً.',
                   },
                 ].map((opt) => (
                   <button
@@ -802,6 +828,9 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                         setMountingSurface('supply_only');
                       } else if (mountingSurface === 'supply_only') {
                         setMountingSurface('concrete_roof');
+                      }
+                      if (opt.id === 'turnkey' && freeMaintMonths !== 6 && freeMaintMonths !== 12) {
+                        setFreeMaintMonths(6);
                       }
                     }}
                     className={`p-4 rounded-2xl border-2 text-right transition space-y-1.5 ${
@@ -818,6 +847,85 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                   </button>
                 ))}
               </div>
+
+              {contractType === 'turnkey' && (
+                <div className="mt-3 bg-emerald-500/10 border border-emerald-500/35 rounded-2xl p-4 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-emerald-300">
+                      مدة الصيانة الرسمية المدمجة داخل العقد الموحد (دون عقد صيانة منفصل):
+                    </span>
+                    <span className="text-[11px] text-slate-300">يتم اختيار المدة حسب اتفاق العميل</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setFreeMaintMonths(6)}
+                      className={`p-3 rounded-xl border-2 text-right font-bold transition ${
+                        freeMaintMonths !== 12
+                          ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                          : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div>صيانة رسمية مدمجة لمدة 6 أشهر</div>
+                      <div className="text-[10px] text-slate-400 font-normal mt-0.5">
+                        تبدأ من تاريخ التشغيل والاستلام الفعلي للمشروع
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFreeMaintMonths(12)}
+                      className={`p-3 rounded-xl border-2 text-right font-bold transition ${
+                        freeMaintMonths === 12
+                          ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                          : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div>صيانة رسمية مدمجة لمدة سنة كاملة (12 شهراً)</div>
+                      <div className="text-[10px] text-slate-400 font-normal mt-0.5">
+                        تغطية وقائية سنوية رسمية مدمجة في نفس عقد التوريد والتركيب
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {contractType === 'maintenance' && (
+                <div className="mt-3 bg-amber-500/10 border border-amber-500/35 rounded-2xl p-4 space-y-2.5 text-xs">
+                  <div className="font-bold text-amber-300">
+                    سبب إصدار عقد الصيانة المنفصل (مقيد بالحالتين المعتمدتين فقط):
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setMaintenanceReason('renewal')}
+                      className={`p-3 rounded-xl border-2 text-right font-bold transition ${
+                        maintenanceReason === 'renewal'
+                          ? 'bg-amber-500/20 border-amber-400 text-white'
+                          : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div>1. تجديد عقد الصيانة بعد انتهاء المدة الأساسية</div>
+                      <div className="text-[10px] text-slate-400 font-normal mt-0.5">
+                        بعد انتهاء مدة الـ 6 أشهر أو السنة المدمجة في عقد التوريد والتركيب
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMaintenanceReason('external')}
+                      className={`p-3 rounded-xl border-2 text-right font-bold transition ${
+                        maintenanceReason === 'external'
+                          ? 'bg-amber-500/20 border-amber-400 text-white'
+                          : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div>2. عميل خارجي (لم يُنفَّذ له التوريد والتركيب سابقاً)</div>
+                      <div className="text-[10px] text-slate-400 font-normal mt-0.5">
+                        جهات أو عملاء منفذة أنظمتهم لدى أطراف أخرى
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-4">
@@ -1254,38 +1362,34 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
             {contractType === 'maintenance' && (
               <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-4 space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-amber-300">إعدادات الصيانة الملازمة للتركيب (أول 6 شهور مجانية):</span>
+                  <span className="font-bold text-amber-300">
+                    إعدادات عقد الصيانة المنفصل ({maintenanceReason === 'renewal' ? 'تجديد بعد المدة الأساسية' : 'عميل خارجي'}):
+                  </span>
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsCompanionMaintenance(true);
-                        setFreeMaintMonths(6);
-                      }}
+                      onClick={() => setMaintenanceReason('renewal')}
                       className={`px-3 py-1 rounded-lg font-bold transition ${
-                        isCompanionMaintenance ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                        maintenanceReason === 'renewal' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
                       }`}
                     >
-                      ملازم لعقد تركيب (6 شهور مجانية)
+                      تجديد بعد انتهاء المدة الأساسية
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsCompanionMaintenance(false);
-                        setFreeMaintMonths(0);
-                      }}
+                      onClick={() => setMaintenanceReason('external')}
                       className={`px-3 py-1 rounded-lg font-bold transition ${
-                        !isCompanionMaintenance ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                        maintenanceReason === 'external' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
                       }`}
                     >
-                      عقد صيانة سنوي مستقل
+                      عميل بدون تركيب سابق
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-400 mb-1">عدد الزيارات السنوية:</label>
+                    <label className="block text-slate-400 mb-1">عدد الزيارات التفقدية السنوية:</label>
                     <input
                       type="number"
                       min={1}
@@ -1294,29 +1398,17 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-center font-mono"
                     />
                   </div>
-                  {isCompanionMaintenance && (
-                    <>
-                      <div>
-                        <label className="block text-slate-400 mb-1">شهور الصيانة المجانية:</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={freeMaintMonths}
-                          onChange={(e) => setFreeMaintMonths(Math.max(0, Number(e.target.value) || 0))}
-                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-center font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">رقم عقد التركيب الملازم:</label>
-                        <input
-                          type="text"
-                          value={linkedInstallContract}
-                          onChange={(e) => setLinkedInstallContract(e.target.value)}
-                          placeholder="مثال: RW-2026-101"
-                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white font-mono"
-                        />
-                      </div>
-                    </>
+                  {maintenanceReason === 'renewal' && (
+                    <div>
+                      <label className="block text-slate-400 mb-1">رقم عقد التوريد والتركيب الأصلي المرجعي:</label>
+                      <input
+                        type="text"
+                        value={linkedInstallContract}
+                        onChange={(e) => setLinkedInstallContract(e.target.value)}
+                        placeholder="مثال: RW-2026-0101"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white font-mono"
+                      />
+                    </div>
                   )}
                 </div>
               </div>

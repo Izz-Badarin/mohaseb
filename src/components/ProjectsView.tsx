@@ -52,6 +52,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
     active: { label: 'قيد التنفيذ', color: 'bg-amber-500/20 text-amber-400 border-amber-500/30' },
     installed: { label: 'تم التركيب', color: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' },
     warranty: { label: 'فترة الضمان', color: 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30' },
+    canceled: { label: 'ملغى / مسترد', color: 'bg-rose-500/20 text-rose-400 border-rose-500/30' },
   };
 
   const handleCreate = (e: React.FormEvent) => {
@@ -72,9 +73,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
       totalContractValue: contractIls,
       startDate: new Date().toISOString().split('T')[0],
       assignedEngineer: newProject.assignedEngineer,
-      materials: [
-        { productId: products[0]?.id || 'p-1', productName: products[0]?.name || 'لوح شمسي 550 واط', quantity: 20, unitCost: 130 }
-      ],
+      materials: [],
       milestones: [
         { id: `m-${Date.now()}`, title: 'دفعة مقدمة', amount: Number((contractIls * 0.5).toFixed(2)), dueDate: new Date().toISOString().split('T')[0], status: 'pending' }
       ],
@@ -140,6 +139,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
           <option value="active">قيد التنفيذ</option>
           <option value="installed">تم التركيب</option>
           <option value="warranty">فترة الضمان</option>
+          <option value="canceled">ملغى / مسترد</option>
         </select>
       </div>
 
@@ -214,6 +214,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
                   <option value="active">تنفيذ</option>
                   <option value="installed">مكتمل</option>
                   <option value="warranty">ضمان</option>
+                  <option value="canceled">ملغى</option>
                 </select>
               </div>
             </div>

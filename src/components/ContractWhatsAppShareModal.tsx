@@ -48,13 +48,12 @@ import {
   formatContractMoney,
   getContractExpiryDateForDisplay,
   getContractTypeArabicLabel,
-  loadCustomWhatsAppTemplates,
   resolveContractWhatsAppVariables,
-  saveCustomWhatsAppTemplates,
   urlOrDataUrlToFile,
   WHATSAPP_DYNAMIC_VARIABLES,
 } from '../utils/contractWhatsAppFormatter';
 import { extractPanelAndSystemCounts } from '../utils/contractCalculator';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface ContractWhatsAppShareModalProps {
   isOpen: boolean;
@@ -131,9 +130,11 @@ export const ContractWhatsAppShareModal: React.FC<ContractWhatsAppShareModalProp
   const mixedDropInputRef = useRef<HTMLInputElement | null>(null);
   const dbScanUploadInputRef = useRef<HTMLInputElement | null>(null);
 
+  const { settings, updateSettings } = useAppSettings();
   const [phone, setPhone] = useState(initialPhone);
-  const [customTemplates, setCustomTemplates] = useState<ContractWhatsAppTemplate[]>(() =>
-    loadCustomWhatsAppTemplates()
+  const customTemplates: ContractWhatsAppTemplate[] = useMemo(
+    () => (Array.isArray(settings.customWaTemplates) ? settings.customWaTemplates : []),
+    [settings.customWaTemplates]
   );
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('tpl-pdf-concise');
   const [draftMessageBody, setDraftMessageBody] = useState<string>('');
@@ -206,8 +207,7 @@ export const ContractWhatsAppShareModal: React.FC<ContractWhatsAppShareModalProp
     if (prevInitKeyRef.current === initKey) return;
     prevInitKeyRef.current = initKey;
 
-    const latestCustomTemplates = loadCustomWhatsAppTemplates();
-    setCustomTemplates(latestCustomTemplates);
+    const latestCustomTemplates = customTemplates;
 
     setPhone(initialPhone || contractState.clientPhone || '');
     const defaultTplId = initialMode === 'table' ? 'tpl-full-table' : 'tpl-pdf-concise';
@@ -333,7 +333,7 @@ export const ContractWhatsAppShareModal: React.FC<ContractWhatsAppShareModalProp
   const safeNum = (contractState.contractNumber || 'contract').replace(/[^0-9A-Za-z\u0600-\u06FF_-]/g, '_');
   const typeLabel = getContractTypeArabicLabel(
     contractState.contractType,
-    contractState.isCompanionMaintenance
+    contractState.maintenanceReason
   );
   const expiryDate = getContractExpiryDateForDisplay(contractState);
   const remaining = Math.max(
@@ -409,18 +409,16 @@ export const ContractWhatsAppShareModal: React.FC<ContractWhatsAppShareModalProp
       isCustom: true,
     };
     const nextTemplates = [...customTemplates, created];
-    setCustomTemplates(nextTemplates);
-    saveCustomWhatsAppTemplates(nextTemplates);
+    updateSettings({ customWaTemplates: nextTemplates });
     setSelectedTemplateId(created.id);
     setNewTemplateName('');
     setShowSaveTemplateForm(false);
-    setStepFeedback(`تم حفظ قالب "${trimmedName}" ومزامنته مع إعدادات القوالب المهنية.`);
+    setStepFeedback(`تم حفظ قالب "${trimmedName}" ومزامنته سحابياً مع إعدادات القوالب المهنية.`);
   };
 
   const handleDeleteCustomTemplate = (id: string) => {
     const nextTemplates = customTemplates.filter((t) => t.id !== id);
-    setCustomTemplates(nextTemplates);
-    saveCustomWhatsAppTemplates(nextTemplates);
+    updateSettings({ customWaTemplates: nextTemplates });
     if (selectedTemplateId === id) {
       const def = BUILT_IN_WHATSAPP_TEMPLATES[0];
       setSelectedTemplateId(def.id);

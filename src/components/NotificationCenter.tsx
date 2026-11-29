@@ -29,9 +29,6 @@ interface NotificationCenterProps {
   onNavigateTab: (tab: ActiveTab) => void;
 }
 
-const READ_STORAGE_KEY = 'rawafid_read_notifications';
-const DISMISSED_STORAGE_KEY = 'rawafid_dismissed_notifications';
-
 export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   projects,
   products,
@@ -39,29 +36,22 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   checks = [],
   onNavigateTab,
 }) => {
-  const { settings } = useAppSettings();
+  const { settings, updateSettings } = useAppSettings();
   const [isOpen, setIsOpen] = useState(false);
   const [filter, setFilter] = useState<'all' | NotificationCategory>('all');
-  const [readIds, setReadIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem(READ_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [dismissedIds, setDismissedIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem(DISMISSED_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const readIds = useMemo(
+    () => (Array.isArray(settings.readAlertIds) ? settings.readAlertIds : []),
+    [settings.readAlertIds]
+  );
+  const dismissedIds = useMemo(
+    () => (Array.isArray(settings.dismissedAlertIds) ? settings.dismissedAlertIds : []),
+    [settings.dismissedAlertIds]
+  );
   const [liveToast, setLiveToast] = useState<AppNotification | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const prevIdsRef = useRef<Set<string> | null>(null);
+  const initialAlertShownRef = useRef(false);
 
   const allNotifications = useMemo(
     () => buildSystemNotifications(projects, products, tickets, settings, checks),
@@ -83,22 +73,14 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     [activeNotifications, readIds]
   );
 
-  useEffect(() => {
-    localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(readIds));
-  }, [readIds]);
-
-  useEffect(() => {
-    localStorage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(dismissedIds));
-  }, [dismissedIds]);
-
   // Detect newly triggered alerts and surface a non-blocking live toast
   useEffect(() => {
     const currentIds = new Set(activeNotifications.map((n) => n.id));
     if (prevIdsRef.current === null) {
       prevIdsRef.current = currentIds;
       const firstUnread = activeNotifications.find((n) => !readIds.includes(n.id));
-      if (firstUnread && !sessionStorage.getItem('rawafid_initial_alert_shown')) {
-        sessionStorage.setItem('rawafid_initial_alert_shown', '1');
+      if (firstUnread && !initialAlertShownRef.current) {
+        initialAlertShownRef.current = true;
         setLiveToast(firstUnread);
       }
       return;
@@ -157,7 +139,8 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   );
 
   const markAsRead = (id: string) => {
-    setReadIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    if (readIds.includes(id)) return;
+    updateSettings({ readAlertIds: [...readIds, id].slice(-500) });
   };
 
   const handleOpenNotification = (notif: AppNotification) => {
@@ -169,16 +152,17 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
 
   const handleDismiss = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    setDismissedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    if (dismissedIds.includes(id)) return;
+    updateSettings({ dismissedAlertIds: [...dismissedIds, id].slice(-500) });
   };
 
   const handleMarkAllRead = () => {
-    setReadIds(Array.from(new Set([...readIds, ...activeNotifications.map((n) => n.id)])));
+    const merged = Array.from(new Set([...readIds, ...activeNotifications.map((n) => n.id)])).slice(-500);
+    updateSettings({ readAlertIds: merged });
   };
 
   const handleResetDismissed = () => {
-    setDismissedIds([]);
-    setReadIds([]);
+    updateSettings({ dismissedAlertIds: [], readAlertIds: [] });
   };
 
   const getCategoryIcon = (category: NotificationCategory) => {

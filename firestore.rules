@@ -23,7 +23,8 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerified() && request.auth.token.email == 'eng.izzbadarin@gmail.com';
+      return isVerified() &&
+        request.auth.token.email in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps'];
     }
 
     function isAdmin() {
@@ -117,7 +118,7 @@ service cloud.firestore {
           'id', 'workspaceId', 'ownerId', 'clientId', 'clientName', 'clientPhone',
           'clientAddress', 'gpsLocation', 'projectName', 'status', 'totalContractValue',
           'startDate', 'endDate', 'assignedEngineer', 'materials', 'milestones',
-          'sitePhotos', 'notes', 'stockDeducted', 'cogsJournalId', 'createdAt', 'updatedAt'
+          'sitePhotos', 'notes', 'contractId', 'stockDeducted', 'cogsJournalId', 'createdAt', 'updatedAt'
         ]) &&
         isOptionalStr(data, 'clientId', 80) &&
         isValidStr(data.clientName, 1, 160) &&
@@ -125,7 +126,7 @@ service cloud.firestore {
         isOptionalStr(data, 'clientAddress', 250) &&
         isOptionalStr(data, 'gpsLocation', 500) &&
         isValidStr(data.projectName, 1, 200) &&
-        data.status in ['survey', 'quotation', 'active', 'installed', 'warranty'] &&
+        data.status in ['survey', 'quotation', 'active', 'installed', 'warranty', 'canceled'] &&
         data.totalContractValue is number &&
         isValidStr(data.startDate, 1, 32) &&
         isOptionalStr(data, 'endDate', 32) &&
@@ -134,6 +135,7 @@ service cloud.firestore {
         data.milestones is list && data.milestones.size() <= 50 &&
         data.sitePhotos is list && data.sitePhotos.size() <= 30 &&
         isOptionalStr(data, 'notes', 2000) &&
+        isOptionalStr(data, 'contractId', 80) &&
         (!('stockDeducted' in data) || data.stockDeducted is bool) &&
         isOptionalStr(data, 'cogsJournalId', 80);
     }
@@ -161,7 +163,7 @@ service cloud.firestore {
         data.serialNumbers is list && data.serialNumbers.size() <= 500 &&
         isOptionalStr(data, 'supplierName', 160) &&
         (!('supplierPrice' in data) || data.supplierPrice is number) &&
-        isOptionalStr(data, 'imageUrl', 200000) &&
+        isOptionalStr(data, 'imageUrl', 190000) &&
         isOptionalStr(data, 'specs', 500) &&
         isOptionalStr(data, 'sku', 80);
     }
@@ -201,7 +203,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'workspaceId', 'ownerId', 'invoiceNumber', 'projectId', 'clientId',
           'clientName', 'issueDate', 'dueDate', 'subTotal', 'taxAmount', 'totalAmount',
-          'status', 'paidJournalId', 'items', 'createdAt', 'updatedAt'
+          'status', 'contractId', 'paidJournalId', 'notes', 'cancelReason', 'canceledAt',
+          'editedAt', 'items', 'createdAt', 'updatedAt'
         ]) &&
         isValidStr(data.invoiceNumber, 1, 80) &&
         isOptionalStr(data, 'projectId', 80) &&
@@ -212,8 +215,13 @@ service cloud.firestore {
         (!('subTotal' in data) || data.subTotal is number) &&
         (!('taxAmount' in data) || data.taxAmount is number) &&
         data.totalAmount is number &&
-        data.status in ['unpaid', 'partial', 'paid'] &&
+        data.status in ['unpaid', 'partial', 'paid', 'canceled'] &&
+        isOptionalStr(data, 'contractId', 80) &&
         isOptionalStr(data, 'paidJournalId', 80) &&
+        isOptionalStr(data, 'notes', 400) &&
+        isOptionalStr(data, 'cancelReason', 400) &&
+        isOptionalStr(data, 'canceledAt', 64) &&
+        isOptionalStr(data, 'editedAt', 64) &&
         data.items is list && data.items.size() <= 100;
     }
 
@@ -222,7 +230,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'workspaceId', 'ownerId', 'date', 'invoiceNumber', 'clientId', 'clientName',
           'projectName', 'amount', 'tax', 'paymentMethod', 'status', 'salesRep', 'collectedTo',
-          'createdAt', 'updatedAt'
+          'notes', 'cancelReason', 'canceledAt', 'editedAt', 'createdAt', 'updatedAt'
         ]) &&
         isValidStr(data.date, 1, 32) &&
         isOptionalStr(data, 'invoiceNumber', 80) &&
@@ -232,9 +240,13 @@ service cloud.firestore {
         data.amount is number &&
         (!('tax' in data) || data.tax is number) &&
         data.paymentMethod in ['cash', 'bank_transfer', 'check', 'credit'] &&
-        data.status in ['paid', 'partial', 'unpaid'] &&
+        data.status in ['paid', 'partial', 'unpaid', 'canceled'] &&
         isOptionalStr(data, 'salesRep', 120) &&
-        (!('collectedTo' in data) || data.collectedTo in ['cashbox', 'bank', 'receivable']);
+        (!('collectedTo' in data) || data.collectedTo in ['cashbox', 'bank', 'receivable']) &&
+        isOptionalStr(data, 'notes', 400) &&
+        isOptionalStr(data, 'cancelReason', 400) &&
+        isOptionalStr(data, 'canceledAt', 64) &&
+        isOptionalStr(data, 'editedAt', 64);
     }
 
     function isValidExpense(data) {
@@ -260,7 +272,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'workspaceId', 'ownerId', 'checkNumber', 'bankName', 'amount', 'dueDate',
           'drawerName', 'clientId', 'supplierId', 'settledJournalId', 'type', 'status',
-          'notes', 'createdAt', 'updatedAt'
+          'contractId', 'notes', 'createdAt', 'updatedAt'
         ]) &&
         isValidStr(data.checkNumber, 1, 80) &&
         isOptionalStr(data, 'bankName', 120) &&
@@ -271,7 +283,8 @@ service cloud.firestore {
         isOptionalStr(data, 'supplierId', 80) &&
         isOptionalStr(data, 'settledJournalId', 80) &&
         data.type in ['incoming', 'outgoing'] &&
-        data.status in ['pending', 'cleared', 'bounced'] &&
+        data.status in ['pending', 'cleared', 'bounced', 'canceled'] &&
+        isOptionalStr(data, 'contractId', 80) &&
         isOptionalStr(data, 'notes', 400);
     }
 
@@ -371,7 +384,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'updatedAtIso', 'state', 'createdAt', 'updatedAt']) &&
         isOptionalStr(data, 'updatedAtIso', 64) &&
         data.state is map &&
-        data.state.keys().size() <= 40 &&
+        data.state.keys().size() <= 60 &&
         ('contractNumber' in data.state) &&
         isValidStr(data.state.contractNumber, 1, 80) &&
         (!('selectedItems' in data.state) || (data.state.selectedItems is list && data.state.selectedItems.size() <= 100));
@@ -409,6 +422,88 @@ service cloud.firestore {
         isOptionalStr(data, 'notes', 400);
     }
 
+    function isValidDailyGoal(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'date', 'title', 'assigneeName', 'teamRole', 'category', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'ownerId', 'date', 'dueDate', 'deadline', 'title',
+          'assigneeName', 'teamRole', 'category', 'targetValue', 'unitLabel',
+          'status', 'achievedAt', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidStr(data.date, 1, 32) &&
+        isOptionalStr(data, 'dueDate', 32) &&
+        isOptionalStr(data, 'deadline', 32) &&
+        isValidStr(data.title, 1, 200) &&
+        isValidStr(data.assigneeName, 1, 120) &&
+        data.teamRole in ['technician', 'sales', 'all'] &&
+        data.category in ['installation', 'maintenance', 'sales_target', 'collection', 'follow_up'] &&
+        (!('targetValue' in data) || data.targetValue is number) &&
+        isOptionalStr(data, 'unitLabel', 40) &&
+        data.status in ['pending', 'achieved'] &&
+        isOptionalStr(data, 'achievedAt', 64) &&
+        isOptionalStr(data, 'notes', 400);
+    }
+
+    function isValidQuotation(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'quotationNumber', 'clientName', 'taxMode', 'items', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'ownerId', 'quotationNumber', 'date', 'validityDays',
+          'clientId', 'clientName', 'clientPhone', 'clientAddress', 'projectName',
+          'taxMode', 'discount', 'notes', 'items', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidStr(data.quotationNumber, 1, 80) &&
+        isOptionalStr(data, 'date', 32) &&
+        (!('validityDays' in data) || data.validityDays is number) &&
+        isOptionalStr(data, 'clientId', 80) &&
+        isValidStr(data.clientName, 1, 160) &&
+        isOptionalStr(data, 'clientPhone', 40) &&
+        isOptionalStr(data, 'clientAddress', 250) &&
+        isOptionalStr(data, 'projectName', 200) &&
+        data.taxMode in ['exclusive', 'inclusive', 'none'] &&
+        (!('discount' in data) || data.discount is number) &&
+        isOptionalStr(data, 'notes', 2000) &&
+        data.items is list && data.items.size() <= 100 &&
+        isOptionalStr(data, 'updatedAtIso', 64);
+    }
+
+    function isValidWizardTemplate(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'name', 'contractType', 'selectedItems', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'ownerId', 'name', 'description', 'createdAtIso', 'isBuiltIn',
+          'contractType', 'siteType', 'targetKw', 'phaseType', 'batteryOption', 'includeWind',
+          'includeProtectionAndMounting', 'mountingSurface', 'priorityNeed', 'currency', 'taxMode',
+          'downPaymentPercent', 'clientCashPercent', 'targetMarginPercent', 'cableDistanceMeters',
+          'installmentsCount', 'executionDays', 'warrantyYears', 'freeMaintMonths', 'maintenanceReason',
+          'paymentNotes', 'customTerms', 'selectedItems', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidStr(data.name, 1, 160) &&
+        isOptionalStr(data, 'description', 400) &&
+        isOptionalStr(data, 'createdAtIso', 64) &&
+        (!('isBuiltIn' in data) || data.isBuiltIn is bool) &&
+        data.contractType in ['supply', 'turnkey', 'maintenance'] &&
+        (!('siteType' in data) || data.siteType in ['residential', 'commercial', 'industrial', 'agricultural']) &&
+        (!('targetKw' in data) || data.targetKw is number) &&
+        (!('phaseType' in data) || data.phaseType in ['1p', '3p']) &&
+        (!('batteryOption' in data) || data.batteryOption in ['none', '16kwh', '32kwh', '48kwh']) &&
+        (!('includeWind' in data) || data.includeWind is bool) &&
+        (!('includeProtectionAndMounting' in data) || data.includeProtectionAndMounting is bool) &&
+        (!('mountingSurface' in data) || data.mountingSurface in ['concrete_roof', 'metal_roof', 'tile_roof', 'ground', 'supply_only']) &&
+        (!('priorityNeed' in data) || data.priorityNeed in ['bill_saving', 'backup_power', 'off_grid', 'agricultural_pump']) &&
+        (!('currency' in data) || data.currency in ['ILS', 'USD', 'JOD']) &&
+        (!('taxMode' in data) || data.taxMode in ['inclusive', 'exclusive']) &&
+        (!('downPaymentPercent' in data) || data.downPaymentPercent is number) &&
+        (!('clientCashPercent' in data) || data.clientCashPercent is number) &&
+        (!('targetMarginPercent' in data) || data.targetMarginPercent is number) &&
+        (!('cableDistanceMeters' in data) || data.cableDistanceMeters is number) &&
+        (!('installmentsCount' in data) || data.installmentsCount is number) &&
+        (!('executionDays' in data) || data.executionDays is number) &&
+        (!('warrantyYears' in data) || data.warrantyYears is number) &&
+        (!('freeMaintMonths' in data) || data.freeMaintMonths is number) &&
+        (!('maintenanceReason' in data) || data.maintenanceReason in ['renewal', 'external']) &&
+        isOptionalStr(data, 'paymentNotes', 500) &&
+        isOptionalStr(data, 'customTerms', 2000) &&
+        data.selectedItems is list && data.selectedItems.size() <= 100;
+    }
+
     function isValidAppSettings(data) {
       return data.keys().hasAll(['workspaceId', 'ownerId', 'companyNameAr', 'officialCurrency', 'ilsPerUsd', 'ilsPerJod', 'vatRate', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
@@ -416,6 +511,8 @@ service cloud.firestore {
           'locationAr', 'locationEn', 'agentsAr', 'agentsEn', 'managers', 'logoDataUrl',
           'officialCurrency', 'ilsPerUsd', 'ilsPerJod', 'vatRate', 'displayDensity',
           'allowUncappedInputs', 'showPriceWarnings', 'showEngineeringWarnings', 'convertDisplayByRate',
+          'theme', 'suppliersDirectory', 'customWaTemplates', 'expiryAlertWindowDays',
+          'waScheduleConfig', 'waReminderLogs', 'readAlertIds', 'dismissedAlertIds',
           'createdAt', 'updatedAt'
         ]) &&
         isValidStr(data.companyNameAr, 1, 160) &&
@@ -427,11 +524,19 @@ service cloud.firestore {
         isOptionalStr(data, 'agentsAr', 250) &&
         isOptionalStr(data, 'agentsEn', 250) &&
         (!('managers' in data) || (data.managers is list && data.managers.size() <= 20)) &&
-        isOptionalStr(data, 'logoDataUrl', 200000) &&
+        isOptionalStr(data, 'logoDataUrl', 190000) &&
         data.officialCurrency in ['ILS', 'USD', 'JOD'] &&
         data.ilsPerUsd is number &&
         data.ilsPerJod is number &&
-        data.vatRate is number;
+        data.vatRate is number &&
+        isOptionalStr(data, 'theme', 40) &&
+        (!('suppliersDirectory' in data) || (data.suppliersDirectory is list && data.suppliersDirectory.size() <= 100)) &&
+        (!('customWaTemplates' in data) || (data.customWaTemplates is list && data.customWaTemplates.size() <= 50)) &&
+        (!('expiryAlertWindowDays' in data) || data.expiryAlertWindowDays is number) &&
+        (!('waScheduleConfig' in data) || (data.waScheduleConfig is map && data.waScheduleConfig.keys().size() <= 10)) &&
+        (!('waReminderLogs' in data) || (data.waReminderLogs is map && data.waReminderLogs.keys().size() <= 500)) &&
+        (!('readAlertIds' in data) || (data.readAlertIds is list && data.readAlertIds.size() <= 500)) &&
+        (!('dismissedAlertIds' in data) || (data.dismissedAlertIds is list && data.dismissedAlertIds.size() <= 500));
     }
 
     match /test/connection {
@@ -448,7 +553,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            request.auth.token.email == 'eng.izzbadarin@gmail.com' &&
+            isBootstrapAdmin() &&
             incoming().role == 'admin' &&
             incoming().workspaceId == 'rawafid-main'
           ) ||
@@ -597,6 +702,27 @@ service cloud.firestore {
       allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
       allow create: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasCreateTimestamps(incoming()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
       allow update: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+    }
+
+    match /dailyGoals/{goalId} {
+      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow create: if isVerified() && isValidId(goalId) && hasValidBaseEnvelope(incoming(), goalId) && hasCreateTimestamps(incoming()) && isValidDailyGoal(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
+      allow update: if isVerified() && isValidId(goalId) && hasValidBaseEnvelope(incoming(), goalId) && hasImmutableEnvelope(incoming(), existing()) && isValidDailyGoal(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+    }
+
+    match /quotations/{quotationId} {
+      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow create: if isVerified() && isValidId(quotationId) && hasValidBaseEnvelope(incoming(), quotationId) && hasCreateTimestamps(incoming()) && isValidQuotation(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
+      allow update: if isVerified() && isValidId(quotationId) && hasValidBaseEnvelope(incoming(), quotationId) && hasImmutableEnvelope(incoming(), existing()) && isValidQuotation(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+    }
+
+    match /wizardTemplates/{templateId} {
+      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow create: if isVerified() && isValidId(templateId) && hasValidBaseEnvelope(incoming(), templateId) && hasCreateTimestamps(incoming()) && isValidWizardTemplate(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
+      allow update: if isVerified() && isValidId(templateId) && hasValidBaseEnvelope(incoming(), templateId) && hasImmutableEnvelope(incoming(), existing()) && isValidWizardTemplate(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
       allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
     }
 

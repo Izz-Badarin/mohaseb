@@ -1,7 +1,7 @@
 # Firestore Security Specification — Al-Rawafid Solar ERP
 
 ## 1. Access Control Model & Roles
-- **Bootstrapped Admin**: `eng.izzbadarin@gmail.com` (verified Google Auth) has `admin` role in workspace `rawafid-main`.
+- **Bootstrapped Admins**: `eng.izzbadarin@gmail.com` and `p8440@ppu.edu.ps` (verified Google Auth) have `admin` role in workspace `rawafid-main`.
 - **Workspace Roles**:
   - `admin`: Full read/write/delete across workspace collections and `/users/{uid}` role/workspace assignment.
   - `partner`: Read/write operational and financial workspace records; read own profile.
@@ -31,3 +31,9 @@
 10. **Oversized string payload** (`name` > 200 chars or `notes` > 2000 chars): **DENY**.
 11. **Invalid enum injection** (`status: "hacked"` on invoice/project/check): **DENY**.
 12. **Unscoped collection enumeration** (`list` query without matching `workspaceId` / `ownerId` unless `isAdmin()`): **DENY**.
+
+## 4. Additional Workspace Collections
+- `/quotations/{quotationId}`: Client quotations saved in cloud Firestore with `isValidQuotation(data)` bounds (`items <= 100`, `notes <= 2000`, `taxMode in ['exclusive', 'inclusive', 'none']`).
+- `/wizardTemplates/{templateId}`: Custom contract wizard templates scoped to `workspaceId` with `isValidWizardTemplate(data)` bounds (`selectedItems <= 100`, `maintenanceReason in ['renewal', 'external']`).
+- `/appSettings/{wsId}`: Stores company profile, exchange rates, UI theme, `suppliersDirectory`, `customWaTemplates`, `waScheduleConfig`, `waReminderLogs`, `expiryAlertWindowDays`, `readAlertIds`, and `dismissedAlertIds` with bounded sizes (`customWaTemplates <= 50`, `suppliersDirectory <= 100`).
+

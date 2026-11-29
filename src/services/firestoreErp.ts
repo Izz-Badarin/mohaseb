@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   query,
@@ -31,14 +32,17 @@ export type ErpCollectionName =
   | 'journalEntries'
   | 'savedContracts'
   | 'contractCatalog'
-  | 'contractAttachments';
+  | 'contractAttachments'
+  | 'dailyGoals'
+  | 'quotations'
+  | 'wizardTemplates';
 
 const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
   projects: [
     'id', 'clientId', 'clientName', 'clientPhone', 'clientAddress', 'gpsLocation',
     'projectName', 'status', 'totalContractValue', 'startDate', 'endDate',
     'assignedEngineer', 'materials', 'milestones', 'sitePhotos', 'notes',
-    'stockDeducted', 'cogsJournalId',
+    'contractId', 'stockDeducted', 'cogsJournalId',
   ],
   products: [
     'id', 'name', 'category', 'brand', 'model', 'costPrice', 'sellingPrice',
@@ -52,11 +56,13 @@ const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
   ],
   invoices: [
     'id', 'invoiceNumber', 'projectId', 'clientId', 'clientName', 'issueDate',
-    'dueDate', 'subTotal', 'taxAmount', 'totalAmount', 'status', 'paidJournalId', 'items',
+    'dueDate', 'subTotal', 'taxAmount', 'totalAmount', 'status', 'contractId',
+    'paidJournalId', 'notes', 'cancelReason', 'canceledAt', 'editedAt', 'items',
   ],
   dailySales: [
     'id', 'date', 'invoiceNumber', 'clientId', 'clientName', 'projectName',
     'amount', 'tax', 'paymentMethod', 'status', 'salesRep', 'collectedTo',
+    'notes', 'cancelReason', 'canceledAt', 'editedAt',
   ],
   expenses: [
     'id', 'date', 'category', 'amount', 'description', 'paymentMethod',
@@ -64,7 +70,7 @@ const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
   ],
   checks: [
     'id', 'checkNumber', 'bankName', 'amount', 'dueDate', 'drawerName',
-    'clientId', 'supplierId', 'settledJournalId', 'type', 'status', 'notes',
+    'clientId', 'supplierId', 'settledJournalId', 'type', 'status', 'contractId', 'notes',
   ],
   payrolls: ['id', 'technicianName', 'projectName', 'amount', 'date', 'status'],
   tickets: [
@@ -89,6 +95,23 @@ const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
     'id', 'title', 'category', 'contractNumber', 'clientName',
     'dataUrl', 'mimeType', 'uploadedAt', 'notes',
   ],
+  dailyGoals: [
+    'id', 'date', 'dueDate', 'deadline', 'title', 'assigneeName', 'teamRole',
+    'category', 'targetValue', 'unitLabel', 'status', 'achievedAt', 'notes',
+  ],
+  quotations: [
+    'id', 'quotationNumber', 'date', 'validityDays', 'clientId', 'clientName',
+    'clientPhone', 'clientAddress', 'projectName', 'taxMode', 'discount',
+    'notes', 'items', 'updatedAtIso',
+  ],
+  wizardTemplates: [
+    'id', 'name', 'description', 'createdAtIso', 'isBuiltIn', 'contractType',
+    'siteType', 'targetKw', 'phaseType', 'batteryOption', 'includeWind',
+    'includeProtectionAndMounting', 'mountingSurface', 'priorityNeed', 'currency',
+    'taxMode', 'downPaymentPercent', 'clientCashPercent', 'targetMarginPercent',
+    'cableDistanceMeters', 'installmentsCount', 'executionDays', 'warrantyYears',
+    'freeMaintMonths', 'maintenanceReason', 'paymentNotes', 'customTerms', 'selectedItems',
+  ],
 };
 
 const SETTINGS_FIELDS = [
@@ -96,6 +119,8 @@ const SETTINGS_FIELDS = [
   'locationEn', 'agentsAr', 'agentsEn', 'managers', 'logoDataUrl', 'officialCurrency',
   'ilsPerUsd', 'ilsPerJod', 'vatRate', 'displayDensity', 'allowUncappedInputs',
   'showPriceWarnings', 'showEngineeringWarnings', 'convertDisplayByRate',
+  'theme', 'suppliersDirectory', 'customWaTemplates', 'expiryAlertWindowDays',
+  'waScheduleConfig', 'waReminderLogs', 'readAlertIds', 'dismissedAlertIds',
 ];
 
 interface DocMeta {
@@ -139,9 +164,12 @@ function sanitizeEntityForRules(
     }
   }
 
-  // Handle SavedContract updatedAt -> updatedAtIso mapping cleanly
-  if (collectionName === 'savedContracts' && rawItem.updatedAt && !out.updatedAtIso) {
+  // Handle SavedContract updatedAt -> updatedAtIso & WizardTemplate createdAt -> createdAtIso cleanly
+  if ((collectionName === 'savedContracts' || collectionName === 'quotations') && rawItem.updatedAt && !out.updatedAtIso) {
     out.updatedAtIso = String(rawItem.updatedAt).slice(0, 64);
+  }
+  if (collectionName === 'wizardTemplates' && rawItem.createdAt && !out.createdAtIso) {
+    out.createdAtIso = String(rawItem.createdAt).slice(0, 64);
   }
   if (collectionName === 'currencies' && !out.id && out.code) {
     out.id = sanitizeId(String(out.code));
@@ -156,18 +184,30 @@ function sanitizeEntityForRules(
   };
 
   capStr('clientName', 160);
-  capStr('name', 200);
+  capStr('name', collectionName === 'wizardTemplates' ? 160 : 200);
   capStr('projectName', 200);
   capStr('description', 400);
-  capStr('notes', collectionName === 'projects' ? 2000 : 400);
+  capStr('notes', collectionName === 'projects' || collectionName === 'quotations' ? 2000 : 400);
   capStr('issueDescription', 1000);
   capStr('imageUrl', 190000);
   capStr('dataUrl', 190000);
   capStr('title', 160);
   capStr('contractNumber', 80);
+  capStr('quotationNumber', 80);
   capStr('mimeType', 60);
   capStr('uploadedAt', 64);
   capStr('specs', 500);
+  capStr('cancelReason', 400);
+  capStr('canceledAt', 64);
+  capStr('editedAt', 64);
+  capStr('contractId', 80);
+  capStr('assigneeName', 120);
+  capStr('unitLabel', 40);
+  capStr('achievedAt', 64);
+  capStr('deadline', 32);
+  capStr('dueDate', 32);
+  capStr('paymentNotes', 500);
+  capStr('customTerms', 2000);
 
   if (Array.isArray(out.materials)) out.materials = out.materials.slice(0, 100);
   if (Array.isArray(out.milestones)) out.milestones = out.milestones.slice(0, 50);
@@ -177,14 +217,44 @@ function sanitizeEntityForRules(
   if (Array.isArray(out.items)) out.items = out.items.slice(0, 100);
   if (Array.isArray(out.components)) out.components = out.components.slice(0, 30);
   if (Array.isArray(out.suppliers)) out.suppliers = out.suppliers.slice(0, 20);
+  if (Array.isArray(out.selectedItems)) out.selectedItems = out.selectedItems.slice(0, 100);
 
   return out;
+}
+
+export function formatFirestoreErrorAr(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  let parsedErr = raw;
+  try {
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj.error === 'string') parsedErr = obj.error;
+  } catch {
+    // Plain error string
+  }
+  const lower = parsedErr.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return 'تعذر الحفظ أو القراءة في قاعدة البيانات السحابية لعدم كفاية الصلاحيات — يرجى التأكد من تفعيل حسابك ضمن مساحة العمل (rawafid-main).';
+  }
+  if (lower.includes('unauthenticated') || lower.includes('auth')) {
+    return 'انتهت جلسة تسجيل الدخول أو الحساب غير مصرح له — يرجى تسجيل الدخول عبر Google للمتابعة.';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+    return 'تم تجاوز حد الحصة السحابية أو حجم المستند في Firestore — يرجى تقليل حجم الصور أو المحاولة لاحقاً.';
+  }
+  if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline') || lower.includes('failed to fetch')) {
+    return 'تعذر الاتصال بقاعدة البيانات السحابية حالياً — تحقق من اتصال الإنترنت وأعد المحاولة.';
+  }
+  if (lower.includes('invalid-argument') || lower.includes('exceeds the maximum allowed size')) {
+    return 'تعذر حفظ السجل لأن حجم البيانات أو الصيغة يتجاوز الحد المسموح في قاعدة البيانات.';
+  }
+  return `حدث خطأ في مزامنة قاعدة البيانات السحابية: ${parsedErr.slice(0, 180)}`;
 }
 
 export function subscribeWorkspaceCollection<T>(
   collectionName: ErpCollectionName,
   workspaceId: string,
-  onData: (items: T[]) => void
+  onData: (items: T[]) => void,
+  onError?: (error: unknown) => void
 ): () => void {
   const q = query(collection(db, collectionName), where('workspaceId', '==', workspaceId));
   return onSnapshot(
@@ -203,8 +273,13 @@ export function subscribeWorkspaceCollection<T>(
         const cleaned = { ...data };
         delete cleaned.workspaceId;
         delete cleaned.ownerId;
-        delete cleaned.createdAt;
-        if (collectionName === 'savedContracts') {
+        if (collectionName === 'wizardTemplates') {
+          cleaned.createdAt = cleaned.createdAtIso || new Date().toISOString();
+          delete cleaned.createdAtIso;
+        } else {
+          delete cleaned.createdAt;
+        }
+        if (collectionName === 'savedContracts' || collectionName === 'quotations') {
           cleaned.updatedAt = cleaned.updatedAtIso || new Date().toISOString();
           delete cleaned.updatedAtIso;
         } else {
@@ -215,7 +290,12 @@ export function subscribeWorkspaceCollection<T>(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, collectionName);
+      if (onError) {
+        console.error(`Firestore subscription error (${collectionName}):`, error);
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, collectionName);
+      }
     }
   );
 }
@@ -266,7 +346,8 @@ export async function deleteErpDoc(collectionName: ErpCollectionName, id: string
 
 export function subscribeWorkspaceSettings(
   workspaceId: string,
-  onData: (settings: Partial<AppSettings>) => void
+  onData: (settings: Partial<AppSettings>) => void,
+  onError?: (error: unknown) => void
 ): () => void {
   const ref = doc(db, 'appSettings', workspaceId);
   return onSnapshot(
@@ -289,7 +370,12 @@ export function subscribeWorkspaceSettings(
       onData(next);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, `appSettings/${workspaceId}`);
+      if (onError) {
+        console.error('Firestore settings subscription error:', error);
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.GET, `appSettings/${workspaceId}`);
+      }
     }
   );
 }
@@ -310,8 +396,23 @@ export async function saveWorkspaceSettings(
   if (typeof clean.logoDataUrl === 'string') {
     clean.logoDataUrl = clean.logoDataUrl.slice(0, 190000);
   }
+  if (typeof clean.theme === 'string') {
+    clean.theme = clean.theme.slice(0, 40);
+  }
   if (Array.isArray(clean.managers)) {
     clean.managers = clean.managers.slice(0, 20);
+  }
+  if (Array.isArray(clean.suppliersDirectory)) {
+    clean.suppliersDirectory = clean.suppliersDirectory.slice(0, 100);
+  }
+  if (Array.isArray(clean.customWaTemplates)) {
+    clean.customWaTemplates = clean.customWaTemplates.slice(0, 50);
+  }
+  if (Array.isArray(clean.readAlertIds)) {
+    clean.readAlertIds = clean.readAlertIds.slice(0, 500);
+  }
+  if (Array.isArray(clean.dismissedAlertIds)) {
+    clean.dismissedAlertIds = clean.dismissedAlertIds.slice(0, 500);
   }
 
   try {
@@ -324,6 +425,15 @@ export async function saveWorkspaceSettings(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `appSettings/${workspaceId}`);
+  }
+}
+
+export async function checkWorkspaceInitialized(workspaceId: string): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'appSettings', workspaceId));
+    return snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `appSettings/${workspaceId}`);
   }
 }
 

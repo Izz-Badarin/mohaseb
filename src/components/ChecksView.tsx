@@ -170,6 +170,7 @@ export const ChecksView: React.FC<ChecksViewProps> = ({
             <option value="pending">معلق</option>
             <option value="cleared">تم التحصيل</option>
             <option value="bounced">مرتد</option>
+            <option value="canceled">ملغى</option>
           </select>
         </div>
       </div>
@@ -192,17 +193,26 @@ export const ChecksView: React.FC<ChecksViewProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {filteredChecks.map(chk => {
-                const statusBadge = 
-                  chk.status === 'cleared' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' :
-                  chk.status === 'bounced' ? 'bg-red-500/20 text-red-400 border-red-500/30' :
-                  'bg-amber-500/20 text-amber-400 border-amber-500/30';
+                const statusBadge =
+                  chk.status === 'cleared'
+                    ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                    : chk.status === 'bounced'
+                    ? 'bg-red-500/20 text-red-400 border-red-500/30'
+                    : chk.status === 'canceled'
+                    ? 'bg-slate-700/40 text-slate-400 border-slate-600/40'
+                    : 'bg-amber-500/20 text-amber-400 border-amber-500/30';
 
-                const statusLabel = 
-                  chk.status === 'cleared' ? 'تم التحصيل' :
-                  chk.status === 'bounced' ? 'مرتد (مرفوض)' : 'معلق بانتظار الاستحقاق';
+                const statusLabel =
+                  chk.status === 'cleared'
+                    ? 'تم التحصيل'
+                    : chk.status === 'bounced'
+                    ? 'مرتد (مرفوض)'
+                    : chk.status === 'canceled'
+                    ? 'ملغى / متراجع عنه'
+                    : 'معلق بانتظار الاستحقاق';
 
                 return (
-                  <tr key={chk.id} className="hover:bg-slate-800/40 transition">
+                  <tr key={chk.id} className={`hover:bg-slate-800/40 transition ${chk.status === 'canceled' ? 'opacity-65' : ''}`}>
                     <td className="px-5 py-4 font-mono font-bold text-amber-400">{chk.checkNumber}</td>
                     <td className="px-5 py-4 text-xs font-medium text-white flex items-center gap-1.5">
                       <Building2 className="w-3.5 h-3.5 text-amber-400" /> {chk.bankName}
@@ -211,7 +221,9 @@ export const ChecksView: React.FC<ChecksViewProps> = ({
                     <td className="px-5 py-4 text-xs font-mono text-slate-300 flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5 text-amber-400" /> {chk.dueDate}
                     </td>
-                    <td className="px-5 py-4 font-bold font-mono text-white">{formatMoney(chk.amount)}</td>
+                    <td className={`px-5 py-4 font-bold font-mono text-white ${chk.status === 'canceled' ? 'line-through text-slate-400' : ''}`}>
+                      {formatMoney(chk.amount)}
+                    </td>
                     <td className="px-5 py-4 text-xs">
                       <span className={`px-2.5 py-1 rounded-full text-[11px] font-medium ${chk.type === 'incoming' ? 'bg-blue-500/20 text-blue-400' : 'bg-purple-500/20 text-purple-400'}`}>
                         {chk.type === 'incoming' ? 'شيك وارد' : 'شيك صادر'}
@@ -225,12 +237,14 @@ export const ChecksView: React.FC<ChecksViewProps> = ({
                     <td className="px-5 py-4 text-center">
                       <select
                         value={chk.status}
+                        disabled={chk.status === 'canceled'}
                         onChange={(e) => onUpdateStatus(chk.id, e.target.value as any)}
-                        className="bg-slate-800 text-white text-xs rounded px-2.5 py-1.5 border border-slate-700 focus:outline-none"
+                        className="bg-slate-800 text-white text-xs rounded px-2.5 py-1.5 border border-slate-700 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <option value="pending">معلق</option>
                         <option value="cleared">تحصيل (Cleared)</option>
                         <option value="bounced">مرتد (Bounced)</option>
+                        <option value="canceled">ملغى</option>
                       </select>
                     </td>
                   </tr>

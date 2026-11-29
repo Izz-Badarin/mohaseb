@@ -21,5 +21,10 @@ export const FIRESTORE_RULE_TESTS: RuleTestCase[] = [
   { name: 'Allow bootstrap admin create/read/update in rawafid-main', collection: 'projects', operation: 'create', actor: 'admin', expected: 'allow' },
   { name: 'Allow team partner read/write within rawafid-main', collection: 'invoices', operation: 'update', actor: 'team_partner', expected: 'allow' },
   { name: 'Allow pending user read/write inside own ws-{uid}', collection: 'projects', operation: 'create', actor: 'pending_user', expected: 'allow' },
+  { name: 'Allow team partner create dailyGoals inside rawafid-main', collection: 'dailyGoals', operation: 'create', actor: 'team_partner', expected: 'allow' },
+  { name: 'Deny unauthenticated read on dailyGoals', collection: 'dailyGoals', operation: 'get', actor: 'unauth', expected: 'deny' },
+  { name: 'Allow team partner create quotations inside rawafid-main', collection: 'quotations', operation: 'create', actor: 'team_partner', expected: 'allow' },
+  { name: 'Deny unauthenticated read on quotations', collection: 'quotations', operation: 'get', actor: 'unauth', expected: 'deny' },
+  { name: 'Allow team partner create wizardTemplates inside rawafid-main', collection: 'wizardTemplates', operation: 'create', actor: 'team_partner', expected: 'allow' },
   { name: 'Deny unknown collection access via default deny', collection: 'unknownCollection', operation: 'get', actor: 'admin', expected: 'deny' },
 ];

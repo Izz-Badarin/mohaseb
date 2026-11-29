@@ -47,16 +47,23 @@ const CATEGORY_LABELS: Record<Product['category'], string> = {
   accessories: 'ملحقات وأدوات فحص',
 };
 
-async function resizeImageFileToDataUrl(file: File, maxDim = 480): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
-    reader.onload = () => {
-      const src = reader.result as string;
-      const img = new Image();
-      img.onerror = () => resolve(src);
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+const MAX_IMAGE_DATA_URL_CHARS = 140000;
+
+async function compressImageDataUrlToMaxLength(
+  src: string,
+  initialMaxDim = 480,
+  maxChars = MAX_IMAGE_DATA_URL_CHARS
+): Promise<string> {
+  if (!src.startsWith('data:image/')) return src;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(src);
+    img.onload = () => {
+      const dims = [initialMaxDim, 360, 280, 220];
+      const qualities = [0.82, 0.68, 0.54, 0.42];
+      let best = src;
+      for (const dim of dims) {
+        const scale = Math.min(1, dim / Math.max(img.width, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
         const canvas = document.createElement('canvas');
@@ -64,13 +71,38 @@ async function resizeImageFileToDataUrl(file: File, maxDim = 480): Promise<strin
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(src);
+          resolve(best);
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/webp', 0.85));
-      };
-      img.src = src;
+        for (const q of qualities) {
+          const webp = canvas.toDataURL('image/webp', q);
+          best = webp.length <= best.length ? webp : best;
+          if (webp.length <= maxChars) {
+            resolve(webp);
+            return;
+          }
+          const jpeg = canvas.toDataURL('image/jpeg', q);
+          best = jpeg.length <= best.length ? jpeg : best;
+          if (jpeg.length <= maxChars) {
+            resolve(jpeg);
+            return;
+          }
+        }
+      }
+      resolve(best);
+    };
+    img.src = src;
+  });
+}
+
+async function resizeImageFileToDataUrl(file: File, maxDim = 480): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
+    reader.onload = () => {
+      const src = reader.result as string;
+      void compressImageDataUrlToMaxLength(src, maxDim, MAX_IMAGE_DATA_URL_CHARS).then(resolve);
     };
     reader.readAsDataURL(file);
   });
@@ -246,12 +278,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       if (!response.ok || !data.imageUrl) {
         throw new Error(data.error || 'تعذر توليد الصورة عبر الخادم');
       }
+      const optimizedUrl = await compressImageDataUrlToMaxLength(
+        String(data.imageUrl),
+        480,
+        MAX_IMAGE_DATA_URL_CHARS
+      );
       setFormState((prev) => ({
         ...prev,
-        imageUrl: data.imageUrl,
+        imageUrl: optimizedUrl,
         specs: prev.specs.trim() ? prev.specs : data.suggestedSpecs || prev.specs,
       }));
-      setAiSuccess('تم توليد صورة المنتج بالذكاء الاصطناعي المجاني بنجاح.');
+      setAiSuccess('تم توليد صورة المنتج بالذكاء الاصطناعي المجاني وضغطها للحفظ السحابي بنجاح.');
     } catch (err: any) {
       setAiError(err?.message || 'تعذر الاتصال بخدمة الذكاء الاصطناعي المجانية.');
     } finally {
@@ -531,7 +568,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => onUpdateStock(prod.id, prod.stockQty - 1)}
+                        onClick={() => onUpdateStock(prod.id, Math.max(0, prod.stockQty - 1))}
                         className="w-6 h-6 rounded-lg bg-slate-800 text-slate-300 hover:bg-red-500 hover:text-white font-bold text-xs flex items-center justify-center"
                       >
                         -
@@ -675,7 +712,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <td className="px-4 py-3.5 text-center">
                         <div className="flex items-center justify-center gap-1.5">
                           <button
-                            onClick={() => onUpdateStock(prod.id, prod.stockQty - 1)}
+                            onClick={() => onUpdateStock(prod.id, Math.max(0, prod.stockQty - 1))}
                             className="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 hover:bg-red-500 hover:text-white font-bold transition flex items-center justify-center"
                           >
                             -

@@ -1,4 +1,4 @@
-export type ProjectStatus = 'survey' | 'quotation' | 'active' | 'installed' | 'warranty';
+export type ProjectStatus = 'survey' | 'quotation' | 'active' | 'installed' | 'warranty' | 'canceled';
 
 export type OfficialCurrencyCode = 'ILS' | 'USD' | 'JOD';
 
@@ -27,6 +27,14 @@ export interface AppSettings {
   showPriceWarnings: boolean;
   showEngineeringWarnings: boolean;
   convertDisplayByRate: boolean;
+  theme?: string;
+  suppliersDirectory?: ContractSupplierDirectoryItem[];
+  customWaTemplates?: CustomWhatsAppTemplateRecord[];
+  expiryAlertWindowDays?: number;
+  waScheduleConfig?: WaScheduleConfig;
+  waReminderLogs?: Record<string, WaReminderLogEntry>;
+  readAlertIds?: string[];
+  dismissedAlertIds?: string[];
 }
 
 export interface Currency {
@@ -158,9 +166,13 @@ export interface DailySale {
   amount: number;
   tax: number;
   paymentMethod: 'cash' | 'bank_transfer' | 'check' | 'credit';
-  status: 'paid' | 'partial' | 'unpaid';
+  status: 'paid' | 'partial' | 'unpaid' | 'canceled';
   salesRep: string;
   collectedTo?: 'cashbox' | 'bank' | 'receivable';
+  notes?: string;
+  cancelReason?: string;
+  canceledAt?: string;
+  editedAt?: string;
 }
 
 export interface SolarSystemPackage {
@@ -210,7 +222,8 @@ export interface CheckRecord {
   supplierId?: string;
   settledJournalId?: string;
   type: 'incoming' | 'outgoing';
-  status: 'pending' | 'cleared' | 'bounced';
+  status: 'pending' | 'cleared' | 'bounced' | 'canceled';
+  contractId?: string;
   notes?: string;
 }
 
@@ -219,6 +232,23 @@ export interface QuotationItem {
   name: string;
   qty: number;
   price: number;
+}
+
+export interface SavedQuotation {
+  id: string;
+  quotationNumber: string;
+  date: string;
+  validityDays: number;
+  clientId?: string;
+  clientName: string;
+  clientPhone: string;
+  clientAddress: string;
+  projectName: string;
+  taxMode: 'exclusive' | 'inclusive' | 'none';
+  discount: number;
+  notes: string;
+  items: QuotationItem[];
+  updatedAt: string;
 }
 
 export interface Product {
@@ -273,6 +303,7 @@ export interface Project {
   milestones: PaymentMilestone[];
   sitePhotos: string[];
   notes: string;
+  contractId?: string;
   stockDeducted?: boolean;
   cogsJournalId?: string;
 }
@@ -288,8 +319,13 @@ export interface Invoice {
   subTotal: number;
   taxAmount: number;
   totalAmount: number;
-  status: 'unpaid' | 'partial' | 'paid';
+  status: 'unpaid' | 'partial' | 'paid' | 'canceled';
+  contractId?: string;
   paidJournalId?: string;
+  notes?: string;
+  cancelReason?: string;
+  canceledAt?: string;
+  editedAt?: string;
   items: { description: string; qty: number; price: number; total: number }[];
 }
 
@@ -303,6 +339,7 @@ export interface JournalEntry {
 }
 
 export type ContractType = 'supply' | 'turnkey' | 'maintenance';
+export type MaintenanceReason = 'renewal' | 'external';
 export type ContractCurrencyCode = 'ILS' | 'USD' | 'JOD';
 export type PowerType = 'none' | 'solar_w' | 'inverter_kw' | 'wind_kw';
 export type ContractPowerSourceType = 'grid' | 'battery' | 'hybrid';
@@ -377,6 +414,7 @@ export interface ContractState {
   maintRenew: string;
   installationDate?: string;
   freeMaintMonths?: number;
+  maintenanceReason?: MaintenanceReason;
   linkedInstallContract?: string;
   annualMaintFee?: number;
   isCompanionMaintenance?: boolean;
@@ -429,6 +467,8 @@ export interface ContractWizardTemplate {
   installmentsCount: number;
   executionDays: number;
   warrantyYears: number;
+  freeMaintMonths?: number;
+  maintenanceReason?: MaintenanceReason;
   paymentNotes: string;
   customTerms: string;
   selectedItems: ContractSelectedItem[];
@@ -511,5 +551,57 @@ export interface ExpiringContractAlert {
   daysRemaining: number;
   contractTotal: number;
   currency: ContractCurrencyCode;
+}
+
+export interface WaScheduleConfig {
+  enabled: boolean;
+  triggerDaysBefore: number;
+  sendTime: string;
+  repeatEveryDays: number;
+  templateKey: 'friendly' | 'urgent' | 'maintenance';
+}
+
+export interface WaReminderLogEntry {
+  lastSentAt: string;
+  sentCount: number;
+  lastPhone: string;
+}
+
+export interface CustomWhatsAppTemplateRecord {
+  id: string;
+  name: string;
+  description: string;
+  mode: 'concise_pdf' | 'organized_summary' | 'scanned_copy' | 'renewal_notice' | 'full_table';
+  body: string;
+  isCustom?: boolean;
+}
+
+export interface ErpBackupSnapshot {
+  version: string;
+  exportedAt: string;
+  companyName?: string;
+  settings?: AppSettings;
+  projects: Project[];
+  clients: Client[];
+  suppliers: Supplier[];
+  ledgerEntries: JournalEntry[];
+  products: Product[];
+  invoices: Invoice[];
+  dailySales: DailySale[];
+  expenses: ExpenseRecord[];
+  checks: CheckRecord[];
+  payrolls: TechnicianPayroll[];
+  tickets: MaintenanceTicket[];
+  solarSystems: SolarSystemPackage[];
+  currencies: Currency[];
+  partners: Partner[];
+  partnerMovements: PartnerMovement[];
+  savedContracts: SavedContract[];
+  contractCatalog: ContractEquipmentItem[];
+  contractAttachments: ContractAttachment[];
+  dailyGoals: DailyGoal[];
+  quotations: SavedQuotation[];
+  wizardTemplates: ContractWizardTemplate[];
+  suppliersDirectory: ContractSupplierDirectoryItem[];
 }
 

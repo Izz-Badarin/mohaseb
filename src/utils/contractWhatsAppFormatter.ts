@@ -3,6 +3,7 @@ import {
   ContractEquipmentItem,
   ContractState,
   ContractType,
+  MaintenanceReason,
 } from '../types';
 import { CONTRACT_CURRENCY_META } from '../mockData';
 import { extractPanelAndSystemCounts } from './contractCalculator';
@@ -18,11 +19,13 @@ export interface ContractSummaryMetrics {
 
 export function getContractTypeArabicLabel(
   contractType: ContractType,
-  isCompanionMaintenance?: boolean
+  maintenanceReason?: MaintenanceReason | boolean
 ): string {
-  if (contractType === 'turnkey') return 'توريد وتركيب وتشغيل';
+  if (contractType === 'turnkey') return 'توريد وتركيب وتشغيل (شامل الصيانة المدمجة)';
   if (contractType === 'supply') return 'بيع وتوريد (بدون تركيب)';
-  return isCompanionMaintenance !== false ? 'صيانة سنوية (ملازم)' : 'صيانة سنوية';
+  if (maintenanceReason === 'external') return 'صيانة سنوية (عميل خارجي)';
+  if (maintenanceReason === 'renewal') return 'صيانة سنوية (تجديد)';
+  return 'صيانة سنوية';
 }
 
 export function formatContractMoney(amount: number, currency: ContractCurrencyCode): string {
@@ -167,21 +170,11 @@ export function deriveSystemWhatsAppHighlights(params: {
 }
 
 export function loadCustomWhatsAppTemplates(): ContractWhatsAppTemplate[] {
-  try {
-    const raw = localStorage.getItem(CUSTOM_WA_TEMPLATES_LS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return [];
 }
 
-export function saveCustomWhatsAppTemplates(templates: ContractWhatsAppTemplate[]): void {
-  try {
-    localStorage.setItem(CUSTOM_WA_TEMPLATES_LS_KEY, JSON.stringify(templates));
-  } catch {
-    // Ignore storage quota errors
-  }
+export function saveCustomWhatsAppTemplates(_templates: ContractWhatsAppTemplate[]): void {
+  // Stored centrally in Firestore via AppSettings.customWaTemplates
 }
 
 export const BUILT_IN_WHATSAPP_TEMPLATES: ContractWhatsAppTemplate[] = [
@@ -280,7 +273,7 @@ export function resolveContractWhatsAppVariables(
   const { state, companyNameAr, companyPhone, metrics, catalog } = params;
   const remaining = Math.max(0, (Number(state.contractTotal) || 0) - (Number(state.downPayment) || 0));
   const expiryRaw = getContractExpiryDateForDisplay(state);
-  const typeLabel = getContractTypeArabicLabel(state.contractType, state.isCompanionMaintenance);
+  const typeLabel = getContractTypeArabicLabel(state.contractType, state.maintenanceReason);
   const phoneDisplay = (companyPhone || '0592684366').trim();
   const highlights = deriveSystemWhatsAppHighlights({ state, metrics, catalog });
 
@@ -520,7 +513,7 @@ export function buildContractWhatsAppTableMessage(params: {
   const remaining = Math.max(0, (Number(state.contractTotal) || 0) - (Number(state.downPayment) || 0));
   const installmentAmount = state.installmentsCount > 0 ? remaining / state.installmentsCount : 0;
   const expiryDate = getContractExpiryDateForDisplay(state);
-  const typeLabel = getContractTypeArabicLabel(state.contractType, state.isCompanionMaintenance);
+  const typeLabel = getContractTypeArabicLabel(state.contractType, state.maintenanceReason);
 
   const derivedBatteryKwh =
     metrics.batteryKwh ??

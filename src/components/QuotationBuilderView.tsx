@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Client, Product, QuotationContractDraft, QuotationItem } from '../types';
+import React, { useState } from 'react';
+import { Client, Product, QuotationContractDraft, QuotationItem, SavedQuotation } from '../types';
 import {
   FileText,
   Plus,
@@ -19,54 +19,24 @@ import { RawafidLogo } from './RawafidLogo';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { buildWhatsAppUrl } from '../utils/whatsapp';
 
-interface SavedQuotation {
-  id: string;
-  quotationNumber: string;
-  date: string;
-  validityDays: number;
-  clientId?: string;
-  clientName: string;
-  clientPhone: string;
-  clientAddress: string;
-  projectName: string;
-  taxMode: 'exclusive' | 'inclusive' | 'none';
-  discount: number;
-  notes: string;
-  items: QuotationItem[];
-  updatedAt: string;
-}
-
 interface QuotationBuilderViewProps {
   products: Product[];
   clients?: Client[];
+  savedQuotations: SavedQuotation[];
+  onSaveQuotation: (quotation: SavedQuotation) => void;
+  onDeleteQuotation: (id: string) => void;
   onConvertToContract?: (draft: QuotationContractDraft) => void;
 }
-
-const STORAGE_KEY = 'rawafid_quotations_v1';
 
 export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   products,
   clients = [],
+  savedQuotations,
+  onSaveQuotation,
+  onDeleteQuotation,
   onConvertToContract,
 }) => {
   const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
-
-  const [savedQuotations, setSavedQuotations] = useState<SavedQuotation[]>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(savedQuotations));
-    } catch {}
-  }, [savedQuotations]);
 
   const [activeQuoteId, setActiveQuoteId] = useState<string>('');
   const [quotationNumber, setQuotationNumber] = useState<string>(
@@ -75,30 +45,17 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const [quoteDate, setQuoteDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [validityDays, setValidityDays] = useState<number>(14);
   const [selectedClientId, setSelectedClientId] = useState('');
-  const [clientName, setClientName] = useState('أبو محمد منير الكومي');
+  const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
   const [clientAddress, setClientAddress] = useState('');
-  const [projectName, setProjectName] = useState('مشروع منظومة هجينة Deye 12kW + Jinko 720W');
+  const [projectName, setProjectName] = useState('');
   const [taxMode, setTaxMode] = useState<'exclusive' | 'inclusive' | 'none'>('exclusive');
   const [discountIls, setDiscountIls] = useState<number>(0);
   const [notes, setNotes] = useState<string>(
-    'يشمل العرض التركيب والتشغيل التجريبي وبرمجة العاكس عبر Wi-Fi • الكفالة حسب بنود العقد.'
+    'يشمل العرض التركيب والتشغيل التجريبي حسب المواصفات المعتمدة • الكفالة حسب بنود العقد.'
   );
 
-  const [items, setItems] = useState<QuotationItem[]>([
-    {
-      productId: products[0]?.id || 'p1',
-      name: products[0]?.name || 'لوح شمسي Jinko 720W',
-      qty: 14,
-      price: products[0]?.sellingPrice || 460,
-    },
-    {
-      productId: products[1]?.id || 'p2',
-      name: products[1]?.name || 'عاكس هجين Deye 12kW',
-      qty: 1,
-      price: products[1]?.sellingPrice || 7200,
-    },
-  ]);
+  const [items, setItems] = useState<QuotationItem[]>([]);
 
   const [selectedProdId, setSelectedProdId] = useState(products[0]?.id || '');
   const [addQty, setAddQty] = useState(1);
@@ -204,11 +161,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       updatedAt: new Date().toISOString(),
     };
     setActiveQuoteId(id);
-    setSavedQuotations((prev) => {
-      const exists = prev.some((q) => q.id === id);
-      return exists ? prev.map((q) => (q.id === id ? record : q)) : [record, ...prev];
-    });
-    showToast(`تم حفظ عرض السعر رقم ${record.quotationNumber} في السجل.`);
+    onSaveQuotation(record);
+    showToast(`تم حفظ عرض السعر رقم ${record.quotationNumber} في السجل السحابي.`);
   };
 
   const handleLoadQuotation = (q: SavedQuotation) => {
@@ -246,7 +200,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   };
 
   const handleDeleteSavedQuotation = (id: string) => {
-    setSavedQuotations((prev) => prev.filter((q) => q.id !== id));
+    onDeleteQuotation(id);
     if (activeQuoteId === id) setActiveQuoteId('');
     showToast('تم حذف عرض السعر من السجل.');
   };
