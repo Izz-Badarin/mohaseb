@@ -308,6 +308,16 @@ async function startServer() {
   });
 
   if (!isProduction) {
+    app.use((req: Request, res: Response, next) => {
+      if (
+        req.path === '/' ||
+        req.path.endsWith('.html') ||
+        req.path.includes('firebase-applet-config.json')
+      ) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      }
+      next();
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

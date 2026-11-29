@@ -177,8 +177,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } else if (code === 'auth/popup-blocked') {
         setAuthError('حظر المتصفح نافذة Google المنبثقة — يرجى السماح بالنوافذ المنبثقة ثم المحاولة.');
       } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        const pid = auth.app.options.projectId || '';
         setAuthError(
-          'نطاق الموقع غير مصرح به في إعدادات Firebase Authentication — يرجى إضافة النطاق (مثل rawafid-nu.vercel.app) إلى Authorized domains في وحدة تحكم Firebase.'
+          `نطاق الموقع (${host}) غير مصرح به في إعدادات Firebase Authentication للمشروع (${pid}) — أضف النطاق إلى Authorized domains أو أعد تحميل الصفحة.`
         );
       } else if (code === 'auth/network-request-failed') {
         setAuthError('تعذر الاتصال بخدمة المصادقة — يرجى التحقق من اتصال الإنترنت ثم إعادة المحاولة.');
