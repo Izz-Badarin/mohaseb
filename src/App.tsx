@@ -54,10 +54,7 @@ import {
 } from './types';
 import {
   AlertTriangle,
-  Cloud,
   Loader2,
-  LogIn,
-  ShieldAlert,
   X,
 } from 'lucide-react';
 import { RawafidLogo } from './components/RawafidLogo';
@@ -76,8 +73,9 @@ import { SolarHubView, SolarSubTab } from './components/SolarHubView';
 import { ReportsPartnersHubView, ReportsSubTab } from './components/ReportsPartnersHubView';
 import { SettingsView } from './components/SettingsView';
 import { QuickActionsMenu } from './components/QuickActionsMenu';
+import { PublicShowcaseLanding } from './components/PublicShowcaseLanding';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
-import { useAuth } from './contexts/AuthContext';
+import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './contexts/AuthContext';
 import {
   BatteryWarrantyAlert,
   computeBatteryWarrantyInfo,
@@ -220,19 +218,18 @@ export function checkActiveContractsExpiringSoon(
 function AppContent() {
   const { settings, updateSettings, settingsSyncError, clearSettingsSyncError } = useAppSettings();
   const {
+    user,
     profile,
     isCloudActive,
     authReady,
-    authError,
-    isSigningIn,
-    signInWithGoogle,
-    clearAuthError,
   } = useAuth();
-  const canSyncCloud = Boolean(
+  const isAuthorizedMember = Boolean(
     isCloudActive &&
-      profile?.workspaceId &&
-      (profile.role !== 'pending' || profile.workspaceId === `ws-${profile.uid}`)
+      profile &&
+      (isBootstrapAdminEmail(profile.email) ||
+        (profile.role !== 'pending' && profile.workspaceId === SHARED_WORKSPACE_ID))
   );
+  const canSyncCloud = isAuthorizedMember;
   const seededWorkspaceRef = useRef<string | null>(null);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [isCloudHydrating, setIsCloudHydrating] = useState(false);
@@ -2474,56 +2471,13 @@ function AppContent() {
     );
   }
 
-  if (!isCloudActive) {
+  if (!isAuthorizedMember) {
     return (
-      <div
-        dir="rtl"
-        className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4"
-      >
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-5 text-center">
-          <div className="flex justify-center">
-            <div className="bg-white rounded-2xl p-3 border border-amber-500/30 shadow-md">
-              <RawafidLogo variant="full" width={130} height={86} customSrc={settings.logoDataUrl || undefined} />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <h1 className="text-xl font-black text-white">{settings.companyNameAr}</h1>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              نظام المحاسبة والعقود والمخازن المركزي (Cloud Firestore ERP). سجل الدخول بحساب Google المصرّح به للوصول إلى قاعدة البيانات الموحدة عبر كافة الأجهزة والمتصفحات.
-            </p>
-          </div>
-
-          {authError && (
-            <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs font-bold text-right flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-              <div className="flex-1">{authError}</div>
-              <button type="button" onClick={clearAuthError} className="text-red-300 hover:text-white">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={isSigningIn}
-            onClick={() => void signInWithGoogle()}
-            className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition"
-          >
-            {isSigningIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
-            تسجيل الدخول عبر Google
-          </button>
-
-          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-400 text-right space-y-1">
-            <div className="font-bold text-sky-400 flex items-center gap-1.5">
-              <Cloud className="w-3.5 h-3.5 shrink-0" />
-              حفظ فوري ومشترك عبر جميع الأجهزة
-            </div>
-            <p>
-              يتم حفظ الأصناف والمستودعات والعقود والعملاء والأسعار والمخزون مباشرة في قاعدة البيانات السحابية ولا تضيع بعد تحديث الموقع أو إعادة النشر.
-            </p>
-          </div>
-        </div>
-      </div>
+      <PublicShowcaseLanding
+        unauthorizedUserEmail={
+          isCloudActive && profile ? profile.email || user?.email || null : null
+        }
+      />
     );
   }
 
@@ -2568,17 +2522,6 @@ function AppContent() {
             settings.displayDensity === 'compact' ? 'p-3 md:p-5' : 'p-4 md:p-7'
           } overflow-y-auto print:p-0 print:bg-none print:bg-white print:overflow-visible`}
         >
-          {profile?.role === 'pending' && (
-            <div className="no-print max-w-[1440px] mx-auto mb-4 p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2.5">
-              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <div className="leading-relaxed">
-                <strong>حسابك بانتظار اعتماد الإدارة:</strong> أنت تعمل حالياً ضمن مساحة تجربة معزولة (
-                <span className="font-mono">{profile.workspaceId}</span>). لعرض وتعديل بيانات الشركة المشتركة عبر الأجهزة (
-                <span className="font-mono">rawafid-main</span>)، يرجى مطالبة مدير النظام بترقية صلاحيتك من تبويب «الإعدادات ← صلاحيات الفريق».
-              </div>
-            </div>
-          )}
-
           {activeSyncError && (
             <div className="no-print max-w-[1440px] mx-auto mb-4 p-3.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs flex items-start justify-between gap-3">
               <div className="flex items-start gap-2">

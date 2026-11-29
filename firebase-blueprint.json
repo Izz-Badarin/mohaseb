@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Al-Rawafid Solar ERP Firestore Blueprint",
   "version": "1.0.0",
-  "databaseId": "ai-studio-mohaseb-1a06d0ac-7690-4beb-a32d-ea963f4ee832",
+  "databaseId": "ai-studio-mohaseb-7d552f05-c475-40a2-b0d9-c433796e88d1",
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
@@ -19,6 +19,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "displayName", "role", "workspaceId", "createdAt", "updatedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Pre-authorized Google email invite with assigned RBAC role and workspace",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "partner", "engineer", "accountant"] },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "displayName", "role", "workspaceId", "createdAt", "updatedAt"]
     },
     "Project": {
       "title": "Project",
@@ -544,6 +560,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User profiles and RBAC roles"
+    },
+    "/workspaceInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Pre-authorized user email invites for workspace access"
     },
     "/projects/{projectId}": {
       "schema": { "$ref": "#/entities/Project" },

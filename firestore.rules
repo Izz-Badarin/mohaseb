@@ -108,6 +108,32 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function inviteIdForCurrentUser() {
+      return request.auth.token.email.lower().replace('[^a-zA-Z0-9_-]', '_');
+    }
+
+    function hasMatchingInviteForRole(role, wsId) {
+      let invId = inviteIdForCurrentUser();
+      return invId.size() <= 80 &&
+        exists(/databases/$(database)/documents/workspaceInvites/$(invId)) &&
+        get(/databases/$(database)/documents/workspaceInvites/$(invId)).data.email == request.auth.token.email.lower() &&
+        role == get(/databases/$(database)/documents/workspaceInvites/$(invId)).data.role &&
+        wsId == get(/databases/$(database)/documents/workspaceInvites/$(invId)).data.workspaceId;
+    }
+
+    function isValidWorkspaceInvite(data) {
+      return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'workspaceId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'email', 'displayName', 'role', 'workspaceId', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidStr(data.email, 3, 200) &&
+        isValidStr(data.displayName, 1, 120) &&
+        data.role in ['admin', 'partner', 'engineer', 'accountant'] &&
+        isValidStr(data.workspaceId, 1, 80) &&
+        isOptionalStr(data, 'invitedBy', 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidProject(data) {
       return data.keys().hasAll([
           'id', 'workspaceId', 'ownerId', 'clientName', 'projectName',
@@ -557,6 +583,7 @@ service cloud.firestore {
             incoming().role == 'admin' &&
             incoming().workspaceId == 'rawafid-main'
           ) ||
+          hasMatchingInviteForRole(incoming().role, incoming().workspaceId) ||
           (
             incoming().role == 'pending' &&
             incoming().workspaceId == ('ws-' + request.auth.uid)
@@ -572,11 +599,39 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(userId) &&
-            incoming().role == existing().role &&
-            incoming().workspaceId == existing().workspaceId
+            (
+              (
+                incoming().role == existing().role &&
+                incoming().workspaceId == existing().workspaceId
+              ) ||
+              (
+                existing().role == 'pending' &&
+                hasMatchingInviteForRole(incoming().role, incoming().workspaceId)
+              )
+            )
           )
         );
       allow delete: if isAdmin() && userId != request.auth.uid;
+    }
+
+    match /workspaceInvites/{inviteId} {
+      allow get, list: if isAdmin() || (
+        isVerified() &&
+        resource.data.email == request.auth.token.email.lower()
+      );
+      allow create: if isAdmin() &&
+        isValidId(inviteId) &&
+        isValidWorkspaceInvite(incoming()) &&
+        incoming().id == inviteId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(inviteId) &&
+        isValidWorkspaceInvite(incoming()) &&
+        incoming().id == inviteId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
     }
 
     match /projects/{projectId} {

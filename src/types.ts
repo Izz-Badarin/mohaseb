@@ -505,6 +505,15 @@ export interface UserProfile {
   workspaceId: string;
 }
 
+export interface WorkspaceInvite {
+  id: string;
+  email: string;
+  displayName: string;
+  role: Exclude<UserRole, 'pending'>;
+  workspaceId: string;
+  invitedBy?: string;
+}
+
 export interface QuotationContractDraft {
   clientId?: string;
   clientName: string;

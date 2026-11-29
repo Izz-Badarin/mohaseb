@@ -85,11 +85,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     user,
     profile,
     teamUsers,
+    teamInvites,
     isCloudActive,
     isSigningIn,
     signInWithGoogle,
     logout,
     updateTeamMemberAccess,
+    upsertWorkspaceInvite,
+    deleteWorkspaceInvite,
+    removeTeamMember,
   } = useAuth();
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isMigrating, setIsMigrating] = useState(false);
@@ -97,6 +101,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isResetting, setIsResetting] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const [savingUid, setSavingUid] = useState<string | null>(null);
+  const [editingMemberUid, setEditingMemberUid] = useState<string | null>(null);
+  const [editingMemberName, setEditingMemberName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteRole, setInviteRole] = useState<Exclude<UserRole, 'pending'>>('engineer');
+  const [isSavingInvite, setIsSavingInvite] = useState(false);
   const waTemplates: ContractWhatsAppTemplate[] = useMemo(
     () => (Array.isArray(settings.customWaTemplates) ? settings.customWaTemplates : []),
     [settings.customWaTemplates]
@@ -1128,27 +1138,180 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {(profile.role === 'admin' || isBootstrapAdminEmail(user?.email)) && (
-                <div className="space-y-2.5">
-                  <h4 className="font-bold text-amber-400 flex items-center gap-1.5">
-                    <Users className="w-4 h-4" />
-                    إدارة أعضاء الفريق والصلاحيات ({teamUsers.length})
-                  </h4>
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <h4 className="font-bold text-amber-400 flex items-center gap-1.5">
+                      <Users className="w-4 h-4" />
+                      إدارة أعضاء الفريق والصلاحيات ({teamUsers.length})
+                    </h4>
+                    <span className="text-[11px] text-slate-400">
+                      يمكنك تعديل اسم أي عضو مباشرة أو منح الصلاحية بالبريد الإلكتروني أو من الجدول بعد تسجيل الدخول
+                    </span>
+                  </div>
+
+                  {/* Pre-authorize / Grant permission by Google Email */}
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
+                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Plus className="w-3.5 h-3.5 text-emerald-400" />
+                      منح صلاحية لمستخدم جديد (عبر بريد Google)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                      <input
+                        type="text"
+                        value={inviteName}
+                        onChange={(e) => setInviteName(e.target.value)}
+                        placeholder="الاسم الكامل (مثال: م. مالك حريبات)"
+                        className="sm:col-span-4 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                      />
+                      <input
+                        type="email"
+                        dir="ltr"
+                        value={inviteEmail}
+                        onChange={(e) => setInviteEmail(e.target.value)}
+                        placeholder="user@gmail.com"
+                        className="sm:col-span-4 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-500"
+                      />
+                      <select
+                        value={inviteRole}
+                        onChange={(e) => setInviteRole(e.target.value as Exclude<UserRole, 'pending'>)}
+                        className="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"
+                      >
+                        <option value="admin">مدير النظام (admin)</option>
+                        <option value="partner">شريك (partner)</option>
+                        <option value="engineer">مهندس (engineer)</option>
+                        <option value="accountant">محاسب (accountant)</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={isSavingInvite || !inviteEmail.trim()}
+                        onClick={async () => {
+                          setIsSavingInvite(true);
+                          try {
+                            await upsertWorkspaceInvite(inviteEmail, inviteName, inviteRole);
+                            showNotice(`تم تفويض البريد ${inviteEmail.trim()} بصلاحية ${inviteRole} بنجاح.`);
+                            setInviteEmail('');
+                            setInviteName('');
+                          } catch {
+                            showNotice('تعذر حفظ الدعوة في قاعدة البيانات — إذا سجّل المستخدم دخوله مسبقاً يمكنك تفعيله مباشرة من الجدول أدناه.');
+                          } finally {
+                            setIsSavingInvite(false);
+                          }
+                        }}
+                        className="sm:col-span-2 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                      >
+                        {isSavingInvite ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                        <span>منح الصلاحية</span>
+                      </button>
+                    </div>
+
+                    {teamInvites.length > 0 && (
+                      <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                        <div className="text-[11px] font-semibold text-slate-400">
+                          البريد الإلكتروني المفوّض مسبقاً ({teamInvites.length}):
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {teamInvites.map((inv) => (
+                            <div
+                              key={inv.id}
+                              className="flex items-center gap-2 bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-[11px]"
+                            >
+                              <span className="font-bold text-white">{inv.displayName}</span>
+                              <span className="text-slate-400 font-mono">{inv.email}</span>
+                              <span className="text-amber-400 font-bold">({inv.role})</span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await deleteWorkspaceInvite(inv.id);
+                                  showNotice(`تم إلغاء تفويض ${inv.email}.`);
+                                }}
+                                className="text-red-400 hover:text-red-300"
+                                title="إلغاء التفويض"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="overflow-x-auto bg-slate-950/70 rounded-xl border border-slate-800">
                     <table className="w-full text-right text-xs text-slate-300">
                       <thead className="bg-slate-900 text-slate-400">
                         <tr>
-                          <th className="p-3">المستخدم</th>
+                          <th className="p-3">المستخدم (قابل للتعديل)</th>
                           <th className="p-3">البريد الإلكتروني</th>
                           <th className="p-3">الصلاحية (Role)</th>
                           <th className="p-3">مساحة العمل (Workspace)</th>
+                          <th className="p-3 text-center">إجراء</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800">
                         {teamUsers.map((member) => {
                           const isSelf = member.uid === profile.uid;
+                          const isEditingName = editingMemberUid === member.uid;
                           return (
                             <tr key={member.uid} className="hover:bg-slate-800/40">
-                              <td className="p-3 font-bold text-white">{member.displayName}</td>
+                              <td className="p-3">
+                                {isEditingName ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={editingMemberName}
+                                      onChange={(e) => setEditingMemberName(e.target.value)}
+                                      className="bg-slate-900 border border-amber-500/60 rounded-lg px-2.5 py-1 text-xs text-white w-44 focus:outline-none"
+                                      autoFocus
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={savingUid === member.uid || !editingMemberName.trim()}
+                                      onClick={async () => {
+                                        setSavingUid(member.uid);
+                                        try {
+                                          await updateTeamMemberAccess(
+                                            member.uid,
+                                            member.role,
+                                            member.workspaceId,
+                                            editingMemberName.trim()
+                                          );
+                                          setEditingMemberUid(null);
+                                          showNotice(`تم تعديل الاسم إلى ${editingMemberName.trim()}.`);
+                                        } catch {
+                                          showNotice('تعذر حفظ تعديل الاسم — تحقق من الصلاحيات.');
+                                        } finally {
+                                          setSavingUid(null);
+                                        }
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
+                                    >
+                                      حفظ
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingMemberUid(null)}
+                                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
+                                    >
+                                      إلغاء
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-bold text-white">{member.displayName}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMemberUid(member.uid);
+                                        setEditingMemberName(member.displayName || '');
+                                      }}
+                                      className="p-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-amber-300 transition"
+                                      title="تعديل الاسم"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
                               <td className="p-3 font-mono text-slate-400">{member.email}</td>
                               <td className="p-3">
                                 <select
@@ -1159,9 +1322,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     const nextWs =
                                       nextRole === 'pending' ? `ws-${member.uid}` : SHARED_WORKSPACE_ID;
                                     setSavingUid(member.uid);
-                                    await updateTeamMemberAccess(member.uid, nextRole, nextWs);
-                                    setSavingUid(null);
-                                    showNotice(`تم تحديث صلاحية ${member.displayName} إلى ${nextRole}.`);
+                                    try {
+                                      await updateTeamMemberAccess(member.uid, nextRole, nextWs);
+                                      showNotice(`تم تحديث صلاحية ${member.displayName} إلى ${nextRole}.`);
+                                    } catch {
+                                      showNotice('تعذر تحديث الصلاحية — تحقق من اتصال السحابة.');
+                                    } finally {
+                                      setSavingUid(null);
+                                    }
                                   }}
                                   className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-60"
                                 >
@@ -1169,7 +1337,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   <option value="partner">شريك (partner)</option>
                                   <option value="engineer">مهندس (engineer)</option>
                                   <option value="accountant">محاسب (accountant)</option>
-                                  <option value="pending">بانتظار الموافقة (pending)</option>
+                                  <option value="pending">غير مصرّح / معلّق (pending)</option>
                                 </select>
                               </td>
                               <td className="p-3">
@@ -1178,15 +1346,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   value={member.workspaceId}
                                   onChange={async (e) => {
                                     setSavingUid(member.uid);
-                                    await updateTeamMemberAccess(member.uid, member.role, e.target.value);
-                                    setSavingUid(null);
-                                    showNotice(`تم تحديث مساحة عمل ${member.displayName}.`);
+                                    try {
+                                      await updateTeamMemberAccess(member.uid, member.role, e.target.value);
+                                      showNotice(`تم تحديث مساحة عمل ${member.displayName}.`);
+                                    } catch {
+                                      showNotice('تعذر تحديث مساحة العمل — تحقق من اتصال السحابة.');
+                                    } finally {
+                                      setSavingUid(null);
+                                    }
                                   }}
                                   className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono disabled:opacity-60"
                                 >
                                   <option value={SHARED_WORKSPACE_ID}>{SHARED_WORKSPACE_ID} (مشتركة)</option>
                                   <option value={`ws-${member.uid}`}>ws-{member.uid.slice(0, 8)}... (خاصة)</option>
                                 </select>
+                              </td>
+                              <td className="p-3 text-center">
+                                {!isSelf ? (
+                                  <button
+                                    type="button"
+                                    disabled={savingUid === member.uid}
+                                    onClick={async () => {
+                                      setSavingUid(member.uid);
+                                      try {
+                                        await removeTeamMember(member.uid);
+                                        showNotice(`تم إزالة ${member.displayName} من قائمة الفريق.`);
+                                      } catch {
+                                        showNotice('تعذر إزالة العضو — تحقق من الصلاحيات.');
+                                      } finally {
+                                        setSavingUid(null);
+                                      }
+                                    }}
+                                    className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"
+                                    title="حذف العضو وسحب الوصول"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-slate-500">حسابك</span>
+                                )}
                               </td>
                             </tr>
                           );

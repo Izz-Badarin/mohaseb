@@ -20,7 +20,7 @@ import {
   saveWorkspaceSettings,
   subscribeWorkspaceSettings,
 } from '../services/firestoreErp';
-import { useAuth } from './AuthContext';
+import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './AuthContext';
 
 interface SettingsContextValue {
   settings: AppSettings;
@@ -45,7 +45,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const canSyncCloud = Boolean(
     isCloudActive &&
       profile?.workspaceId &&
-      (profile.role !== 'pending' || profile.workspaceId === `ws-${profile.uid}`)
+      (isBootstrapAdminEmail(profile.email) ||
+        (profile.role !== 'pending' && profile.workspaceId === SHARED_WORKSPACE_ID))
   );
 
   useEffect(() => {

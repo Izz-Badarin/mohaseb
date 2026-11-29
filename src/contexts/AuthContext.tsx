@@ -7,16 +7,20 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
-import { UserProfile, UserRole } from '../types';
+import { UserProfile, UserRole, WorkspaceInvite } from '../types';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'eng.izzbadarin@gmail.com';
 export const BOOTSTRAP_ADMIN_EMAILS = [
@@ -31,17 +35,34 @@ export function isBootstrapAdminEmail(email?: string | null): boolean {
   return BOOTSTRAP_ADMIN_EMAILS.includes(email.trim().toLowerCase());
 }
 
+export function inviteIdForEmail(email: string): string {
+  return email.trim().toLowerCase().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+}
+
 interface AuthContextValue {
   user: User | null;
   profile: UserProfile | null;
   teamUsers: (UserProfile & { createdAt?: Timestamp })[];
+  teamInvites: (WorkspaceInvite & { createdAt?: Timestamp })[];
   authReady: boolean;
   isCloudActive: boolean;
   authError: string | null;
   isSigningIn: boolean;
   signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
-  updateTeamMemberAccess: (uid: string, role: UserRole, workspaceId: string) => Promise<void>;
+  updateTeamMemberAccess: (
+    uid: string,
+    role: UserRole,
+    workspaceId: string,
+    displayName?: string
+  ) => Promise<void>;
+  upsertWorkspaceInvite: (
+    email: string,
+    displayName: string,
+    role: Exclude<UserRole, 'pending'>
+  ) => Promise<void>;
+  deleteWorkspaceInvite: (inviteId: string) => Promise<void>;
+  removeTeamMember: (uid: string) => Promise<void>;
   clearAuthError: () => void;
 }
 
@@ -51,6 +72,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [teamUsers, setTeamUsers] = useState<(UserProfile & { createdAt?: Timestamp })[]>([]);
+  const [teamInvites, setTeamInvites] = useState<(WorkspaceInvite & { createdAt?: Timestamp })[]>([]);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -58,6 +80,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
     let unsubTeam: (() => void) | null = null;
+    let unsubInvites: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       if (unsubProfile) {
@@ -68,12 +91,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         unsubTeam();
         unsubTeam = null;
       }
+      if (unsubInvites) {
+        unsubInvites();
+        unsubInvites = null;
+      }
 
       setUser(firebaseUser);
 
       if (!firebaseUser) {
         setProfile(null);
         setTeamUsers([]);
+        setTeamInvites([]);
         setAuthReady(true);
         return;
       }
@@ -87,15 +115,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const userRef = doc(db, 'users', firebaseUser.uid);
       const isBootstrap = isBootstrapAdminEmail(firebaseUser.email);
+      const normalizedEmail = (firebaseUser.email || '').trim().toLowerCase();
+
+      const findInviteForEmail = async (): Promise<WorkspaceInvite | null> => {
+        if (!normalizedEmail) return null;
+        try {
+          const inviteSnap = await getDocs(
+            query(collection(db, 'workspaceInvites'), where('email', '==', normalizedEmail))
+          );
+          if (inviteSnap.empty) return null;
+          return inviteSnap.docs[0].data() as WorkspaceInvite;
+        } catch {
+          return null;
+        }
+      };
+
       try {
         const snap = await getDoc(userRef);
         if (!snap.exists()) {
+          const invite = isBootstrap ? null : await findInviteForEmail();
+          const resolvedRole: UserRole = isBootstrap
+            ? 'admin'
+            : invite?.role || 'pending';
+          const resolvedWorkspace = isBootstrap
+            ? SHARED_WORKSPACE_ID
+            : invite?.workspaceId || `ws-${firebaseUser.uid}`;
+          const resolvedName = (
+            invite?.displayName ||
+            firebaseUser.displayName ||
+            firebaseUser.email ||
+            'مستخدم'
+          ).slice(0, 120);
+
           const initialPayload: Record<string, unknown> = {
             uid: firebaseUser.uid,
             email: (firebaseUser.email || '').slice(0, 200),
-            displayName: (firebaseUser.displayName || firebaseUser.email || 'مستخدم').slice(0, 120),
-            role: isBootstrap ? 'admin' : 'pending',
-            workspaceId: isBootstrap ? SHARED_WORKSPACE_ID : `ws-${firebaseUser.uid}`,
+            displayName: resolvedName,
+            role: resolvedRole,
+            workspaceId: resolvedWorkspace,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
@@ -114,6 +171,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               workspaceId: SHARED_WORKSPACE_ID,
               updatedAt: serverTimestamp(),
             });
+          }
+        } else {
+          const existingData = snap.data();
+          if (existingData?.role === 'pending') {
+            const invite = await findInviteForEmail();
+            if (invite) {
+              await updateDoc(userRef, {
+                role: invite.role,
+                workspaceId: invite.workspaceId,
+                displayName: (invite.displayName || existingData.displayName || 'مستخدم').slice(0, 120),
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         }
       } catch (err: any) {
@@ -134,7 +204,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               unsubTeam = onSnapshot(
                 collection(db, 'users'),
                 (querySnap) => {
-                  const list = querySnap.docs.map((d) => d.data() as UserProfile & { createdAt?: Timestamp });
+                  const list = querySnap.docs.map(
+                    (d) => d.data() as UserProfile & { createdAt?: Timestamp }
+                  );
                   setTeamUsers(list);
                 },
                 (err) => {
@@ -142,10 +214,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   setAuthError('تعذر قراءة قائمة فريق العمل من قاعدة البيانات السحابية.');
                 }
               );
-            } else if (!canManageTeam && unsubTeam) {
-              unsubTeam();
-              unsubTeam = null;
-              setTeamUsers([]);
+              unsubInvites = onSnapshot(
+                collection(db, 'workspaceInvites'),
+                (querySnap) => {
+                  const list = querySnap.docs.map(
+                    (d) => d.data() as WorkspaceInvite & { createdAt?: Timestamp }
+                  );
+                  setTeamInvites(list);
+                },
+                (err) => {
+                  console.error('Team invites listener error:', err);
+                }
+              );
+            } else if (!canManageTeam) {
+              if (unsubTeam) {
+                unsubTeam();
+                unsubTeam = null;
+                setTeamUsers([]);
+              }
+              if (unsubInvites) {
+                unsubInvites();
+                unsubInvites = null;
+                setTeamInvites([]);
+              }
             }
           }
           setAuthReady(true);
@@ -162,6 +253,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubAuth();
       if (unsubProfile) unsubProfile();
       if (unsubTeam) unsubTeam();
+      if (unsubInvites) unsubInvites();
     };
   }, []);
 
@@ -197,16 +289,97 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await signOut(auth);
   };
 
-  const updateTeamMemberAccess = async (uid: string, role: UserRole, workspaceId: string) => {
+  const updateTeamMemberAccess = async (
+    uid: string,
+    role: UserRole,
+    workspaceId: string,
+    displayName?: string
+  ) => {
     const targetRef = doc(db, 'users', uid);
+    const updatePayload: Record<string, unknown> = {
+      role,
+      workspaceId: workspaceId.slice(0, 80),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof displayName === 'string' && displayName.trim().length > 0) {
+      updatePayload.displayName = displayName.trim().slice(0, 120);
+    }
     try {
-      await updateDoc(targetRef, {
+      await updateDoc(targetRef, updatePayload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+  };
+
+  const upsertWorkspaceInvite = async (
+    email: string,
+    displayName: string,
+    role: Exclude<UserRole, 'pending'>
+  ) => {
+    const normalized = email.trim().toLowerCase().slice(0, 200);
+    if (!normalized || !normalized.includes('@')) {
+      throw new Error('يرجى إدخال بريد إلكتروني صحيح.');
+    }
+    const cleanName = (displayName.trim() || normalized.split('@')[0] || 'عضو فريق').slice(0, 120);
+    const inviteId = inviteIdForEmail(normalized);
+    const inviteRef = doc(db, 'workspaceInvites', inviteId);
+
+    const matchingUser = teamUsers.find(
+      (m) => m.email.trim().toLowerCase() === normalized
+    );
+    let updatedExistingUser = false;
+
+    if (matchingUser) {
+      try {
+        await updateDoc(doc(db, 'users', matchingUser.uid), {
+          role,
+          workspaceId: SHARED_WORKSPACE_ID,
+          displayName: cleanName,
+          updatedAt: serverTimestamp(),
+        });
+        updatedExistingUser = true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${matchingUser.uid}`);
+      }
+    }
+
+    try {
+      const existingSnap = await getDoc(inviteRef);
+      await setDoc(inviteRef, {
+        id: inviteId,
+        email: normalized,
+        displayName: cleanName,
         role,
-        workspaceId: workspaceId.slice(0, 80),
+        workspaceId: SHARED_WORKSPACE_ID,
+        ...(user?.uid ? { invitedBy: user.uid } : {}),
+        createdAt: existingSnap.exists()
+          ? existingSnap.data()?.createdAt || serverTimestamp()
+          : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      if (!updatedExistingUser) {
+        handleFirestoreError(err, OperationType.WRITE, `workspaceInvites/${inviteId}`);
+      }
+    }
+  };
+
+  const deleteWorkspaceInvite = async (inviteId: string) => {
+    const inviteRef = doc(db, 'workspaceInvites', inviteId);
+    try {
+      await deleteDoc(inviteRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `workspaceInvites/${inviteId}`);
+    }
+  };
+
+  const removeTeamMember = async (uid: string) => {
+    if (uid === user?.uid) return;
+    const targetRef = doc(db, 'users', uid);
+    try {
+      await deleteDoc(targetRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
     }
   };
 
@@ -218,6 +391,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         profile,
         teamUsers,
+        teamInvites,
         authReady,
         isCloudActive,
         authError,
@@ -225,6 +399,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signInWithGoogle,
         logout,
         updateTeamMemberAccess,
+        upsertWorkspaceInvite,
+        deleteWorkspaceInvite,
+        removeTeamMember,
         clearAuthError: () => setAuthError(null),
       }}
     >
@@ -240,6 +417,7 @@ export function useAuth(): AuthContextValue {
       user: null,
       profile: null,
       teamUsers: [],
+      teamInvites: [],
       authReady: true,
       isCloudActive: false,
       authError: null,
@@ -247,6 +425,9 @@ export function useAuth(): AuthContextValue {
       signInWithGoogle: async () => {},
       logout: async () => {},
       updateTeamMemberAccess: async () => {},
+      upsertWorkspaceInvite: async () => {},
+      deleteWorkspaceInvite: async () => {},
+      removeTeamMember: async () => {},
       clearAuthError: () => {},
     };
   }
