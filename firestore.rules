@@ -112,19 +112,24 @@ service cloud.firestore {
     function hasWorkspaceAccess(wsId) {
       return isVerified() &&
         isValidId(wsId) &&
-        !isMembershipDisabled(wsId) &&
         (
-          wsId == ('ws-' + request.auth.uid) ||
+          // Break-glass bootstrap accounts must not be blocked by a stale/disabled/missing membership.
           (wsId == 'rawafid-main' && isBootstrapAdmin()) ||
           (
-            !isUserPending() &&
+            !isMembershipDisabled(wsId) &&
             (
-              hasWorkspaceMembership(wsId) ||
+              wsId == ('ws-' + request.auth.uid) ||
               (
-                !exists(memberPath(wsId, request.auth.uid)) &&
-                exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == wsId &&
-                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant']
+                !isUserPending() &&
+                (
+                  hasWorkspaceMembership(wsId) ||
+                  (
+                    !exists(memberPath(wsId, request.auth.uid)) &&
+                    exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                    get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == wsId &&
+                    get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant']
+                  )
+                )
               )
             )
           )
@@ -746,6 +751,16 @@ service cloud.firestore {
             )
           )
         );
+      // Bootstrap accounts can repair their own corrupted profile document without reading its old role/workspace fields.
+      allow update: if isBootstrapAdmin() &&
+        userId == request.auth.uid &&
+        isValidUserDoc(incoming(), userId) &&
+        incoming().uid == userId &&
+        incoming().email == request.auth.token.email.lower() &&
+        incoming().role == 'admin' &&
+        incoming().workspaceId == 'rawafid-main' &&
+        incoming().createdAt is timestamp &&
+        incoming().updatedAt == request.time;
       allow delete: if isAdmin() && userId != request.auth.uid;
     }
 
@@ -787,6 +802,12 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         hasWorkspaceAccess(wsId);
+      // Only the fixed bootstrap allowlist can repair the shared workspace envelope when ownership metadata is corrupt.
+      allow update: if isBootstrapAdmin() &&
+        wsId == 'rawafid-main' &&
+        isValidWorkspace(incoming(), wsId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time;
       allow delete: if false;
 
       match /members/{memberId} {
@@ -828,6 +849,16 @@ service cloud.firestore {
               incoming().status == existing().status
             )
           );
+        // Allow only a verified bootstrap account to restore its own shared-workspace membership.
+        allow update: if isBootstrapAdmin() &&
+          wsId == 'rawafid-main' &&
+          memberId == request.auth.uid &&
+          isValidWorkspaceMember(incoming(), wsId, memberId) &&
+          incoming().email == request.auth.token.email.lower() &&
+          incoming().role == 'admin' &&
+          incoming().status == 'active' &&
+          incoming().createdAt is timestamp &&
+          incoming().updatedAt == request.time;
         allow delete: if wsId == 'rawafid-main' && isAdmin() && memberId != request.auth.uid;
       }
 
@@ -855,6 +886,25 @@ service cloud.firestore {
           isValidId(probeId) &&
           hasWorkspaceAccess(wsId) &&
           (existing().ownerId == request.auth.uid || (wsId == 'rawafid-main' && isAdmin()));
+      }
+
+      match /adminAuditLog/{auditId} {
+        allow get, list: if wsId == 'rawafid-main' && isBootstrapAdmin();
+        allow create: if wsId == 'rawafid-main' &&
+          isBootstrapAdmin() &&
+          isValidId(auditId) &&
+          incoming().keys().hasAll(['id', 'workspaceId', 'actorUid', 'actorEmail', 'action', 'device', 'result', 'details', 'createdAt']) &&
+          incoming().keys().hasOnly(['id', 'workspaceId', 'actorUid', 'actorEmail', 'action', 'device', 'result', 'details', 'createdAt']) &&
+          incoming().id == auditId &&
+          incoming().workspaceId == wsId &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().actorEmail == request.auth.token.email.lower() &&
+          isValidStr(incoming().action, 1, 100) &&
+          isValidStr(incoming().device, 1, 300) &&
+          incoming().result in ['success', 'partial', 'failure'] &&
+          isValidStr(incoming().details, 1, 1000) &&
+          incoming().createdAt == request.time;
+        allow update, delete: if false;
       }
     }
 

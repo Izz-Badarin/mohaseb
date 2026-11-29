@@ -474,21 +474,15 @@ export async function saveWorkspaceSettings(
   }
 
   try {
-    if (docExists) {
-      await updateDoc(settingsRef, {
-        ...clean,
-        workspaceId,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(settingsRef, {
-        ...clean,
-        workspaceId,
-        ownerId: meta?.ownerId || uid,
-        createdAt: meta?.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    // Replace the complete allowlisted document rather than merge with legacy/unknown fields.
+    // isValidAppSettings() rejects unknown keys, so updateDoc would preserve a stale bad key forever.
+    await setDoc(settingsRef, {
+      ...clean,
+      workspaceId,
+      ownerId: meta?.ownerId || uid,
+      createdAt: meta?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
     recordFirebaseWrite(`appSettings/${workspaceId}`);
   } catch (error) {
     handleFirestoreError(

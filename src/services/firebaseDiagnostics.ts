@@ -41,6 +41,8 @@ export interface FirebaseDiagnosticReport {
     email: string | null;
     emailVerified: boolean;
     providerIds: string[];
+    tokenClaims: Record<string, unknown>;
+    tokenClaimsError?: string;
     isBootstrapAdmin: boolean;
   };
   workspace: {
@@ -102,6 +104,15 @@ export async function runFirebaseReadDiagnostics(params: {
   const uid = currentUser?.uid || null;
   const email = currentUser?.email || params.profile?.email || null;
   const emailVerified = Boolean(currentUser?.emailVerified);
+  let tokenClaims: Record<string, unknown> = {};
+  let tokenClaimsError: string | undefined;
+  if (currentUser) {
+    try {
+      tokenClaims = (await currentUser.getIdTokenResult()).claims as Record<string, unknown>;
+    } catch (error: any) {
+      tokenClaimsError = String(error?.code || error?.message || 'تعذر قراءة ID token claims').slice(0, 180);
+    }
+  }
   const bootstrapAdmin = isBootstrapAdminEmail(email);
   const activeWorkspaceId = params.profile?.workspaceId || SHARED_WORKSPACE_ID;
   const targetWsId = SHARED_WORKSPACE_ID;
@@ -524,6 +535,8 @@ export async function runFirebaseReadDiagnostics(params: {
       email,
       emailVerified,
       providerIds: currentUser?.providerData?.map((p) => p.providerId) || [],
+      tokenClaims,
+      tokenClaimsError,
       isBootstrapAdmin: bootstrapAdmin,
     },
     workspace: {
