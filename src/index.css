@@ -151,23 +151,23 @@
 }
 
 [data-theme="light"] {
-  --t-bg: #eef3f8;
-  --t-bg-grad: linear-gradient(135deg, #eef3f8 0%, #f6f9fc 52%, #e5edf6 100%);
+  --t-bg: #f3f5f8;
+  --t-bg-grad: linear-gradient(135deg, #f3f5f8 0%, #f8fafc 55%, #eceff4 100%);
   --t-surface: #ffffff;
-  --t-surface-90: rgba(255, 255, 255, 0.97);
-  --t-surface-deep: #f2f6fb;
-  --t-surface-deep-soft: rgba(242, 246, 251, 0.94);
-  --t-surface-hover: #e5edf6;
-  --t-border: #d0dce9;
-  --t-border-subtle: #d0dce9;
+  --t-surface-90: rgba(255, 255, 255, 0.98);
+  --t-surface-deep: #f7f9fc;
+  --t-surface-deep-soft: rgba(244, 246, 249, 0.96);
+  --t-surface-hover: #eaeff5;
+  --t-border: #cbd5e1;
+  --t-border-subtle: #dbe3ee;
   --t-accent: #f37021;
   --t-accent-strong: #d95d14;
   --t-accent-text: #06294e;
-  --t-accent-soft: rgba(6, 41, 78, 0.08);
-  --t-accent-border: rgba(6, 41, 78, 0.22);
+  --t-accent-soft: rgba(6, 41, 78, 0.09);
+  --t-accent-border: rgba(6, 41, 78, 0.25);
   --t-on-accent: #ffffff;
-  --t-text: #0f172a;
-  --t-text-secondary: #334155;
+  --t-text: #0b1c33;
+  --t-text-secondary: #1e293b;
   --t-text-muted: #475569;
 }
 
@@ -346,13 +346,24 @@
 }
 
 [data-theme="light"] .theme-shell :is(input, select, textarea):not(.contract-a4-page *):not(.official-a4-page *):not(.bg-white) {
-  color: #0f172a !important;
+  color: #0b1c33 !important;
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+}
+
+[data-theme="light"] .theme-shell :is(input, textarea)::placeholder {
+  color: #64748b !important;
+}
+
+[data-theme="light"] .theme-shell .theme-sidebar button:not(.theme-nav-active),
+[data-theme="light"] .theme-shell .theme-navbar button:not(.theme-nav-active):not([class*="bg-amber-"]):not([class*="bg-emerald-"]):not([class*="bg-[#"]) {
+  color: #1e293b;
 }
 
 [data-theme="light"] .theme-shell .from-slate-900 {
   --tw-gradient-from: #ffffff !important;
-  --tw-gradient-via: #f5f8fc !important;
-  --tw-gradient-to: #eef3f8 !important;
+  --tw-gradient-via: #f7f9fc !important;
+  --tw-gradient-to: #eef2f7 !important;
 }
 
 /* =========================================================

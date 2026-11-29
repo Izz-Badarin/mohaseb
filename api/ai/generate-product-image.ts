@@ -83,9 +83,16 @@ export default async function handler(req: any, res: any) {
     let suggestedSpecs = specs || catHint.arSpecs;
     let usedGemini = false;
 
-    if (process.env.GEMINI_API_KEY) {
+    if (process.env.GEMINI_API_KEY?.trim()) {
       try {
-        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+        const ai = new GoogleGenAI({
+          apiKey: process.env.GEMINI_API_KEY.trim(),
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
         const geminiResp = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: [

@@ -25,7 +25,7 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
   if (variant === 'header') {
     return (
       <div
-        className={`rounded-xl bg-white px-2 py-1 shadow-sm ring-1 ring-[#06294e]/15 dark:ring-white/15 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+        className={`rounded-xl bg-white px-2.5 py-1 shadow-sm border border-[#06294e]/20 dark:border-white/20 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
         style={{
           width: width ? `${width}px` : undefined,
           height: height ? `${height}px` : undefined,
@@ -44,7 +44,7 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
   if (variant === 'hero') {
     return (
       <div
-        className={`rounded-2xl bg-white p-2 shadow-lg ring-1 ring-[#06294e]/15 dark:ring-white/15 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+        className={`rounded-2xl bg-white p-2.5 shadow-md border border-[#06294e]/20 dark:border-white/20 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
         style={{
           width: width ? `${width}px` : undefined,
           height: height ? `${height}px` : undefined,
@@ -63,10 +63,10 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
   if (variant === 'icon') {
     return (
       <div
-        className={`rounded-xl bg-white px-1.5 py-1 shadow-sm ring-1 ring-[#06294e]/15 dark:ring-white/15 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+        className={`rounded-xl bg-white px-2 py-1 shadow-sm border border-[#06294e]/20 dark:border-white/20 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
         style={{
-          width: width ? `${width}px` : '72px',
-          height: height ? `${height}px` : '48px',
+          width: width ? `${width}px` : '78px',
+          height: height ? `${height}px` : '50px',
         }}
       >
         <img
@@ -80,15 +80,19 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
   }
 
   return (
-    <img
-      src={src}
-      alt="الروافد لحلول الطاقة البديلة - RAWAFED ENERGY SOLUTIONS"
-      referrerPolicy="no-referrer"
+    <div
+      className={`inline-flex items-center justify-center rounded-2xl bg-white p-2 shadow-sm border border-[#06294e]/20 dark:border-white/20 overflow-hidden shrink-0 ${className}`}
       style={{
-        width: width ? `${width}px` : '144px',
+        width: width ? `${width}px` : '148px',
         height: height ? `${height}px` : '96px',
       }}
-      className={`object-contain mix-blend-multiply ${className}`}
-    />
+    >
+      <img
+        src={src}
+        alt="الروافد لحلول الطاقة البديلة - RAWAFED ENERGY SOLUTIONS"
+        referrerPolicy="no-referrer"
+        className="w-full h-full object-contain select-none"
+      />
+    </div>
   );
 };

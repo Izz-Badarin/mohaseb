@@ -10,7 +10,7 @@ interface BomSummary {
   batteryKwh: number;
   cableMeters: number;
   mc4Pairs: number;
-  mode: 'hybrid' | 'ongrid';
+  mode: 'hybrid' | 'ongrid' | 'offgrid';
   phase: '1p' | '3p';
 }
 
@@ -32,7 +32,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
 }) => {
   const [targetKw, setTargetKw] = useState<number>(12);
   const [panelWatt, setPanelWatt] = useState<number>(720);
-  const [mode, setMode] = useState<'hybrid' | 'ongrid'>('hybrid');
+  const [mode, setMode] = useState<'hybrid' | 'ongrid' | 'offgrid'>('hybrid');
   const [phase, setPhase] = useState<'1p' | '3p'>('3p');
   const [addedToast, setAddedToast] = useState(false);
 
@@ -52,7 +52,9 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
     const inverterLabel =
       mode === 'hybrid'
         ? `عاكس هجين Deye ${inverterCapacity}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`
-        : `عاكس On-Grid Deye ${inverterCapacity}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`;
+        : mode === 'offgrid'
+          ? `عاكس معزول عن الشبكة Off-Grid Deye ${inverterCapacity}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`
+          : `عاكس On-Grid Deye ${inverterCapacity}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`;
 
     const batteryKwh =
       mode === 'hybrid'
@@ -63,7 +65,15 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
             : safeKw <= 25
               ? 32
               : 61.4
-        : 0;
+        : mode === 'offgrid'
+          ? safeKw <= 6
+            ? 12.28
+            : safeKw <= 12
+              ? 32
+              : safeKw <= 25
+                ? 48
+                : 64
+          : 0;
 
     const cableMeters = Math.max(40, Math.round(panelCount * 5.5));
     const mc4Pairs = Math.max(4, Math.ceil(panelCount / 4) * 2);
@@ -82,12 +92,19 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
     };
   }, [targetKw, panelWatt, mode, phase]);
 
+  const modeTitle =
+    bom.mode === 'hybrid'
+      ? 'هجينة مع بطاريات'
+      : bom.mode === 'offgrid'
+        ? 'أوف جريد (مستقلة بدون شبكة)'
+        : 'أون-جريد';
+
   const formattedSummary = [
-    `قدرة المنظومة المطلوبة: ${bom.targetKw} kW (${bom.mode === 'hybrid' ? 'هجينة مع بطاريات' : 'أون-جريد'})`,
+    `قدرة المنظومة المطلوبة: ${bom.targetKw} kW (${modeTitle})`,
     `عدد الألواح: ${bom.panelCount} لوح Jinko بقدرة ${bom.panelWatt}W (إجمالي ${bom.actualKwp} kWp)`,
     `العاكس المقترح: ${bom.inverterLabel}`,
     bom.batteryKwh > 0
-      ? `تخزين البطاريات المقترح: ${bom.batteryKwh} kWh (LiFePO4)`
+      ? `تخزين البطاريات المقترح: ${bom.batteryKwh} kWh (LiFePO4${bom.mode === 'offgrid' ? ' استقلالية كاملة عن الشبكة' : ''})`
       : 'التخزين: بدون بطاريات (ربط مباشر على الشبكة)',
     `ملحقات التمديد: ${bom.cableMeters} م كابل PV 6mm² + ${bom.mc4Pairs} زوج MC4 + حماية DC/AC SPD`,
   ].join('\n');
@@ -171,14 +188,14 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-3">
                 <div>
                   <div className="text-xs font-bold text-slate-900 dark:text-white mb-2">نوع النظام</div>
-                  <div className="grid grid-cols-2 gap-1.5 bg-[#f4f7fb] dark:bg-slate-950 p-1 rounded-xl border border-[#d5e0ec] dark:border-slate-800">
+                  <div className="grid grid-cols-3 gap-1.5 bg-[#f4f7fb] dark:bg-slate-950 p-1 rounded-xl border border-[#d5e0ec] dark:border-slate-800">
                     <button
                       type="button"
                       onClick={() => setMode('hybrid')}
-                      className={`py-2 px-2 rounded-lg text-xs font-bold transition ${
+                      className={`py-2 px-2 rounded-lg text-xs font-bold transition whitespace-nowrap ${
                         mode === 'hybrid'
                           ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
                           : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
@@ -189,13 +206,24 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                     <button
                       type="button"
                       onClick={() => setMode('ongrid')}
-                      className={`py-2 px-2 rounded-lg text-xs font-bold transition ${
+                      className={`py-2 px-2 rounded-lg text-xs font-bold transition whitespace-nowrap ${
                         mode === 'ongrid'
                           ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
                           : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                       }`}
                     >
                       أون-جريد
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMode('offgrid')}
+                      className={`py-2 px-2 rounded-lg text-xs font-bold transition whitespace-nowrap ${
+                        mode === 'offgrid'
+                          ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                      }`}
+                    >
+                      أوف جريد - بدون شبكة
                     </button>
                   </div>
                 </div>

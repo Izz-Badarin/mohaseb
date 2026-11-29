@@ -374,11 +374,11 @@ export const Navbar: React.FC<NavbarProps> = ({
     <header className="no-print theme-navbar bg-slate-900/95 backdrop-blur-md text-white shadow-lg border-b border-amber-500/25 sticky top-0 z-40 transition-colors duration-200">
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-3">
         {/* Company Branding */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-3.5 min-w-0">
           <RawafidLogo
             variant="header"
             customSrc={settings.logoDataUrl || undefined}
-            className="w-16 h-11 sm:w-[74px] sm:h-12 transition-transform duration-200 hover:scale-[1.04]"
+            className="w-[74px] h-12 sm:w-[88px] sm:h-[52px] transition-transform duration-200 hover:scale-[1.03]"
           />
           <div className="min-w-0">
             <h1 className="font-extrabold text-sm sm:text-base lg:text-lg tracking-tight text-white truncate">

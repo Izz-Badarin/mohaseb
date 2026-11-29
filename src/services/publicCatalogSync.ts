@@ -75,11 +75,21 @@ interface PublicDocMeta {
 
 let cachedPublicMeta: PublicDocMeta | null = null;
 
-function sanitizeProductForPublic(product: Product, allowInlineImage: boolean): PublicProductItem {
+function sanitizeProductForPublic(
+  product: Product,
+  allowInlineImage: boolean,
+  outOfStockIds?: Set<string>
+): PublicProductItem {
   const qty = Number(product.stockQty) || 0;
   const minLimit = Number(product.minLimit) || 0;
-  const stockStatus: PublicProductItem['stockStatus'] =
-    qty <= 0 ? 'on_order' : qty <= minLimit ? 'low' : 'available';
+  const isMarkedOutOfStock = outOfStockIds?.has(String(product.id || '')) ?? false;
+  const stockStatus: PublicProductItem['stockStatus'] = isMarkedOutOfStock
+    ? 'out_of_stock'
+    : qty <= 0
+      ? 'on_order'
+      : qty <= minLimit
+        ? 'low'
+        : 'available';
 
   const fallbackImg = getCategoryFallbackImage(
     product.category,
@@ -501,6 +511,8 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   heroImageCaption: 'تصميم وتنفيذ هندسي معتمد · أنظمة طاقة شمسية وتخزين حديثة',
   heroPrimaryCta: 'اطلب معاينة وعرض سعر',
   heroSecondaryCta: 'تصفح المنتجات والمخزون',
+  heroMetric4Value: '25 سنة',
+  heroMetric4Label: 'ضمان إنتاج الألواح الشمسية',
 
   aboutTag: 'من نحن',
   aboutTitle: 'الروافد لحلول الطاقة البديلة — هندسة متكاملة للاستقلالية الطاقية',
@@ -601,6 +613,7 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   productsSectionSubtitle:
     'تشكيلة محدّثة مباشرة من مستودع الشركة لألواح Jinko، انفرترات Deye، بطاريات الليثيوم، ومستلزمات التركيب والحماية.',
   hiddenProductIds: [],
+  outOfStockProductIds: [],
 
   projectsSectionTag: 'سجل الأعمال والمشاريع الهندسية',
   projectsSectionTitle: 'مشاريع منفّذة وقطاعات نخدمها بكفاءة',
@@ -638,6 +651,11 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   calculatorTitle: 'حاسبة المنظومة الشمسية وجدول الكميات التقديري',
   calculatorSubtitle:
     'حدّد القدرة المطلوبة ونوع المنظومة ليتم حساب المكونات القياسية فوراً وإرسالها لفريق الهندسة لاعتماد العرض النهائي.',
+  aiConsultantTitle: 'استشر مهندس الطاقة الذكي',
+  aiConsultantSubtitle:
+    'مساعد هندسي تفاعلي مجاني للإجابة الفورية عن أنظمة الطاقة الشمسية، بطاريات الليثيوم، أجهزة Deye، ألواح Jinko، وحساب الأحمال والكميات بالاعتماد على كتالوج الروافد.',
+  aiKnowledgeNotes:
+    'الروافد وكيل وموزع معتمد لأنظمة Deye (5kW إلى 50kW هجين وأون-جريد) وألواح Jinko N-Type 585W و720W ثنائية الوجه وبطاريات LiFePO4 6.14kWh و16kWh و32kWh و64kWh. متوسط ساعات الذروة الشمسية في الخليل وفلسطين حوالي 5.2 ساعة/يوم.',
   stats: DEFAULT_PUBLIC_STATS,
   certificationsTitle: 'الاعتمادات ومعايير الجودة الهندسية',
   certifications: DEFAULT_PUBLIC_CERTIFICATIONS,
@@ -649,6 +667,7 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   contactTitle: 'تواصل مباشر مع فريق شركة الروافد ومكاتبنا',
   contactSubtitle:
     'احجز موعد معاينة ميدانية لموقعك أو راسل فريقنا الهندسي مباشرة عبر واتساب لاختيار السعة والبطاريات الأنسب لاستهلاكك الفعلي.',
+  whatsappNumber: '0599973304',
   officesTitle: 'مكاتبنا ومراكز الخدمة',
   offices: DEFAULT_PUBLIC_OFFICES,
   inquiryEmails: DEFAULT_INQUIRY_RECIPIENT_EMAILS,
@@ -809,6 +828,8 @@ export function sanitizePublicSiteConfig(
     ),
     heroPrimaryCta: str(cfg.heroPrimaryCta, DEFAULT_PUBLIC_SITE_CONFIG.heroPrimaryCta || '', 80),
     heroSecondaryCta: str(cfg.heroSecondaryCta, DEFAULT_PUBLIC_SITE_CONFIG.heroSecondaryCta || '', 80),
+    heroMetric4Value: str(cfg.heroMetric4Value, DEFAULT_PUBLIC_SITE_CONFIG.heroMetric4Value || '25 سنة', 40),
+    heroMetric4Label: str(cfg.heroMetric4Label, DEFAULT_PUBLIC_SITE_CONFIG.heroMetric4Label || 'ضمان إنتاج الألواح الشمسية', 100),
 
     aboutTag: str(cfg.aboutTag, DEFAULT_PUBLIC_SITE_CONFIG.aboutTag || 'من نحن', 80),
     aboutTitle: str(cfg.aboutTitle, DEFAULT_PUBLIC_SITE_CONFIG.aboutTitle || '', 220),
@@ -860,6 +881,7 @@ export function sanitizePublicSiteConfig(
     productsSectionTitle: str(cfg.productsSectionTitle, DEFAULT_PUBLIC_SITE_CONFIG.productsSectionTitle || '', 220),
     productsSectionSubtitle: str(cfg.productsSectionSubtitle, DEFAULT_PUBLIC_SITE_CONFIG.productsSectionSubtitle || '', 400),
     hiddenProductIds: idList(cfg.hiddenProductIds),
+    outOfStockProductIds: idList(cfg.outOfStockProductIds),
 
     projectsSectionTag: str(cfg.projectsSectionTag, DEFAULT_PUBLIC_SITE_CONFIG.projectsSectionTag || '', 120),
     projectsSectionTitle: str(cfg.projectsSectionTitle, DEFAULT_PUBLIC_SITE_CONFIG.projectsSectionTitle || '', 220),
@@ -874,6 +896,9 @@ export function sanitizePublicSiteConfig(
 
     calculatorTitle: str(cfg.calculatorTitle, DEFAULT_PUBLIC_SITE_CONFIG.calculatorTitle || '', 220),
     calculatorSubtitle: str(cfg.calculatorSubtitle, DEFAULT_PUBLIC_SITE_CONFIG.calculatorSubtitle || '', 400),
+    aiConsultantTitle: str(cfg.aiConsultantTitle, DEFAULT_PUBLIC_SITE_CONFIG.aiConsultantTitle || 'استشر مهندس الطاقة الذكي', 140),
+    aiConsultantSubtitle: str(cfg.aiConsultantSubtitle, DEFAULT_PUBLIC_SITE_CONFIG.aiConsultantSubtitle || '', 400),
+    aiKnowledgeNotes: str(cfg.aiKnowledgeNotes, DEFAULT_PUBLIC_SITE_CONFIG.aiKnowledgeNotes || '', 1500),
 
     stats: rawStats.map((st, idx) => ({
       id: String(st?.id || `st-${idx + 1}`).slice(0, 40),
@@ -912,6 +937,11 @@ export function sanitizePublicSiteConfig(
       DEFAULT_PUBLIC_SITE_CONFIG.contactSubtitle || '',
       400
     ),
+    whatsappNumber:
+      typeof cfg.whatsappNumber === 'string'
+        ? (preserveEmpty ? cfg.whatsappNumber : cfg.whatsappNumber.trim()).slice(0, 32) ||
+          (preserveEmpty ? '' : DEFAULT_PUBLIC_SITE_CONFIG.whatsappNumber || '0599973304')
+        : DEFAULT_PUBLIC_SITE_CONFIG.whatsappNumber || '0599973304',
     officesTitle: str(cfg.officesTitle, DEFAULT_PUBLIC_SITE_CONFIG.officesTitle || 'مكاتبنا ومراكز الخدمة', 120),
     offices: rawOffices.map((off, idx) => ({
       id: String(off?.id || `off-${idx + 1}`).slice(0, 40),
@@ -961,9 +991,11 @@ export function buildPublicShowcaseSnapshot(params: {
     .filter((p): p is PublicProjectShowcaseItem => Boolean(p))
     .slice(0, 24);
 
+  const outOfStockSet = new Set(siteConfig.outOfStockProductIds || []);
+
   let publicProducts = params.products
     .slice(0, 150)
-    .map((p) => sanitizeProductForPublic(p, true));
+    .map((p) => sanitizeProductForPublic(p, true, outOfStockSet));
 
   let snapshot: PublicShowcaseSnapshot = {
     workspaceId,
@@ -979,7 +1011,7 @@ export function buildPublicShowcaseSnapshot(params: {
   if (JSON.stringify(snapshot).length > MAX_SNAPSHOT_BYTES) {
     publicProducts = params.products
       .slice(0, 150)
-      .map((p) => sanitizeProductForPublic(p, false));
+      .map((p) => sanitizeProductForPublic(p, false, outOfStockSet));
     siteConfig = sanitizePublicSiteConfig(params.settings.publicSiteConfig, false, false);
     snapshot = {
       ...snapshot,
@@ -1149,6 +1181,7 @@ export function subscribePublicShowcase(
       false
     );
     const sysImgMap = safeSiteConfig.systemImages || {};
+    const outOfStockSet = new Set(safeSiteConfig.outOfStockProductIds || []);
 
     const sanitizedProducts: PublicProductItem[] = rawProducts.map((p) => {
       const safeImg = sanitizeImageUrl(p?.imageUrl, 60_000);
@@ -1159,15 +1192,22 @@ export function subscribePublicShowcase(
             .filter((u: string) => Boolean(u) && !isSvgFallbackImage(u))
             .slice(0, 6)
         : [];
+      const pid = String(p?.id || '');
+      const rawStatus = p?.stockStatus;
+      const stockStatus: PublicProductItem['stockStatus'] = outOfStockSet.has(pid)
+        ? 'out_of_stock'
+        : ['available', 'low', 'on_order', 'out_of_stock'].includes(rawStatus)
+          ? rawStatus
+          : 'available';
       return {
-        id: String(p?.id || ''),
+        id: pid,
         name: String(p?.name || ''),
         category: p?.category || 'accessories',
         brand: String(p?.brand || ''),
         model: String(p?.model || ''),
         specs: typeof p?.specs === 'string' ? p.specs : undefined,
         unit: String(p?.unit || 'قطعة'),
-        stockStatus: p?.stockStatus || 'available',
+        stockStatus,
         imageUrl: safeImg || undefined,
         ...(safeThumb ? { thumbnailUrl: safeThumb } : {}),
         ...(safeGallery.length > 0 ? { galleryImages: safeGallery } : {}),

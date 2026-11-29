@@ -618,7 +618,7 @@ export interface ErpBackupSnapshot {
   suppliersDirectory: ContractSupplierDirectoryItem[];
 }
 
-export type PublicStockStatus = 'available' | 'low' | 'on_order';
+export type PublicStockStatus = 'available' | 'low' | 'on_order' | 'out_of_stock';
 
 export interface PublicProductItem {
   id: string;
@@ -753,6 +753,8 @@ export interface PublicSiteConfig {
   heroImageCaption?: string;
   heroPrimaryCta?: string;
   heroSecondaryCta?: string;
+  heroMetric4Value?: string;
+  heroMetric4Label?: string;
 
   aboutTag?: string;
   aboutTitle?: string;
@@ -795,6 +797,7 @@ export interface PublicSiteConfig {
   productsSectionTitle?: string;
   productsSectionSubtitle?: string;
   hiddenProductIds?: string[];
+  outOfStockProductIds?: string[];
 
   projectsSectionTag?: string;
   projectsSectionTitle?: string;
@@ -805,9 +808,13 @@ export interface PublicSiteConfig {
 
   calculatorTitle?: string;
   calculatorSubtitle?: string;
+  aiConsultantTitle?: string;
+  aiConsultantSubtitle?: string;
+  aiKnowledgeNotes?: string;
   contactTag?: string;
   contactTitle?: string;
   contactSubtitle?: string;
+  whatsappNumber?: string;
   officesTitle?: string;
   offices?: PublicOfficeConfig[];
   inquiryEmails?: string[];

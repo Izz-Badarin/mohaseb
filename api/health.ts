@@ -11,11 +11,17 @@ export default function handler(_req: any, res: any) {
         ? 'resend'
         : 'none';
 
+  const aiConfigured = Boolean(
+    process.env.GEMINI_API_KEY?.trim() ||
+      (process.env.AI_CONSULTANT_API_URL?.trim() && process.env.AI_CONSULTANT_API_KEY?.trim())
+  );
+
   res.status(200).json({
     ok: true,
     service: 'rawafid-erp',
     freeImageGeneration: true,
-    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    ragConsultantReady: true,
+    aiConfigured,
     emailConfigured,
     emailProvider,
   });

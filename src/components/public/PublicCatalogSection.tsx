@@ -40,6 +40,7 @@ const STOCK_LABEL: Record<PublicProductItem['stockStatus'], { text: string; tone
   available: { text: 'متوفر بالمستودع', tone: 'text-emerald-600 dark:text-emerald-400' },
   low: { text: 'كمية محدودة', tone: 'text-amber-600 dark:text-amber-400' },
   on_order: { text: 'متاح بالتوريد', tone: 'text-slate-500 dark:text-slate-400' },
+  out_of_stock: { text: 'غير متوفر حالياً بالمخزن', tone: 'text-rose-600 dark:text-rose-400' },
 };
 
 interface PublicCatalogSectionProps {
@@ -91,7 +92,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
       if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
-      if (onlyAvailable && p.stockStatus === 'on_order') return false;
+      if (onlyAvailable && (p.stockStatus === 'on_order' || p.stockStatus === 'out_of_stock')) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -328,13 +329,20 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                             className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
                               isAdded
                                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
-                                : 'bg-[#f37021] hover:bg-[#d95d14] text-white'
+                                : product.stockStatus === 'out_of_stock'
+                                  ? 'bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-rose-500/35 text-rose-700 dark:text-rose-300'
+                                  : 'bg-[#f37021] hover:bg-[#d95d14] text-white'
                             }`}
                           >
                             {isAdded ? (
                               <>
                                 <Check className="w-3.5 h-3.5 shrink-0" />
                                 <span>في قائمة الاستفسار</span>
+                              </>
+                            ) : product.stockStatus === 'out_of_stock' ? (
+                              <>
+                                <Plus className="w-3.5 h-3.5 shrink-0" />
+                                <span>استفسر عن موعد التوفر</span>
                               </>
                             ) : (
                               <>

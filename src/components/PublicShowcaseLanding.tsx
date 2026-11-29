@@ -6,6 +6,7 @@ import {
   Award,
   BadgeCheck,
   BatteryCharging,
+  Bot,
   Building2,
   Calculator,
   Check,
@@ -77,6 +78,7 @@ import { buildWhatsAppUrl } from '../utils/whatsapp';
 import { RawafidLogo } from './RawafidLogo';
 import { PublicBomCalculator } from './public/PublicBomCalculator';
 import { PublicCatalogSection } from './public/PublicCatalogSection';
+import { PublicEnergyConsultant } from './public/PublicEnergyConsultant';
 import { PublicInquiryDrawer, PublicInquiryItem } from './public/PublicInquiryDrawer';
 
 export type PublicSectionId =
@@ -295,6 +297,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
       ? siteConfig.offices
       : DEFAULT_PUBLIC_OFFICES;
   const primaryPhone =
+    siteConfig.whatsappNumber?.trim() ||
     officesList.find((o) => o.phone?.includes('0599973304'))?.phone ||
     officesList[0]?.phone ||
     company.managers?.[0]?.phone ||
@@ -332,7 +335,10 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   }, [visibleSystems, audienceFilter]);
 
   const availableProductsCount = useMemo(
-    () => visibleProducts.filter((p) => p.stockStatus !== 'on_order').length,
+    () =>
+      visibleProducts.filter(
+        (p) => p.stockStatus !== 'on_order' && p.stockStatus !== 'out_of_stock'
+      ).length,
     [visibleProducts]
   );
 
@@ -384,6 +390,20 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
         qty: 1,
       },
     ]);
+  };
+
+  const addConsultationToInquiry = (title: string, items: string[]) => {
+    const consultId = `consult-${Date.now()}`;
+    setInquiryItems((prev) => [
+      ...prev,
+      {
+        id: consultId,
+        title,
+        subtitle: items.join(' · '),
+        qty: 1,
+      },
+    ]);
+    setInquiryDrawerOpen(true);
   };
 
   const updateInquiryQty = (id: string, delta: number) => {
@@ -449,7 +469,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     if (res.ok) {
       setVisitFeedback({
         type: 'ok',
-        text: 'تم استلام طلبك بنجاح وإحالته إلى الفريق الهندسي في شركة الروافد — سنتواصل معك في أقرب وقت.',
+        text: res.emailDelivered
+          ? 'تم استلام طلبك بنجاح وإرساله للفريق الهندسي عبر البريد والسجل — سنتواصل معك في أقرب وقت.'
+          : 'تم حفظ طلبك بنجاح في سجل الفريق الهندسي (إشعارات البريد الإلكتروني غير مفعّلة حالياً، ويمكنك أيضاً إرسال نسخة عبر زر واتساب لمتابعة فورية).',
       });
       setVisitName('');
       setVisitCompany('');
@@ -502,7 +524,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
   return (
     <div dir="rtl" className={publicTheme === 'dark' ? 'dark' : ''}>
-      <div className="min-h-screen bg-[#eef3f8] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
+      <div className="min-h-screen bg-[#f4f6f9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
         {/* Editable Announcement / Promo Banner */}
         {siteConfig.promoEnabled && siteConfig.promoText && (
           <div className="bg-[#06294e] dark:bg-slate-900 text-white border-b border-[#041d38] dark:border-slate-800 px-4 py-2 text-xs sm:text-sm font-bold">
@@ -526,25 +548,25 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
         )}
 
         {/* Strict 3-Zone Sticky Header */}
-        <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/92 backdrop-blur-md border-b border-[#d5e0ec] dark:border-slate-800/80 border-t-[3px] border-t-[#06294e] dark:border-t-[#f37021] shadow-[0_2px_16px_-6px_rgba(6,41,78,0.12)] dark:shadow-none">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-3">
+        <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/92 backdrop-blur-md border-b border-[#cbd5e1] dark:border-slate-800/80 border-t-[3px] border-t-[#06294e] dark:border-t-[#f37021] shadow-[0_2px_16px_-6px_rgba(6,41,78,0.1)] dark:shadow-none">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[76px] flex items-center justify-between gap-3">
             {/* Zone 1: Prominent Brand Logo & Title */}
             <button
               type="button"
               onClick={() => switchSection('home')}
-              className="flex items-center gap-3 text-sm sm:text-base font-extrabold text-[#06294e] dark:text-white whitespace-nowrap shrink-0 text-right group"
+              className="flex items-center gap-3.5 text-sm sm:text-base font-extrabold text-[#06294e] dark:text-white whitespace-nowrap shrink-0 text-right group"
             >
               <RawafidLogo
                 variant="icon"
-                width={62}
-                height={42}
+                width={70}
+                height={46}
                 customSrc={company.logoDataUrl || undefined}
               />
               <div className="flex flex-col leading-tight">
                 <span className="font-black text-[#06294e] dark:text-white group-hover:text-[#f37021] transition-colors">
                   {company.companyNameAr || COMPANY_INFO.nameAr}
                 </span>
-                <span className="hidden sm:block text-[10px] font-bold text-slate-500 dark:text-slate-400 tracking-wide">
+                <span className="hidden sm:block text-[10px] font-bold text-slate-600 dark:text-slate-400 tracking-wide">
                   {company.companyNameEn || COMPANY_INFO.nameEn}
                 </span>
               </div>
@@ -668,11 +690,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
                   <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
                     {/* Prominent Official Brand Identity Card */}
-                    <div className="inline-flex items-center gap-3.5 self-start bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl px-4 py-2.5 shadow-[0_4px_16px_-6px_rgba(6,41,78,0.1)] dark:shadow-none">
+                    <div className="inline-flex items-center gap-4 self-start bg-white dark:bg-slate-900/85 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl px-4 py-3 shadow-[0_6px_22px_-8px_rgba(6,41,78,0.12)] dark:shadow-none">
                       <RawafidLogo
                         variant="hero"
-                        width={92}
-                        height={60}
+                        width={104}
+                        height={68}
                         customSrc={company.logoDataUrl || undefined}
                       />
                       <div className="space-y-0.5 text-right">
@@ -693,7 +715,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       {siteConfig.heroTitle}
                     </h1>
 
-                    <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                    <p className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed max-w-2xl">
                       {siteConfig.heroSubtitle}
                     </p>
 
@@ -708,8 +730,19 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       </button>
                       <button
                         type="button"
+                        onClick={() => {
+                          const el = document.getElementById('ai-energy-consultant');
+                          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="px-5 py-3 rounded-xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
+                      >
+                        <Bot className="w-4 h-4 shrink-0 text-[#ff944d]" />
+                        <span>استشر مهندس الطاقة الذكي</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => switchSection('products')}
-                        className="px-5 py-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#f4f7fb] dark:hover:bg-slate-800 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shadow-xs"
+                        className="px-5 py-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#f7f9fc] dark:hover:bg-slate-800 border border-[#cbd5e1] dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shadow-xs"
                       >
                         <span>{siteConfig.heroSecondaryCta || 'تصفح المنتجات والمخزون'}</span>
                         <ArrowUpLeft className="w-4 h-4 shrink-0" />
@@ -801,15 +834,27 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   <button
                     type="button"
                     onClick={() => switchSection('services')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-emerald-500/50 border border-[#d5e0ec] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-emerald-500/50 border border-[#cbd5e1] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                   >
                     <div className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
-                      25 سنة
+                      {siteConfig.heroMetric4Value || '25 سنة'}
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      ضمان إنتاج الألواح الشمسية
+                    <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      {siteConfig.heroMetric4Label || 'ضمان إنتاج الألواح الشمسية'}
                     </div>
                   </button>
+                </div>
+
+                {/* Interactive AI Energy Consultant Section (Public, Zero Login, Bilingual) */}
+                <div id="ai-energy-consultant" className="scroll-mt-24">
+                  <PublicEnergyConsultant
+                    snapshot={snapshot}
+                    sectionTitle={siteConfig.aiConsultantTitle}
+                    sectionSubtitle={siteConfig.aiConsultantSubtitle}
+                    onAddConsultationToInquiry={addConsultationToInquiry}
+                    onSendConsultationWhatsApp={(msg) => openWhatsAppInquiry(msg)}
+                    onJumpToCatalog={() => switchSection('products')}
+                  />
                 </div>
 
                 {/* Editorial Block: من نحن */}

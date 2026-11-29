@@ -5,6 +5,8 @@ import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import { handleEnergyConsultantRequest } from './server/energyConsultant';
+import { buildRagConsultation } from './src/utils/solarKnowledgeEngine';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,6 +18,9 @@ const isProduction = process.env.NODE_ENV === 'production';
 const DAILY_IMAGE_LIMIT = 30;
 const imageRateMap = new Map<string, { day: string; count: number; lastAt: number }>();
 
+const DAILY_CONSULTANT_LIMIT = 60;
+const consultantRateMap = new Map<string, { day: string; count: number; lastAt: number }>();
+
 const DEFAULT_INQUIRY_RECIPIENTS = [
   'eng.izzbadarin@gmail.com',
   'p8440@ppu.edu.ps',
@@ -26,6 +31,7 @@ const BOOTSTRAP_ADMIN_EMAILS = new Set([
   '24040355@arab-board.education',
   'p8440@ppu.edu.ps',
   'izzeldden2@gmail.com',
+  'izzeldden225@gmail.com',
 ]);
 
 const PUBLIC_OFFICE_DEPT_LABELS = [
@@ -83,6 +89,35 @@ function checkImageRateLimit(ip: string): { allowed: boolean; remaining: number;
   prev.count += 1;
   prev.lastAt = now;
   return { allowed: true, remaining: DAILY_IMAGE_LIMIT - prev.count };
+}
+
+function checkConsultantRateLimit(ip: string): { allowed: boolean; reason?: string } {
+  const today = new Date().toISOString().split('T')[0];
+  const now = Date.now();
+  const prev = consultantRateMap.get(ip);
+
+  if (!prev || prev.day !== today) {
+    consultantRateMap.set(ip, { day: today, count: 1, lastAt: now });
+    return { allowed: true };
+  }
+
+  if (now - prev.lastAt < 200) {
+    return {
+      allowed: false,
+      reason: 'يرجى الانتظار لحظة قبل إرسال استشارة جديدة.',
+    };
+  }
+
+  if (prev.count >= DAILY_CONSULTANT_LIMIT) {
+    return {
+      allowed: false,
+      reason: 'تم بلوغ الحد اليومي المجاني للاستشارات الذكية لهذا العنوان. يمكنك التواصل عبر واتساب مباشرة.',
+    };
+  }
+
+  prev.count += 1;
+  prev.lastAt = now;
+  return { allowed: true };
 }
 
 function getGeminiClient(): GoogleGenAI {
@@ -692,7 +727,7 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
       model: String(p?.model || '').slice(0, 100),
       specs: typeof p?.specs === 'string' ? p.specs.slice(0, 320) : undefined,
       unit: String(p?.unit || 'قطعة').slice(0, 30),
-      stockStatus: ['available', 'low', 'on_order'].includes(p?.stockStatus) ? p.stockStatus : 'available',
+      stockStatus: ['available', 'low', 'on_order', 'out_of_stock'].includes(p?.stockStatus) ? p.stockStatus : 'available',
       imageUrl: safeMain,
       ...(safeThumb ? { thumbnailUrl: safeThumb } : {}),
       ...(safeGallery && safeGallery.length > 0 ? { galleryImages: safeGallery } : {}),
@@ -776,6 +811,33 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
     siteConfig = {
       ...restSite,
       heroImageUrl: sanitizeImageUrlServer(restSite.heroImageUrl, 140000) || '',
+      whatsappNumber:
+        typeof restSite.whatsappNumber === 'string'
+          ? restSite.whatsappNumber.trim().slice(0, 32)
+          : undefined,
+      outOfStockProductIds: Array.isArray(restSite.outOfStockProductIds)
+        ? restSite.outOfStockProductIds.slice(0, 120).map((id: unknown) => String(id || '').slice(0, 80))
+        : [],
+      heroMetric4Value:
+        typeof restSite.heroMetric4Value === 'string'
+          ? restSite.heroMetric4Value.slice(0, 40)
+          : undefined,
+      heroMetric4Label:
+        typeof restSite.heroMetric4Label === 'string'
+          ? restSite.heroMetric4Label.slice(0, 100)
+          : undefined,
+      aiKnowledgeNotes:
+        typeof restSite.aiKnowledgeNotes === 'string'
+          ? restSite.aiKnowledgeNotes.slice(0, 1500)
+          : undefined,
+      aiConsultantTitle:
+        typeof restSite.aiConsultantTitle === 'string'
+          ? restSite.aiConsultantTitle.slice(0, 140)
+          : undefined,
+      aiConsultantSubtitle:
+        typeof restSite.aiConsultantSubtitle === 'string'
+          ? restSite.aiConsultantSubtitle.slice(0, 400)
+          : undefined,
     };
   }
 
@@ -800,7 +862,11 @@ async function startServer() {
       ok: true,
       service: 'rawafid-erp',
       freeImageGeneration: true,
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      ragConsultantReady: true,
+      aiConfigured: Boolean(
+        process.env.GEMINI_API_KEY?.trim() ||
+          (process.env.AI_CONSULTANT_API_URL?.trim() && process.env.AI_CONSULTANT_API_KEY?.trim())
+      ),
       emailConfigured: mail.emailConfigured,
       emailProvider: mail.provider,
     });
@@ -1116,6 +1182,73 @@ async function startServer() {
       const status = typeof err?.statusCode === 'number' && err.statusCode >= 400 ? err.statusCode : 500;
       res.status(status).json({
         error: err?.message || 'حدث خطأ أثناء توليد صورة المنتج بالذكاء الاصطناعي.',
+      });
+    }
+  });
+
+  app.post('/api/ai/energy-consultant', async (req: Request, res: Response) => {
+    try {
+      const question = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+      if (question.length < 3) {
+        res.status(400).json({ error: 'يرجى كتابة سؤالك الهندسي (3 أحرف على الأقل) للحصول على الاستشارة.' });
+        return;
+      }
+
+      const ip = getClientIp(req);
+      const rate = checkConsultantRateLimit(ip);
+      if (!rate.allowed) {
+        res.status(429).json({ error: rate.reason || 'يرجى الانتظار لحظة ثم المحاولة مجدداً.' });
+        return;
+      }
+
+      const persisted = readPersistedPublicShowcase();
+      const clientSnap =
+        req.body?.catalogSnapshot && typeof req.body.catalogSnapshot === 'object'
+          ? req.body.catalogSnapshot
+          : null;
+      const requestPayload = {
+        question,
+        language: (req.body?.language === 'ar' || req.body?.language === 'en'
+          ? req.body.language
+          : 'auto') as 'auto' | 'ar' | 'en',
+        systemPreference: (['hybrid', 'ongrid', 'offgrid', 'auto'].includes(
+          req.body?.systemPreference
+        )
+          ? req.body.systemPreference
+          : 'auto') as 'hybrid' | 'ongrid' | 'offgrid' | 'auto',
+        catalogSnapshot: clientSnap,
+        electricityBillKwh:
+          typeof req.body?.electricityBillKwh === 'number' ? req.body.electricityBillKwh : undefined,
+        attachmentSummary:
+          typeof req.body?.attachmentSummary === 'string'
+            ? req.body.attachmentSummary.slice(0, 1000)
+            : undefined,
+      };
+
+      const response = await handleEnergyConsultantRequest(
+        requestPayload,
+        persisted && Array.isArray((persisted as any).products) && (persisted as any).products.length > 0
+          ? persisted
+          : clientSnap
+      );
+
+      res.json(response);
+    } catch (err: any) {
+      console.warn('AI energy consultant unexpected fallback to RAG:', err?.message || err);
+      const fallback = buildRagConsultation({
+        question: typeof req.body?.question === 'string' ? req.body.question : '',
+        language: req.body?.language === 'en' ? 'en' : 'auto',
+        catalogSnapshot:
+          req.body?.catalogSnapshot && typeof req.body.catalogSnapshot === 'object'
+            ? req.body.catalogSnapshot
+            : null,
+      });
+      res.json({
+        ...fallback.result,
+        aiNotice:
+          fallback.result.language === 'ar'
+            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
+            : 'Analyzed directly via Al-Rawafid catalog & engineering knowledge base.',
       });
     }
   });

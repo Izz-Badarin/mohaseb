@@ -77,7 +77,9 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
     if (res.ok) {
       setFeedback({
         type: 'ok',
-        text: 'تم تسجيل طلب الاستفسار وإحالته لفريق شركة الروافد الهندسي بنجاح وسنتواصل معك قريباً.',
+        text: res.emailDelivered
+          ? 'تم تسجيل طلب الاستفسار وإرساله عبر البريد إلى فريق شركة الروافد الهندسي بنجاح.'
+          : 'تم حفظ طلب الاستفسار في سجل الشركة بنجاح (إشعار البريد غير مفعّل حالياً — يمكنك أيضاً الضغط على زر واتساب للإرسال المباشر).',
       });
       onClearItems();
       setNotes('');

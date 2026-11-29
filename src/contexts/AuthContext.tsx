@@ -28,6 +28,7 @@ export const BOOTSTRAP_ADMIN_EMAILS = [
   'p8440@ppu.edu.ps',
   '24040355@arab-board.education',
   'izzeldden2@gmail.com',
+  'izzeldden225@gmail.com',
 ];
 export const SHARED_WORKSPACE_ID = 'rawafid-main';
 

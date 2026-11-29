@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  Bot,
   Check,
   CheckCircle2,
   Edit3,
@@ -358,6 +360,19 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
       current.add(id);
     }
     patchSiteConfig({ [key]: Array.from(current) });
+  };
+
+  // Toggle out-of-stock status helper for public catalog
+  const toggleOutOfStockProduct = (productId: string) => {
+    const current = new Set(siteConfig.outOfStockProductIds || []);
+    if (current.has(productId)) {
+      current.delete(productId);
+      notify('ok', 'تمت إعادة المنتج كمتوفر في المعرض الخارجي.');
+    } else {
+      current.add(productId);
+      notify('ok', 'تم وسم المنتج بـ "غير متوفر حالياً بالمخزن" في المعرض الخارجي.');
+    }
+    patchSiteConfig({ outOfStockProductIds: Array.from(current) });
   };
 
   // Values helpers
@@ -940,6 +955,10 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     () => new Set(siteConfig.hiddenProductIds || []),
     [siteConfig.hiddenProductIds]
   );
+  const outOfStockProductsSet = useMemo(
+    () => new Set(siteConfig.outOfStockProductIds || []),
+    [siteConfig.outOfStockProductIds]
+  );
   const hiddenSystemsSet = useMemo(
     () => new Set(siteConfig.hiddenSystemIds || []),
     [siteConfig.hiddenSystemIds]
@@ -1380,6 +1399,129 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                     </button>
                   )}
                 </div>
+              </div>
+              <div className="md:col-span-2 lg:col-span-3">
+                <label className="block text-xs font-bold text-emerald-300 mb-1.5">
+                  رقم الواتساب الرسمي للموقع الخارجي (يُستخدم في جميع أزرار الواتساب وطلبات الأسعار والاستشارات)
+                </label>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={siteConfig.whatsappNumber || ''}
+                    onChange={(e) => patchSiteConfig({ whatsappNumber: e.target.value })}
+                    placeholder="0599973304 أو +970599973304"
+                    className="w-full sm:w-72 px-3 py-2.5 rounded-xl bg-slate-950 border border-emerald-500/40 text-sm text-emerald-300 font-mono tabular-nums focus:outline-none focus:border-emerald-400"
+                  />
+                  <span className="text-[11px] text-slate-400">
+                    في حال تغييره والضغط على «حفظ ونشر التعديلات»، تُوجَّه جميع رسائل الزوار مباشرة للرقم الجديد.
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Homepage Key Numbers & Stats Editor (Quick Edit in Tab 1) */}
+          <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <h3 className="text-base font-black text-white border-b border-slate-800 pb-3">
+              أرقام وإحصائيات الموقع الرئيسية (قابلة للتعديل بالكامل)
+            </h3>
+
+            <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-4 space-y-2.5">
+              <div className="text-xs font-black text-emerald-300">
+                بطاقة الضمان الرابعة أسفل الواجهة الرئيسية (بدلاً من الرقم الثابت)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">القيمة أو الرقم</label>
+                  <input
+                    type="text"
+                    value={siteConfig.heroMetric4Value || ''}
+                    onChange={(e) => patchSiteConfig({ heroMetric4Value: e.target.value })}
+                    placeholder="25 سنة"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-sm text-emerald-300 font-black tabular-nums focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">الوصف الظاهر أسفل الرقم</label>
+                  <input
+                    type="text"
+                    value={siteConfig.heroMetric4Label || ''}
+                    onChange={(e) => patchSiteConfig({ heroMetric4Label: e.target.value })}
+                    placeholder="ضمان إنتاج الألواح الشمسية"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {statsList.map((st, idx) => (
+                <div key={st.id || idx} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="text-[10px] font-bold text-slate-400">مؤشر رقم 0{idx + 1}</div>
+                  <input
+                    type="text"
+                    value={st.value}
+                    onChange={(e) => updateStat(idx, { value: e.target.value })}
+                    placeholder="القيمة (+500)"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-sm text-amber-400 font-black tabular-nums focus:outline-none focus:border-amber-500"
+                  />
+                  <input
+                    type="text"
+                    value={st.label}
+                    onChange={(e) => updateStat(idx, { label: e.target.value })}
+                    placeholder="العنوان"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
+                  />
+                  <input
+                    type="text"
+                    value={st.note || ''}
+                    onChange={(e) => updateStat(idx, { note: e.target.value })}
+                    placeholder="ملاحظة مختصرة"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* AI Energy Consultant Settings & Knowledge Base */}
+          <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <h3 className="text-base font-black text-white border-b border-slate-800 pb-3 flex items-center gap-2">
+              <Bot className="w-4 h-4 text-amber-400" />
+              <span>إعدادات وقاعدة معرفة «مهندس الطاقة الذكي» (AI Energy Consultant)</span>
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">عنوان قسم المستشار الذكي</label>
+                <input
+                  type="text"
+                  value={siteConfig.aiConsultantTitle || ''}
+                  onChange={(e) => patchSiteConfig({ aiConsultantTitle: e.target.value })}
+                  placeholder="استشر مهندس الطاقة الذكي"
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white font-bold focus:outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">الوصف التمهيدي للمستشار الذكي</label>
+                <input
+                  type="text"
+                  value={siteConfig.aiConsultantSubtitle || ''}
+                  onChange={(e) => patchSiteConfig({ aiConsultantSubtitle: e.target.value })}
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                  ملاحظات هندسية وكتالوجية إضافية لتوجيه إجابات المستشار الذكي (تُقرأ تلقائياً مع المنتجات والمواصفات)
+                </label>
+                <textarea
+                  rows={3}
+                  value={siteConfig.aiKnowledgeNotes || ''}
+                  onChange={(e) => patchSiteConfig({ aiKnowledgeNotes: e.target.value })}
+                  placeholder="مثال: يتوفر لدينا حالياً ألواح Jinko 720W ثنائية الوجه وانفرترات Deye الهجينة 12kW و 50kW وبطاريات LiFePO4 بضمان معتمد..."
+                  className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500 resize-none"
+                />
               </div>
             </div>
           </section>
@@ -1892,6 +2034,19 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-emerald-300 mb-1.5">
+                  رقم الواتساب الرسمي للموقع الخارجي (متزامن مع تبويب الرئيسية)
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={siteConfig.whatsappNumber || ''}
+                  onChange={(e) => patchSiteConfig({ whatsappNumber: e.target.value })}
+                  placeholder="0599973304"
+                  className="w-full sm:w-72 px-3 py-2 rounded-xl bg-slate-950 border border-emerald-500/40 text-xs text-emerald-300 font-mono tabular-nums focus:outline-none focus:border-emerald-400"
+                />
+              </div>
             </div>
 
             <div className="pt-2 space-y-3">
@@ -2205,6 +2360,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {filteredProducts.map((prod) => {
               const isHidden = hiddenProductsSet.has(prod.id);
+              const isOutOfStock = outOfStockProductsSet.has(prod.id);
               const fallbackThumb = getCategoryFallbackImage(prod.category, prod.brand || prod.name);
               const imgSrc = prod.thumbnailUrl || prod.imageUrl || fallbackThumb;
               const galleryCount = Array.isArray(prod.galleryImages) ? prod.galleryImages.length : 0;
@@ -2212,7 +2368,11 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                 <div
                   key={prod.id}
                   className={`bg-slate-900/80 border rounded-2xl p-4 flex flex-col justify-between gap-3 transition ${
-                    isHidden ? 'border-slate-800/60 opacity-65' : 'border-slate-800'
+                    isHidden
+                      ? 'border-slate-800/60 opacity-65'
+                      : isOutOfStock
+                        ? 'border-rose-500/40'
+                        : 'border-slate-800'
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -2259,8 +2419,15 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                       </label>
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[11px] font-bold text-amber-400 truncate">
-                        {prod.brand} {prod.model ? `· ${prod.model}` : ''}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="text-[11px] font-bold text-amber-400 truncate">
+                          {prod.brand} {prod.model ? `· ${prod.model}` : ''}
+                        </div>
+                        {isOutOfStock && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-black whitespace-nowrap">
+                            غير متوفر بالمخزن
+                          </span>
+                        )}
                       </div>
                       <h4 className="text-sm font-black text-white line-clamp-2 mt-0.5">{prod.name}</h4>
                       <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">
@@ -2270,7 +2437,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800/80">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => openEditProduct(prod)}
@@ -2291,6 +2458,20 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                       >
                         {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                         <span>{isHidden ? 'مخفي' : 'ظاهر'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleOutOfStockProduct(prod.id)}
+                        title="تحديد المنتج كغير متوفر حالياً بالمخزن في الموقع العام"
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 border transition ${
+                          isOutOfStock
+                            ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 hover:bg-rose-500/30'
+                            : 'bg-slate-800/90 border-slate-700 text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>{isOutOfStock ? 'نفد المخزون' : 'متوفر بالمخزن'}</span>
                       </button>
                     </div>
 
