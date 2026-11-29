@@ -623,8 +623,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : 'نجحت محاولة إعادة بناء العضوية دون قراءة المستند السابق؛ راجع فحص القراءة بعد الإصلاح.');
     } catch (err: any) {
       recordFirebaseError({ operation: memberOperation, path: memberPath, error: err });
-      allOk = false;
-      details.push(`تعذر إنشاء/تحديث العضوية: ${err?.code || err?.message || 'permission-denied'}. لا يستطيع العميل تجاوز Rules المنشورة.`);
+      const errorCode = String(err?.code || '').toLowerCase();
+      if (errorCode.includes('permission-denied')) {
+        try {
+          const idToken = await current.getIdToken(true);
+          const response = await fetch('/api/admin/repair-membership', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || result?.ok !== true) {
+            const recoveryError = Object.assign(
+              new Error(String(result?.error || `Admin recovery returned HTTP ${response.status}`)),
+              { code: String(result?.code || `http-${response.status}`) },
+            );
+            recordFirebaseError({ operation: 'admin-repair', path: memberPath, error: recoveryError });
+            allOk = false;
+            details.push(`رفضت Firestore كتابة العميل، ولم ينجح مسار Admin SDK: ${recoveryError.code}. ${recoveryError.message}`);
+          } else {
+            recordFirebaseWrite(memberPath, result.created ? 'create' : 'update');
+            details.push(`تم إصلاح العضوية عبر Backend موثوق باستخدام Admin SDK، واجتاز فحص القراءة اللاحق: ${memberPath} · role=${result.role} · status=${result.status} · schemaValid=${result.schemaValid}.`);
+          }
+        } catch (recoveryErr: any) {
+          recordFirebaseError({ operation: 'admin-repair', path: memberPath, error: recoveryErr });
+          allOk = false;
+          details.push(`تعذر الوصول إلى مسار Admin SDK: ${recoveryErr?.message || recoveryErr?.code || 'backend-unavailable'}. يتطلب المسار إعداد اعتماد الخادم ونشره؛ لا يملك العميل صلاحية تجاوز Rules.`);
+        }
+      } else {
+        allOk = false;
+        details.push(`تعذر إنشاء/تحديث العضوية: ${err?.code || err?.message || 'write-failed'}.`);
+      }
     }
 
     return { ok: allOk, details };

@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import { handleEnergyConsultantRequest } from './server/energyConsultant';
+import { MembershipRecoveryError, repairBootstrapMembership } from './server/firebaseAdmin';
 import { buildRagConsultation } from './src/utils/solarKnowledgeEngine';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -878,6 +879,26 @@ async function startServer() {
       emailConfigured: mail.emailConfigured,
       emailProvider: mail.provider,
     });
+  });
+
+  app.post('/api/admin/repair-membership', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      res.status(401).json({ error: 'مطلوب تسجيل دخول Firebase صالح.', code: 'missing-id-token' });
+      return;
+    }
+
+    try {
+      res.json(await repairBootstrapMembership(token));
+    } catch (error) {
+      if (error instanceof MembershipRecoveryError) {
+        res.status(error.statusCode).json({ error: error.message, code: error.code });
+        return;
+      }
+      console.error('Bootstrap membership recovery failed:', error instanceof Error ? error.name : 'unknown-error');
+      res.status(500).json({ error: 'تعذر إتمام إصلاح العضوية عبر خدمة الخادم.', code: 'membership-recovery-failed' });
+    }
   });
 
   app.get('/api/email-status', async (req: Request, res: Response) => {
