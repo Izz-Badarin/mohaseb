@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { Product, PublicProductItem } from '../../types';
+import { isSvgFallbackImage } from '../../utils/imageCompress';
 import { getCategoryFallbackImage } from '../../utils/productThumbnails';
 
 const CATEGORY_LABELS: Record<Product['category'] | 'all', string> = {
@@ -66,7 +67,17 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<Product['category'] | 'all'>('all');
   const [onlyAvailable, setOnlyAvailable] = useState(false);
   const [activeProduct, setActiveProduct] = useState<PublicProductItem | null>(null);
+  const [selectedModalImg, setSelectedModalImg] = useState<string>('');
   const [showAll, setShowAll] = useState(false);
+
+  const openProductModal = (product: PublicProductItem) => {
+    setActiveProduct(product);
+    const fallback = getCategoryFallbackImage(
+      product.category,
+      product.model || product.brand || product.name
+    );
+    setSelectedModalImg(product.imageUrl || product.thumbnailUrl || fallback);
+  };
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: products.length };
@@ -237,6 +248,14 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                   product.category,
                   product.model || product.brand || product.name
                 );
+                const cardImageSrc = product.thumbnailUrl || product.imageUrl || fallbackThumb;
+                const distinctGallery = Array.from(
+                  new Set(
+                    [product.imageUrl, ...(product.galleryImages || [])].filter(
+                      (u): u is string => Boolean(u) && !isSvgFallbackImage(u)
+                    )
+                  )
+                );
 
                 return (
                   <article
@@ -246,7 +265,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                     {/* Visual Backdrop */}
                     <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800/80 relative overflow-hidden flex items-center justify-center p-4">
                       <img
-                        src={product.imageUrl || fallbackThumb}
+                        src={cardImageSrc}
                         alt={product.name}
                         loading="lazy"
                         decoding="async"
@@ -259,6 +278,11 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                         }}
                         className="w-full h-full object-contain"
                       />
+                      {distinctGallery.length > 1 && (
+                        <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-slate-900/80 text-white text-[10px] font-bold backdrop-blur-sm">
+                          {distinctGallery.length} صور
+                        </span>
+                      )}
                     </div>
 
                     {/* Product Body */}
@@ -322,7 +346,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
 
                           <button
                             type="button"
-                            onClick={() => setActiveProduct(product)}
+                            onClick={() => openProductModal(product)}
                             className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
                             aria-label={`عرض تفاصيل ${product.name}`}
                           >
@@ -377,17 +401,73 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
             </div>
 
             <div className="p-5 sm:p-6 space-y-5">
-              <div className="aspect-[16/9] bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-center p-4">
-                <img
-                  src={
-                    activeProduct.imageUrl ||
-                    getCategoryFallbackImage(activeProduct.category, activeProduct.model)
-                  }
-                  alt={activeProduct.name}
-                  referrerPolicy="no-referrer"
-                  className="max-h-full max-w-full object-contain"
-                />
-              </div>
+              {(() => {
+                const modalFallback = getCategoryFallbackImage(
+                  activeProduct.category,
+                  activeProduct.model || activeProduct.brand || activeProduct.name
+                );
+                const modalGallery = Array.from(
+                  new Set(
+                    [activeProduct.imageUrl, ...(activeProduct.galleryImages || [])].filter(
+                      (u): u is string => Boolean(u) && !isSvgFallbackImage(u)
+                    )
+                  )
+                );
+                const currentImg =
+                  selectedModalImg || activeProduct.imageUrl || modalFallback;
+
+                return (
+                  <div className="space-y-2.5">
+                    <div className="aspect-[16/9] bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-center p-4">
+                      <img
+                        src={currentImg}
+                        alt={activeProduct.name}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const target = e.currentTarget;
+                          if (target.src !== modalFallback) {
+                            target.src = modalFallback;
+                          }
+                        }}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                    {modalGallery.length > 1 && (
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {modalGallery.map((imgUrl, idx) => {
+                          const active = currentImg === imgUrl;
+                          return (
+                            <button
+                              key={`${activeProduct.id}-gal-${idx}`}
+                              type="button"
+                              onClick={() => setSelectedModalImg(imgUrl)}
+                              className={`w-16 h-12 rounded-lg border p-1 bg-slate-100 dark:bg-slate-950 shrink-0 transition overflow-hidden ${
+                                active
+                                  ? 'border-amber-500 ring-2 ring-amber-500/30'
+                                  : 'border-slate-200 dark:border-slate-800 hover:border-amber-500/50'
+                              }`}
+                              aria-label={`صورة ${idx + 1}`}
+                            >
+                              <img
+                                src={imgUrl}
+                                alt={`${activeProduct.name} ${idx + 1}`}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  const target = e.currentTarget;
+                                  if (target.src !== modalFallback) {
+                                    target.src = modalFallback;
+                                  }
+                                }}
+                                className="w-full h-full object-contain"
+                              />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="space-y-2">
                 <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white leading-snug">

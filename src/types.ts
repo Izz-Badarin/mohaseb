@@ -268,6 +268,8 @@ export interface Product {
   supplierName: string;
   supplierPrice: number;
   imageUrl?: string;
+  thumbnailUrl?: string;
+  galleryImages?: string[];
   specs?: string;
   sku?: string;
 }
@@ -628,6 +630,8 @@ export interface PublicProductItem {
   unit: string;
   stockStatus: PublicStockStatus;
   imageUrl?: string;
+  thumbnailUrl?: string;
+  galleryImages?: string[];
   sku?: string;
 }
 
@@ -703,6 +707,39 @@ export interface PublicOfficeConfig {
   hours?: string;
 }
 
+export interface PublicStatConfig {
+  id: string;
+  value: string;
+  label: string;
+  note?: string;
+}
+
+export interface PublicCertificationConfig {
+  id: string;
+  code: string;
+  title: string;
+  issuer: string;
+  description?: string;
+}
+
+export interface PublicTestimonialConfig {
+  id: string;
+  author: string;
+  sector: string;
+  quote: string;
+  clientLabel?: string;
+  location?: string;
+  systemSize?: string;
+}
+
+export interface PublicFaqConfig {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+export type PublicInquiryStatus = 'new' | 'contacted' | 'quoted' | 'closed';
+
 export interface PublicSiteConfig {
   promoEnabled?: boolean;
   promoBadge?: string;
@@ -733,6 +770,14 @@ export interface PublicSiteConfig {
 
   promiseTitle?: string;
   promiseText?: string;
+
+  stats?: PublicStatConfig[];
+  certificationsTitle?: string;
+  certifications?: PublicCertificationConfig[];
+  testimonialsTitle?: string;
+  testimonials?: PublicTestimonialConfig[];
+  faqTitle?: string;
+  faqs?: PublicFaqConfig[];
 
   servicesSectionTag?: string;
   servicesSectionTitle?: string;

@@ -4,11 +4,13 @@ import {
   ArrowLeft,
   ArrowUpLeft,
   Award,
+  BadgeCheck,
   BatteryCharging,
   Building2,
   Calculator,
   Check,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Clock,
   Compass,
@@ -18,6 +20,7 @@ import {
   FolderKanban,
   Headphones,
   HeartHandshake,
+  HelpCircle,
   Home,
   Layers,
   Leaf,
@@ -31,6 +34,7 @@ import {
   Moon,
   Package,
   Phone,
+  Quote,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -52,8 +56,12 @@ import projIndustrialImg from '../assets/images/project_industrial_plant_1795966
 import { COMPANY_INFO } from '../mockData';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  DEFAULT_PUBLIC_CERTIFICATIONS,
+  DEFAULT_PUBLIC_FAQS,
   DEFAULT_PUBLIC_OFFICES,
   DEFAULT_PUBLIC_SITE_CONFIG,
+  DEFAULT_PUBLIC_STATS,
+  DEFAULT_PUBLIC_TESTIMONIALS,
   DEFAULT_PUBLIC_VALUES,
   getDefaultPublicShowcaseSnapshot,
   sanitizePublicSiteConfig,
@@ -108,12 +116,12 @@ const VALUE_ICONS = [Award, ShieldCheck, CheckCircle2, Sparkles, Leaf, Headphone
 const PUBLIC_THEME_STORAGE_KEY = 'rawafid_public_theme';
 
 function resolveInitialPublicTheme(): 'dark' | 'light' {
-  if (typeof window === 'undefined') return 'dark';
+  if (typeof window === 'undefined') return 'light';
   try {
     const saved = window.localStorage.getItem(PUBLIC_THEME_STORAGE_KEY);
-    return saved === 'light' ? 'light' : 'dark';
+    return saved === 'dark' ? 'dark' : 'light';
   } catch {
-    return 'dark';
+    return 'light';
   }
 }
 
@@ -200,6 +208,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   const [storageImgFailed, setStorageImgFailed] = useState(false);
   const [windImgFailed, setWindImgFailed] = useState(false);
   const [copiedHost, setCopiedHost] = useState(false);
+  const [openFaqId, setOpenFaqId] = useState<string | null>('faq-1');
 
   // Contact / Site Visit Form State
   const [visitName, setVisitName] = useState('');
@@ -287,7 +296,10 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
       ? siteConfig.offices
       : DEFAULT_PUBLIC_OFFICES;
   const primaryPhone =
-    officesList[0]?.phone || company.managers?.[0]?.phone || '0594345464';
+    officesList.find((o) => o.phone?.includes('0599973304'))?.phone ||
+    officesList[0]?.phone ||
+    company.managers?.[0]?.phone ||
+    '0599973304';
 
   const openWhatsAppInquiry = (messageBody: string, targetPhone?: string) => {
     const href = buildWhatsAppUrl(targetPhone || primaryPhone, messageBody);
@@ -469,13 +481,25 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
       : DEFAULT_PUBLIC_SITE_CONFIG.advantages || [];
   const valuesList =
     siteConfig.values && siteConfig.values.length > 0 ? siteConfig.values : DEFAULT_PUBLIC_VALUES;
+  const statsList =
+    siteConfig.stats && siteConfig.stats.length > 0 ? siteConfig.stats : DEFAULT_PUBLIC_STATS;
+  const certificationsList =
+    siteConfig.certifications && siteConfig.certifications.length > 0
+      ? siteConfig.certifications
+      : DEFAULT_PUBLIC_CERTIFICATIONS;
+  const testimonialsList =
+    siteConfig.testimonials && siteConfig.testimonials.length > 0
+      ? siteConfig.testimonials
+      : DEFAULT_PUBLIC_TESTIMONIALS;
+  const faqsList =
+    siteConfig.faqs && siteConfig.faqs.length > 0 ? siteConfig.faqs : DEFAULT_PUBLIC_FAQS;
 
   const resolvedHeroImage = siteConfig.heroImageUrl || heroSolarImg;
   const resolvedSvc1Image = svc1?.imageUrl || hybridStorageImg;
   const resolvedSvc2Image = svc2?.imageUrl || windCommercialImg;
   const eyebrowText =
     siteConfig.heroEyebrow ||
-    `مكتب السموع · مكتب دورا (${company.locationAr || 'الخليل - فلسطين'}) · ${company.agentsAr || COMPANY_INFO.agentsAr}`;
+    `مكتب دورا (${primaryPhone}) · مكتب السموع (${company.locationAr || 'الخليل - فلسطين'}) · ${company.agentsAr || COMPANY_INFO.agentsAr}`;
 
   return (
     <div dir="rtl" className={publicTheme === 'dark' ? 'dark' : ''}>
@@ -666,6 +690,15 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         <span>{siteConfig.heroSecondaryCta || 'تصفح المنتجات والمخزون'}</span>
                         <ArrowUpLeft className="w-4 h-4 shrink-0" />
                       </button>
+                      <a
+                        href={`tel:${primaryPhone}`}
+                        className="px-4 py-3 rounded-xl bg-emerald-600/10 dark:bg-emerald-500/15 hover:bg-emerald-600/20 border border-emerald-600/30 text-emerald-700 dark:text-emerald-300 text-sm font-black flex items-center gap-2 transition whitespace-nowrap"
+                      >
+                        <Phone className="w-4 h-4 shrink-0" />
+                        <span dir="ltr" className="font-mono tabular-nums">
+                          {primaryPhone}
+                        </span>
+                      </a>
                     </div>
                   </div>
 
@@ -852,6 +885,139 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   </div>
                 </div>
 
+                {/* Company Track Record Stats Strip (Editable via Admin) */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  {statsList.map((stat, idx) => (
+                    <div
+                      key={stat.id || idx}
+                      className="bg-amber-500/5 dark:bg-slate-900/70 border border-amber-500/25 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1 shadow-sm dark:shadow-none"
+                    >
+                      <div className="text-2xl sm:text-3xl font-black text-amber-600 dark:text-amber-400 font-mono tabular-nums">
+                        {stat.value}
+                      </div>
+                      <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                        {stat.label}
+                      </div>
+                      {stat.note && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {stat.note}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Certifications & Engineering Standards */}
+                <div className="space-y-5">
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                      <BadgeCheck className="w-4 h-4" />
+                      <span>معايير الاعتماد والسلامة</span>
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.certificationsTitle || 'الاعتمادات ومعايير الجودة الهندسية'}
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {certificationsList.map((cert, idx) => (
+                      <article
+                        key={cert.id || idx}
+                        className="bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2 shadow-sm dark:shadow-none"
+                      >
+                        <div className="inline-block px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] font-mono font-black text-amber-700 dark:text-amber-300">
+                          {cert.code}
+                        </div>
+                        <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                          {cert.title}
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {cert.issuer}
+                        </p>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Client Testimonials */}
+                <div className="space-y-5">
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                      <Quote className="w-4 h-4" />
+                      <span>تجارب حقيقية في الميدان</span>
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.testimonialsTitle || 'آراء وثقة عملائنا في القطاعات كافة'}
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                    {testimonialsList.map((t, idx) => (
+                      <article
+                        key={t.id || idx}
+                        className="bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none"
+                      >
+                        <div className="space-y-3">
+                          <Quote className="w-6 h-6 text-amber-500/70" />
+                          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                            «{t.quote}»
+                          </p>
+                        </div>
+                        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-0.5">
+                          <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                            {t.author || t.clientLabel}
+                          </div>
+                          <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                            {t.sector}
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Interactive FAQ Accordion */}
+                <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5 shadow-sm dark:shadow-none">
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                      <HelpCircle className="w-4 h-4" />
+                      <span>إجابات هندسية واضحة</span>
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.faqTitle || 'الأسئلة الشائعة حول الأنظمة الشمسية والتخزين'}
+                    </h2>
+                  </div>
+
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {faqsList.map((faq, idx) => {
+                      const faqKey = faq.id || `faq-${idx}`;
+                      const isOpen = openFaqId === faqKey;
+                      return (
+                        <div key={faqKey} className="py-3 first:pt-0 last:pb-0">
+                          <button
+                            type="button"
+                            onClick={() => setOpenFaqId(isOpen ? null : faqKey)}
+                            aria-expanded={isOpen}
+                            className="w-full flex items-center justify-between gap-4 py-2 text-right font-black text-sm sm:text-base text-slate-900 dark:text-white hover:text-amber-600 dark:hover:text-amber-400 transition"
+                          >
+                            <span>{faq.question}</span>
+                            <ChevronDown
+                              className={`w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 transition-transform duration-200 ${
+                                isOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+                          {isOpen && (
+                            <p className="pt-1 pb-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                              {faq.answer}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Our Promise Highlight Callout */}
                 <div className="bg-gradient-to-l from-amber-500/15 via-amber-500/10 to-white dark:from-amber-500/15 dark:via-slate-900 dark:to-slate-900 border border-amber-500/35 rounded-2xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                   <div className="space-y-2 max-w-3xl">
@@ -871,6 +1037,15 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     >
                       احجز معاينة ميدانية
                     </button>
+                    <a
+                      href={`tel:${primaryPhone}`}
+                      className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black flex items-center gap-1.5 transition whitespace-nowrap"
+                    >
+                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                      <span dir="ltr" className="font-mono tabular-nums">
+                        {primaryPhone}
+                      </span>
+                    </a>
                     <button
                       type="button"
                       onClick={() => switchSection('calculator')}
@@ -1659,9 +1834,29 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
         {/* Quiet Footer */}
         <footer className="border-t border-slate-200 dark:border-slate-900 bg-white dark:bg-slate-950 py-6">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-            <div className="text-center md:text-right">
-              © {new Date().getFullYear()} {company.companyNameAr || COMPANY_INFO.nameAr} —{' '}
-              {siteConfig.footerNote || 'مكتب السموع · مكتب دورا · الخليل - فلسطين'}
+            <div className="text-center md:text-right space-y-1">
+              <div>
+                © {new Date().getFullYear()} {company.companyNameAr || COMPANY_INFO.nameAr} —{' '}
+                {siteConfig.footerNote || 'مكتب دورا (0599973304) · مكتب السموع (0594345464) · الخليل - فلسطين'}
+              </div>
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 text-[11px]">
+                <a
+                  href={`tel:${primaryPhone}`}
+                  className="inline-flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  <Phone className="w-3 h-3" />
+                  <span dir="ltr">{primaryPhone}</span>
+                </a>
+                {officesList[1]?.phone && officesList[1].phone !== primaryPhone && (
+                  <a
+                    href={`tel:${officesList[1].phone}`}
+                    className="inline-flex items-center gap-1 font-mono font-semibold text-slate-600 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400"
+                  >
+                    <Phone className="w-3 h-3" />
+                    <span dir="ltr">{officesList[1].phone}</span>
+                  </a>
+                )}
+              </div>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-4">
               {SECTION_TABS.filter((t) => t.id !== 'home').map((tab) => (

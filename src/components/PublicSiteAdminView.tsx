@@ -33,14 +33,20 @@ import { useAuth, SHARED_WORKSPACE_ID } from '../contexts/AuthContext';
 import {
   CURATED_PUBLIC_SOLAR_SYSTEMS,
   DEFAULT_INQUIRY_RECIPIENT_EMAILS,
+  DEFAULT_PUBLIC_CERTIFICATIONS,
+  DEFAULT_PUBLIC_FAQS,
   DEFAULT_PUBLIC_OFFICES,
   DEFAULT_PUBLIC_SITE_CONFIG,
+  DEFAULT_PUBLIC_STATS,
+  DEFAULT_PUBLIC_TESTIMONIALS,
   DEFAULT_PUBLIC_VALUES,
   PublicInquiryRecord,
   buildPublicShowcaseSnapshot,
+  deletePublicInquiry,
   fetchAdminInquiries,
   publishPublicShowcase,
   sanitizePublicSiteConfig,
+  updatePublicInquiryStatus,
 } from '../services/publicCatalogSync';
 import {
   Product,
@@ -48,14 +54,20 @@ import {
   ProjectStatus,
   PublicAdvantageConfig,
   PublicAgencyConfig,
+  PublicCertificationConfig,
+  PublicFaqConfig,
+  PublicInquiryStatus,
   PublicOfficeConfig,
   PublicServiceCardConfig,
   PublicSiteConfig,
+  PublicStatConfig,
+  PublicTestimonialConfig,
   PublicValueConfig,
   SolarSystemPackage,
 } from '../types';
-import { compressImageFileToDataUrl } from '../utils/imageCompress';
+import { compressImageFileToDataUrl, isSvgFallbackImage } from '../utils/imageCompress';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
+import { autoFetchBestProductImage, ProductImageManager } from './ProductImageManager';
 import { PublicSectionId, PublicShowcaseLanding } from './PublicShowcaseLanding';
 import sysResidentialImg from '../assets/images/solar_system_residential_1795966109946.jpg';
 import sysCommercialImg from '../assets/images/solar_system_commercial_1795966109763.jpg';
@@ -184,9 +196,16 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     minLimit: 2,
     specs: '',
     imageUrl: '',
+    thumbnailUrl: undefined as string | undefined,
+    galleryImages: [] as string[],
   });
-  const [isGeneratingAiImg, setIsGeneratingAiImg] = useState(false);
+  const [bulkProductImgState, setBulkProductImgState] = useState<{
+    running: boolean;
+    done: number;
+    total: number;
+  }>({ running: false, done: 0, total: 0 });
   const [confirmDeleteProdId, setConfirmDeleteProdId] = useState<string | null>(null);
+  const [confirmDeleteInqId, setConfirmDeleteInqId] = useState<string | null>(null);
 
   // System Editor state
   const [editingSystemId, setEditingSystemId] = useState<string | null>(null);
@@ -488,6 +507,70 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     patchSiteConfig({ advantages: next });
   };
 
+  // Credibility section helpers (Stats, Certifications, Testimonials, FAQs)
+  const statsList: PublicStatConfig[] =
+    siteConfig.stats && siteConfig.stats.length > 0 ? siteConfig.stats : DEFAULT_PUBLIC_STATS;
+  const updateStat = (idx: number, patch: Partial<PublicStatConfig>) => {
+    patchSiteConfig({ stats: statsList.map((s, i) => (i === idx ? { ...s, ...patch } : s)) });
+  };
+
+  const certsList: PublicCertificationConfig[] =
+    siteConfig.certifications && siteConfig.certifications.length > 0
+      ? siteConfig.certifications
+      : DEFAULT_PUBLIC_CERTIFICATIONS;
+  const updateCert = (idx: number, patch: Partial<PublicCertificationConfig>) => {
+    patchSiteConfig({
+      certifications: certsList.map((c, i) => (i === idx ? { ...c, ...patch } : c)),
+    });
+  };
+
+  const testimonialsList: PublicTestimonialConfig[] =
+    siteConfig.testimonials && siteConfig.testimonials.length > 0
+      ? siteConfig.testimonials
+      : DEFAULT_PUBLIC_TESTIMONIALS;
+  const updateTestimonial = (idx: number, patch: Partial<PublicTestimonialConfig>) => {
+    patchSiteConfig({
+      testimonials: testimonialsList.map((t, i) => (i === idx ? { ...t, ...patch } : t)),
+    });
+  };
+  const addTestimonial = () => {
+    if (testimonialsList.length >= 8) return;
+    patchSiteConfig({
+      testimonials: [
+        ...testimonialsList,
+        {
+          id: `test-${Date.now()}`,
+          author: 'عميل — محافظة الخليل',
+          sector: 'سكني / تجاري',
+          quote: 'تجربة ممتازة وجودة تنفيذ عالية.',
+        },
+      ],
+    });
+  };
+  const removeTestimonial = (idx: number) => {
+    if (testimonialsList.length <= 1) return;
+    patchSiteConfig({ testimonials: testimonialsList.filter((_, i) => i !== idx) });
+  };
+
+  const faqsList: PublicFaqConfig[] =
+    siteConfig.faqs && siteConfig.faqs.length > 0 ? siteConfig.faqs : DEFAULT_PUBLIC_FAQS;
+  const updateFaq = (idx: number, patch: Partial<PublicFaqConfig>) => {
+    patchSiteConfig({ faqs: faqsList.map((f, i) => (i === idx ? { ...f, ...patch } : f)) });
+  };
+  const addFaq = () => {
+    if (faqsList.length >= 12) return;
+    patchSiteConfig({
+      faqs: [
+        ...faqsList,
+        { id: `faq-${Date.now()}`, question: 'سؤال شائع جديد؟', answer: 'الإجابة الهندسية الوافية.' },
+      ],
+    });
+  };
+  const removeFaq = (idx: number) => {
+    if (faqsList.length <= 1) return;
+    patchSiteConfig({ faqs: faqsList.filter((_, i) => i !== idx) });
+  };
+
   // Managers helpers
   const updateManager = (idx: number, field: 'name' | 'phone', val: string) => {
     const next = settings.managers.map((m, i) => (i === idx ? { ...m, [field]: val } : m));
@@ -505,6 +588,11 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
   };
 
   // Products CRUD
+  const missingProductImages = useMemo(
+    () => products.filter((p) => !p.imageUrl || isSvgFallbackImage(p.imageUrl)),
+    [products]
+  );
+
   const openAddProduct = () => {
     setEditingProductId(null);
     setProductForm({
@@ -518,6 +606,8 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
       minLimit: 2,
       specs: '',
       imageUrl: '',
+      thumbnailUrl: undefined,
+      galleryImages: [],
     });
     setIsAddingProduct(true);
   };
@@ -536,7 +626,49 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
       minLimit: prod.minLimit,
       specs: prod.specs || '',
       imageUrl: prod.imageUrl || '',
+      thumbnailUrl: prod.thumbnailUrl,
+      galleryImages: Array.isArray(prod.galleryImages) ? prod.galleryImages : [],
     });
+  };
+
+  const handleBulkFetchProductImages = async () => {
+    if (bulkProductImgState.running) return;
+    const targets = missingProductImages.slice(0, 20);
+    if (targets.length === 0) {
+      notify('ok', 'جميع المنتجات تمتلك صوراً مخصصة بالفعل.');
+      return;
+    }
+    setBulkProductImgState({ running: true, done: 0, total: targets.length });
+    let foundCount = 0;
+    for (let i = 0; i < targets.length; i += 1) {
+      const prod = targets[i];
+      const fetched = await autoFetchBestProductImage({
+        name: prod.name,
+        brand: prod.brand,
+        model: prod.model,
+        category: prod.category,
+      });
+      if (fetched.matchedOnline) {
+        foundCount += 1;
+        const existingGallery = Array.isArray(prod.galleryImages)
+          ? prod.galleryImages.filter((g) => !isSvgFallbackImage(g))
+          : [];
+        onUpdateProduct({
+          ...prod,
+          imageUrl: fetched.imageUrl,
+          thumbnailUrl: fetched.thumbnailUrl,
+          galleryImages: Array.from(new Set([fetched.imageUrl, ...existingGallery])).slice(0, 6),
+        });
+      }
+      setBulkProductImgState({ running: true, done: i + 1, total: targets.length });
+    }
+    setBulkProductImgState({ running: false, done: targets.length, total: targets.length });
+    notify(
+      'ok',
+      foundCount > 0
+        ? `تم جلب صور حقيقية لـ ${foundCount} منتج من الإنترنت. اضغط "حفظ ونشر التعديلات" لتحديث الموقع العام.`
+        : 'لم تتوفر نتائج جديدة من الإنترنت؛ تم الإبقاء على الصور الافتراضية الاحترافية للفئة.'
+    );
   };
 
   const handleSaveProductForm = (e: React.FormEvent) => {
@@ -548,6 +680,9 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     const finalImg =
       productForm.imageUrl.trim() ||
       getCategoryFallbackImage(productForm.category, productForm.brand || productForm.name);
+    const cleanGallery = Array.isArray(productForm.galleryImages)
+      ? productForm.galleryImages.filter((g) => Boolean(g) && !isSvgFallbackImage(g)).slice(0, 6)
+      : [];
 
     if (editingProductId) {
       const existing = products.find((p) => p.id === editingProductId);
@@ -564,8 +699,10 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
           minLimit: Math.max(0, Number(productForm.minLimit) || 0),
           specs: productForm.specs.trim() || undefined,
           imageUrl: finalImg,
+          thumbnailUrl: productForm.thumbnailUrl || undefined,
+          galleryImages: cleanGallery,
         });
-        notify('ok', 'تم تحديث بيانات وصورة المنتج في المستودع والموقع الخارجي.');
+        notify('ok', 'تم تحديث بيانات وصور المنتج في المستودع والموقع الخارجي.');
       }
       setEditingProductId(null);
       return;
@@ -588,50 +725,12 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
       serialNumbers: [],
       specs: productForm.specs.trim() || undefined,
       imageUrl: finalImg,
+      thumbnailUrl: productForm.thumbnailUrl || undefined,
+      galleryImages: cleanGallery,
     };
     onAddProduct(created);
     setIsAddingProduct(false);
     notify('ok', 'تمت إضافة المنتج الجديد ونشره في معرض المنتجات الخارجي (بدون سعر).');
-  };
-
-  const handleGenerateAiProductImage = async () => {
-    if (!productForm.name.trim()) {
-      notify('err', 'أدخل اسم المنتج أولاً لتوليد صورة مناسبة له.');
-      return;
-    }
-    setIsGeneratingAiImg(true);
-    try {
-      const resp = await fetch('/api/ai/generate-product-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: productForm.name,
-          category: productForm.category,
-          brand: productForm.brand,
-          model: productForm.model,
-          specs: productForm.specs,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data?.imageUrl) {
-        throw new Error(data?.error || 'تعذر توليد صورة المنتج حالياً.');
-      }
-      // Compress if needed
-      const imgResp = await fetch(String(data.imageUrl));
-      const blob = await imgResp.blob();
-      const file = new File([blob], 'ai-product.jpg', { type: blob.type || 'image/jpeg' });
-      const compressed = await compressImageFileToDataUrl(file, 480, 55_000);
-      setProductForm((prev) => ({
-        ...prev,
-        imageUrl: compressed,
-        specs: prev.specs.trim() ? prev.specs : data.suggestedSpecs || prev.specs,
-      }));
-      notify('ok', 'تم توليد صورة المنتج بنجاح.');
-    } catch (err: any) {
-      notify('err', err?.message || 'تعذر الاتصال بخدمة توليد الصور.');
-    } finally {
-      setIsGeneratingAiImg(false);
-    }
   };
 
   const filteredProducts = useMemo(() => {
@@ -1890,8 +1989,8 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-bold text-slate-300 mb-1">اسم المنتج *</label>
                     <input
@@ -1965,7 +2064,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                       />
                     </div>
                   </div>
-                  <div className="sm:col-span-2">
+                  <div className="sm:col-span-2 lg:col-span-3">
                     <label className="block text-xs font-bold text-slate-300 mb-1">
                       المواصفات الفنية (تظهر في الكتالوج العام بدون أي سعر)
                     </label>
@@ -1979,73 +2078,31 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   </div>
                 </div>
 
-                {/* Product Image Picker */}
-                <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3">
-                  <div>
-                    <span className="block text-xs font-bold text-slate-300 mb-2">صورة المنتج في المعرض</span>
-                    <div className="aspect-[4/3] rounded-xl overflow-hidden bg-slate-900 border border-slate-800 flex items-center justify-center">
-                      <img
-                        src={
-                          productForm.imageUrl ||
-                          getCategoryFallbackImage(
-                            productForm.category,
-                            productForm.brand || productForm.name
-                          )
-                        }
-                        alt={productForm.name || 'معاينة المنتج'}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <label className="flex-1 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer transition">
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>رفع صورة</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = '';
-                            if (file) {
-                              void handleUploadSiteImage(
-                                file,
-                                (url) => setProductForm((prev) => ({ ...prev, imageUrl: url })),
-                                520,
-                                55_000
-                              );
-                            }
-                          }}
-                        />
-                      </label>
-                      {productForm.imageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setProductForm((prev) => ({ ...prev, imageUrl: '' }))}
-                          className="px-3 py-2 rounded-xl border border-slate-700 text-xs text-slate-300 hover:bg-slate-800"
-                        >
-                          افتراضية
-                        </button>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isGeneratingAiImg}
-                      onClick={handleGenerateAiProductImage}
-                      className="w-full px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-60"
-                    >
-                      {isGeneratingAiImg ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
-                      )}
-                      <span>توليد صورة استوديو للمنتج</span>
-                    </button>
-                  </div>
-                </div>
+                {/* 4-Source Product Image & Gallery Manager */}
+                <ProductImageManager
+                  name={productForm.name}
+                  category={productForm.category}
+                  brand={productForm.brand}
+                  model={productForm.model}
+                  specs={productForm.specs}
+                  imageUrl={productForm.imageUrl}
+                  thumbnailUrl={productForm.thumbnailUrl}
+                  galleryImages={productForm.galleryImages}
+                  onChange={({ imageUrl, thumbnailUrl, galleryImages }) =>
+                    setProductForm((prev) => ({
+                      ...prev,
+                      imageUrl,
+                      thumbnailUrl,
+                      galleryImages,
+                    }))
+                  }
+                  onSuggestedSpecs={(suggested) =>
+                    setProductForm((prev) => ({
+                      ...prev,
+                      specs: prev.specs.trim() ? prev.specs : suggested,
+                    }))
+                  }
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
@@ -2099,22 +2156,44 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={openAddProduct}
-              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة منتج جديد للمعرض</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {missingProductImages.length > 0 && (
+                <button
+                  type="button"
+                  disabled={bulkProductImgState.running}
+                  onClick={handleBulkFetchProductImages}
+                  className="px-3.5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+                >
+                  {bulkProductImgState.running ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Globe className="w-4 h-4" />
+                  )}
+                  <span>
+                    {bulkProductImgState.running
+                      ? `جاري الجلب (${bulkProductImgState.done}/${bulkProductImgState.total})...`
+                      : `جلب صور تلقائية (${missingProductImages.length})`}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openAddProduct}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة منتج جديد للمعرض</span>
+              </button>
+            </div>
           </div>
 
           {/* Product Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {filteredProducts.map((prod) => {
               const isHidden = hiddenProductsSet.has(prod.id);
-              const imgSrc =
-                prod.imageUrl || getCategoryFallbackImage(prod.category, prod.brand || prod.name);
+              const fallbackThumb = getCategoryFallbackImage(prod.category, prod.brand || prod.name);
+              const imgSrc = prod.thumbnailUrl || prod.imageUrl || fallbackThumb;
+              const galleryCount = Array.isArray(prod.galleryImages) ? prod.galleryImages.length : 0;
               return (
                 <div
                   key={prod.id}
@@ -2124,7 +2203,20 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                 >
                   <div className="flex items-start gap-3">
                     <div className="relative w-20 h-20 rounded-xl overflow-hidden bg-slate-950 border border-slate-800 shrink-0 group">
-                      <img src={imgSrc} alt={prod.name} className="w-full h-full object-cover" />
+                      <img
+                        src={imgSrc}
+                        alt={prod.name}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          if (e.currentTarget.src !== fallbackThumb) e.currentTarget.src = fallbackThumb;
+                        }}
+                        className="w-full h-full object-cover"
+                      />
+                      {galleryCount > 1 && (
+                        <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-950/85 text-[9px] font-bold text-sky-300 border border-sky-500/35">
+                          +{galleryCount}
+                        </span>
+                      )}
                       <label
                         title="تغيير صورة المنتج سريعاً"
                         className="absolute inset-0 bg-slate-950/75 opacity-0 group-hover:opacity-100 flex items-center justify-center cursor-pointer transition text-amber-400"
@@ -2922,6 +3014,190 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
               ))}
             </div>
           </section>
+
+          {/* Key Metrics & Stats Editor */}
+          <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <h3 className="text-base font-black text-white border-b border-slate-800 pb-3">
+              أرقام وإحصائيات الثقة بالصفحة الرئيسية
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {statsList.map((st, idx) => (
+                <div key={st.id || idx} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <input
+                    type="text"
+                    value={st.value}
+                    onChange={(e) => updateStat(idx, { value: e.target.value })}
+                    placeholder="القيمة (+500)"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-sm text-amber-400 font-black focus:outline-none focus:border-amber-500"
+                  />
+                  <input
+                    type="text"
+                    value={st.label}
+                    onChange={(e) => updateStat(idx, { label: e.target.value })}
+                    placeholder="العنوان"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
+                  />
+                  <input
+                    type="text"
+                    value={st.note || ''}
+                    onChange={(e) => updateStat(idx, { note: e.target.value })}
+                    placeholder="ملاحظة مختصرة"
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Certifications & Standards Editor */}
+          <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <h3 className="text-base font-black text-white border-b border-slate-800 pb-3">
+              الشهادات ومعايير الجودة الهندسية
+            </h3>
+            <input
+              type="text"
+              value={siteConfig.certificationsTitle || ''}
+              onChange={(e) => patchSiteConfig({ certificationsTitle: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+            />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {certsList.map((c, idx) => (
+                <div key={c.id || idx} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={c.code}
+                      onChange={(e) => updateCert(idx, { code: e.target.value })}
+                      className="w-36 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-amber-400 focus:outline-none focus:border-amber-500"
+                    />
+                    <input
+                      type="text"
+                      value={c.title}
+                      onChange={(e) => updateCert(idx, { title: e.target.value })}
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={c.issuer}
+                    onChange={(e) => updateCert(idx, { issuer: e.target.value })}
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Testimonials & FAQ Editors */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3.5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 className="text-base font-black text-white">آراء وثقة العملاء</h3>
+                <button
+                  type="button"
+                  onClick={addTestimonial}
+                  disabled={testimonialsList.length >= 8}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 flex items-center gap-1 disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" /> إضافة شهادة
+                </button>
+              </div>
+              <input
+                type="text"
+                value={siteConfig.testimonialsTitle || ''}
+                onChange={(e) => patchSiteConfig({ testimonialsTitle: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+              />
+              <div className="space-y-3">
+                {testimonialsList.map((t, idx) => (
+                  <div key={t.id || idx} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={t.author}
+                        onChange={(e) => updateTestimonial(idx, { author: e.target.value })}
+                        placeholder="الجهة / المنطقة"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold"
+                      />
+                      <input
+                        type="text"
+                        value={t.sector}
+                        onChange={(e) => updateTestimonial(idx, { sector: e.target.value })}
+                        placeholder="نوع النظام"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-amber-300"
+                      />
+                      {testimonialsList.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeTestimonial(idx)}
+                          className="p-1.5 text-red-400 hover:bg-red-500/15 rounded-lg"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={t.quote}
+                      onChange={(e) => updateTestimonial(idx, { quote: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 resize-none"
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3.5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 className="text-base font-black text-white">الأسئلة الشائعة (FAQ)</h3>
+                <button
+                  type="button"
+                  onClick={addFaq}
+                  disabled={faqsList.length >= 12}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300 flex items-center gap-1 disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" /> إضافة سؤال
+                </button>
+              </div>
+              <input
+                type="text"
+                value={siteConfig.faqTitle || ''}
+                onChange={(e) => patchSiteConfig({ faqTitle: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+              />
+              <div className="space-y-3">
+                {faqsList.map((f, idx) => (
+                  <div key={f.id || idx} className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={f.question}
+                        onChange={(e) => updateFaq(idx, { question: e.target.value })}
+                        placeholder="السؤال"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold"
+                      />
+                      {faqsList.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeFaq(idx)}
+                          className="p-1.5 text-red-400 hover:bg-red-500/15 rounded-lg"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={f.answer}
+                      onChange={(e) => updateFaq(idx, { answer: e.target.value })}
+                      placeholder="الإجابة"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 resize-none"
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
         </div>
       )}
 
@@ -3112,23 +3388,79 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                       )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-                        <a
-                          href={`tel:${inq.phone}`}
-                          dir="ltr"
-                          className="text-xs font-mono font-bold text-amber-300 hover:text-amber-200 flex items-center gap-1.5"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span>{inq.phone}</span>
-                        </a>
-                        <a
-                          href={`https://wa.me/${waPhone}?text=${waMsg}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>رد عبر واتساب</span>
-                        </a>
+                        <div className="flex items-center gap-2">
+                          <a
+                            href={`tel:${inq.phone}`}
+                            dir="ltr"
+                            className="text-xs font-mono font-bold text-amber-300 hover:text-amber-200 flex items-center gap-1.5"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>{inq.phone}</span>
+                          </a>
+                          <select
+                            value={inq.status || 'new'}
+                            onChange={async (e) => {
+                              const nextStatus = e.target.value as PublicInquiryStatus;
+                              setInquiries((curr) =>
+                                curr.map((item) =>
+                                  item.id === inq.id ? { ...item, status: nextStatus } : item
+                                )
+                              );
+                              await updatePublicInquiryStatus(inq.id, nextStatus);
+                              notify('ok', 'تم تحديث حالة الطلب.');
+                            }}
+                            className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-bold text-slate-200 focus:outline-none focus:border-amber-500"
+                          >
+                            <option value="new">جديد</option>
+                            <option value="contacted">تم التواصل</option>
+                            <option value="quoted">تم التسعير</option>
+                            <option value="closed">مغلق</option>
+                          </select>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <a
+                            href={`https://wa.me/${waPhone}?text=${waMsg}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>واتساب</span>
+                          </a>
+                          {confirmDeleteInqId === inq.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setConfirmDeleteInqId(null);
+                                  setInquiries((curr) => curr.filter((x) => x.id !== inq.id));
+                                  await deletePublicInquiry(inq.id);
+                                  notify('ok', 'تم حذف الطلب من السجل.');
+                                }}
+                                className="px-2 py-1 rounded bg-red-600 text-white text-[11px] font-bold"
+                              >
+                                تأكيد
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteInqId(null)}
+                                className="px-2 py-1 rounded bg-slate-800 text-slate-300 text-[11px]"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteInqId(inq.id)}
+                              className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/15"
+                              title="حذف الطلب"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );

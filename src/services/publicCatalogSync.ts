@@ -1,9 +1,16 @@
 import {
+  collection,
+  deleteDoc,
   doc,
+  getDocs,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
@@ -15,19 +22,25 @@ import {
   AppSettings,
   Product,
   Project,
+  PublicCertificationConfig,
   PublicCompanyInfo,
+  PublicFaqConfig,
   PublicInquiryPayload,
+  PublicInquiryStatus,
   PublicOfficeConfig,
   PublicProductItem,
   PublicProjectShowcaseItem,
   PublicShowcaseSnapshot,
   PublicSiteConfig,
   PublicSolarSystemItem,
+  PublicStatConfig,
+  PublicTestimonialConfig,
   PublicValueConfig,
   SolarSystemPackage,
 } from '../types';
 import { DEFAULT_APP_SETTINGS } from '../utils/settings';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
+import { isSvgFallbackImage, sanitizeImageUrl } from '../utils/imageCompress';
 
 const PUBLIC_WORKSPACE_ID = 'rawafid-main';
 const MAX_SNAPSHOT_BYTES = 650_000;
@@ -37,10 +50,12 @@ export const DEFAULT_INQUIRY_RECIPIENT_EMAILS = [
   'p8440@ppu.edu.ps',
 ];
 
-const PUBLIC_OFFICE_DEPT_LABELS = [
-  'قسم الهندسة والمبيعات — مكتب السموع',
-  'قسم المشاريع والخدمة — مكتب دورا',
-];
+const resolveOfficeDeptLabel = (phone: string, idx: number) => {
+  const digits = phone.replace(/[^\d]/g, '');
+  if (digits.includes('0599973304')) return 'قسم المشاريع والخدمة — مكتب دورا';
+  if (digits.includes('0594345464')) return 'قسم الهندسة والمبيعات — مكتب السموع';
+  return `قسم الاستشارات والمشاريع ${idx + 1}`;
+};
 
 const LEGACY_HERO_TITLE = 'حلول الطاقة الشمسية والتخزين الذكي بمعايير هندسية موثوقة';
 const LEGACY_HERO_SUBTITLE_PREFIX = 'نصمّم ونورّد وننفّذ أنظمة الطاقة الشمسية الهجينة';
@@ -60,16 +75,31 @@ function sanitizeProductForPublic(product: Product, allowInlineImage: boolean): 
   const stockStatus: PublicProductItem['stockStatus'] =
     qty <= 0 ? 'on_order' : qty <= minLimit ? 'low' : 'available';
 
-  const rawImg = typeof product.imageUrl === 'string' ? product.imageUrl.trim() : '';
-  const isDataUri =
-    rawImg.startsWith('data:image/jpeg') ||
-    rawImg.startsWith('data:image/png') ||
-    rawImg.startsWith('data:image/webp');
+  const fallbackImg = getCategoryFallbackImage(
+    product.category,
+    product.model || product.brand || product.name
+  );
+  const rawImg = sanitizeImageUrl(product.imageUrl, 60_000);
+  const isDataUri = rawImg.startsWith('data:image/');
   const safeImageUrl = !rawImg
-    ? getCategoryFallbackImage(product.category, product.model || product.brand || product.name)
+    ? fallbackImg
     : isDataUri && !allowInlineImage
-      ? getCategoryFallbackImage(product.category, product.model || product.brand || product.name)
-      : rawImg.slice(0, 60_000);
+      ? fallbackImg
+      : rawImg;
+
+  const rawThumb = sanitizeImageUrl(product.thumbnailUrl, 45_000);
+  const safeThumb =
+    rawThumb && (!rawThumb.startsWith('data:image/') || allowInlineImage)
+      ? rawThumb
+      : undefined;
+
+  const rawGallery = Array.isArray(product.galleryImages)
+    ? product.galleryImages
+        .map((url) => sanitizeImageUrl(url, 60_000))
+        .filter((url) => Boolean(url) && !isSvgFallbackImage(url))
+        .filter((url) => allowInlineImage || !url.startsWith('data:image/'))
+        .slice(0, 6)
+    : [];
 
   return {
     id: String(product.id || '').slice(0, 80),
@@ -81,6 +111,8 @@ function sanitizeProductForPublic(product: Product, allowInlineImage: boolean): 
     unit: String(product.unit || 'قطعة').slice(0, 30),
     stockStatus,
     imageUrl: safeImageUrl,
+    ...(safeThumb ? { thumbnailUrl: safeThumb } : {}),
+    ...(rawGallery.length > 0 ? { galleryImages: rawGallery } : {}),
     sku: product.sku ? String(product.sku).slice(0, 60) : undefined,
   };
 }
@@ -257,10 +289,19 @@ function sanitizeCompanyForPublic(settings: AppSettings): PublicCompanyInfo {
       ? settings.managers
       : COMPANY_INFO.managers;
 
-  const safeOfficesChannels = sourcePhones.slice(0, 6).map((m, idx) => ({
-    name: PUBLIC_OFFICE_DEPT_LABELS[idx] || `قسم الاستشارات والمشاريع ${idx + 1}`,
-    phone: String(m.phone || '').slice(0, 30),
-  }));
+  const sortedPhones = [...sourcePhones].sort((a, b) => {
+    const aPrimary = String(a?.phone || '').includes('0599973304') ? 0 : 1;
+    const bPrimary = String(b?.phone || '').includes('0599973304') ? 0 : 1;
+    return aPrimary - bPrimary;
+  });
+
+  const safeOfficesChannels = sortedPhones.slice(0, 6).map((m, idx) => {
+    const phone = String(m.phone || '').slice(0, 30);
+    return {
+      name: resolveOfficeDeptLabel(phone, idx),
+      phone,
+    };
+  });
 
   return {
     companyNameAr: String(settings.companyNameAr || COMPANY_INFO.nameAr).slice(0, 140),
@@ -279,7 +320,7 @@ function sanitizeCompanyForPublic(settings: AppSettings): PublicCompanyInfo {
     officialCurrency: settings.officialCurrency || 'ILS',
     ilsPerUsd: Number(settings.ilsPerUsd) > 0 ? Number(settings.ilsPerUsd) : 3.65,
     ilsPerJod: Number(settings.ilsPerJod) > 0 ? Number(settings.ilsPerJod) : 5.15,
-    theme: settings.theme || 'rawafid',
+    theme: settings.theme || 'light',
   };
 }
 
@@ -324,18 +365,109 @@ export const DEFAULT_PUBLIC_VALUES: PublicValueConfig[] = [
 
 export const DEFAULT_PUBLIC_OFFICES: PublicOfficeConfig[] = [
   {
+    id: 'off-dura',
+    name: 'مكتب دورا (الخط الرئيسي)',
+    address: 'دورا — محافظة الخليل، فلسطين',
+    phone: '0599973304',
+    hours: 'السبت – الخميس · 8:30 صباحاً – 5:00 مساءً',
+  },
+  {
     id: 'off-samou',
     name: 'مكتب السموع',
     address: 'السموع — محافظة الخليل، فلسطين',
     phone: '0594345464',
     hours: 'السبت – الخميس · 8:30 صباحاً – 5:00 مساءً',
   },
+];
+
+export const DEFAULT_PUBLIC_STATS: PublicStatConfig[] = [
+  { id: 'st-1', value: '+500', label: 'منظومة ومشروع مُنفَّذ', note: 'سكني · تجاري · زراعي' },
+  { id: 'st-2', value: '25 سنة', label: 'ضمان أداء ألواح Jinko', note: 'ألواح N-Type أصلية' },
+  { id: 'st-3', value: '6000', label: 'دورة شحن LiFePO4', note: 'بطاريات Deye عالية الأمان' },
+  { id: 'st-4', value: '24/7', label: 'متابعة ودعم هندسي', note: 'مكتبا دورا والسموع' },
+];
+
+export const DEFAULT_PUBLIC_CERTIFICATIONS: PublicCertificationConfig[] = [
   {
-    id: 'off-dura',
-    name: 'مكتب دورا',
-    address: 'دورا — محافظة الخليل، فلسطين',
-    phone: '0599973304',
-    hours: 'السبت – الخميس · 8:30 صباحاً – 5:00 مساءً',
+    id: 'cert-1',
+    code: 'IEC 61215 / 61730',
+    title: 'مطابقة عالمية للألواح الشمسية',
+    issuer: 'ألواح Jinko Solar N-Type ثنائية الوجه المعتمدة بأرقام تسلسلية رسمية.',
+  },
+  {
+    id: 'cert-2',
+    code: 'IP65 / UN38.3',
+    title: 'معايير حماية وسلامة التخزين',
+    issuer: 'عواكس وبطاريات Deye LiFePO4 محمية ضد الغبار والرطوبة والحرارة العالية.',
+  },
+  {
+    id: 'cert-3',
+    code: 'SPD + ATS + EARTHING',
+    title: 'حماية كهربائية وتأريض هندسي',
+    issuer: 'تجهيز كل مشروع بقواطع DC/AC، موانع صواعق SPD، وتأريض نحاسي مقاس ميدانياً.',
+  },
+  {
+    id: 'cert-4',
+    code: 'OFFICIAL CONTRACT',
+    title: 'عقود توريد وضمانات موثّقة',
+    issuer: 'توثيق كافة البنود والمواصفات والكفالات وزيارات الصيانة ضمن عقد رسمي مختوم.',
+  },
+];
+
+export const DEFAULT_PUBLIC_TESTIMONIALS: PublicTestimonialConfig[] = [
+  {
+    id: 'test-1',
+    author: 'منزل عائلي — دورا',
+    sector: 'سكني (منظومة هجينة 8kW + 16kWh)',
+    quote:
+      'منذ تركيب المنظومة اختفت انقطاعات الكهرباء تماماً عن المنزل، والالتزام في المواعيد وجودة التمديدات والتأريض كانت على مستوى هندسي ممتاز.',
+  },
+  {
+    id: 'test-2',
+    author: 'منشأة تجارية وتبريد — السموع',
+    sector: 'تجاري (محطة ثلاثية الطور 30kW)',
+    quote:
+      'انخفضت فاتورة الكهرباء الشهرية بأكثر من 70% خلال الأشهر الأولى، مع متابعة فنية مستمرة وتقارير إنتاج واضحة عبر تطبيق المراقبة.',
+  },
+  {
+    id: 'test-3',
+    author: 'مشروع بئر ومزرعة — جنوب الخليل',
+    sector: 'زراعي (مضخة غاطسة 15kW VFD)',
+    quote:
+      'انتهينا من تكاليف الديزل وصيانة المولدات اليومية؛ المضخة تعمل بكفاءة عالية طوال النهار بهدوء تام وتكلفة تشغيلية شبه معدومة.',
+  },
+];
+
+export const DEFAULT_PUBLIC_FAQS: PublicFaqConfig[] = [
+  {
+    id: 'faq-1',
+    question: 'ما الفرق بين المنظومة الهجينة (Hybrid) ومنظومة الربط بالشبكة (On-Grid)؟',
+    answer:
+      'المنظومة الهجينة تدمج الألواح الشمسية مع بطاريات الليثيوم لتمنحك كهرباء مستمرة حتى عند انقطاع الشبكة العامة (تحول UPS فوري)، بينما تعمل منظومة On-Grid على تقليص فاتورة الكهرباء نهاراً بالتزامن مع الشبكة ويمكن ترقيتها مستقبلاً.',
+  },
+  {
+    id: 'faq-2',
+    question: 'كم سنة تدوم بطاريات الليثيوم LiFePO4 وما هي كفالتها الفعلية؟',
+    answer:
+      'تتمتع بطاريات Deye LiFePO4 بعمر تشغيلي يصل إلى 6000 دورة شحن وتفريغ (أكثر من 10–12 سنة تشغيل فعلي)، وتُسلَّم ضمن عقد رسمي يوضح مدة الكفالة وشروط التشغيل الآمن.',
+  },
+  {
+    id: 'faq-3',
+    question: 'هل تعمل الألواح الشمسية في أيام الغيوم والشتاء في الخليل؟',
+    answer:
+      'نعم، ألواح Jinko N-Type ثنائية الوجه مصممة لالتقاط الإشعاع المباشر والمنعكس بكفاءة عالية حتى في الأيام الغائمة والأجواء الباردة، كما يأخذ التصميم الهندسي زاوية الميل الشتوية والصيفية بعين الاعتبار.',
+  },
+  {
+    id: 'faq-4',
+    question: 'كيف أحصل على تسعيرة دقيقة لمنزلي أو مصنعي أو مزرعتي؟',
+    answer:
+      'لا نعتمد تسعيراً عشوائياً؛ يتواصل معك مهندسنا عبر الهاتف أو يزور الموقع للمعاينة المجانية ودراسة الأحمال ومساحة السطح أو البئر، ثم نعد عرض سعر هندسي مفصل بدون التزام.',
+  },
+  {
+    id: 'faq-5',
+    question: 'هل تقدّمون خدمات الصيانة للمنظومات القائمة أو التي تم تركيبها مسبقاً؟',
+    answer:
+      'نعم، يوفر فريق الصيانة في مكتبي دورا والسموع فحصاً شاملاً للعواكس والبطاريات وتنظيف الألواح وإعادة ضبط الحماية الكهربائية ضمن عقود صيانة دورية أو زيارات فورية.',
   },
 ];
 
@@ -491,14 +623,21 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   calculatorTitle: 'حاسبة المنظومة الشمسية وجدول الكميات التقديري',
   calculatorSubtitle:
     'حدّد القدرة المطلوبة ونوع المنظومة ليتم حساب المكونات القياسية فوراً وإرسالها لفريق الهندسة لاعتماد العرض النهائي.',
+  stats: DEFAULT_PUBLIC_STATS,
+  certificationsTitle: 'الاعتمادات ومعايير الجودة الهندسية',
+  certifications: DEFAULT_PUBLIC_CERTIFICATIONS,
+  testimonialsTitle: 'آراء وثقة عملائنا في القطاعات كافة',
+  testimonials: DEFAULT_PUBLIC_TESTIMONIALS,
+  faqTitle: 'الأسئلة الشائعة حول الأنظمة الشمسية والتخزين',
+  faqs: DEFAULT_PUBLIC_FAQS,
   contactTag: 'التواصل والاستشارات الهندسية',
   contactTitle: 'تواصل مباشر مع فريق شركة الروافد ومكاتبنا',
   contactSubtitle:
-    'احجز موعد معاينة ميدانية لموقعك أو استشر فريقنا الهندسي عبر مكتب السموع أو مكتب دورا لاختيار السعة والبطاريات الأنسب لاستهلاكك الفعلي.',
+    'احجز موعد معاينة ميدانية لموقعك أو استشر فريقنا الهندسي عبر الرقم الرئيسي 0599973304 (مكتب دورا) أو مكتب السموع لاختيار السعة والبطاريات الأنسب لاستهلاكك الفعلي.',
   officesTitle: 'مكاتبنا ومراكز الخدمة',
   offices: DEFAULT_PUBLIC_OFFICES,
   inquiryEmails: DEFAULT_INQUIRY_RECIPIENT_EMAILS,
-  footerNote: 'مكتب السموع · مكتب دورا · الخليل — وكلاء Deye & Jinko المعتمدون',
+  footerNote: 'مكتب دورا (0599973304) · مكتب السموع (0594345464) · الخليل — وكلاء Deye & Jinko المعتمدون',
 };
 
 export function sanitizePublicSiteConfig(
@@ -511,7 +650,7 @@ export function sanitizePublicSiteConfig(
     typeof val === 'string' && val.trim().length > 0 ? val.trim().slice(0, max) : fallback;
   const imgStr = (val: unknown) => {
     if (!allowInlineImages || typeof val !== 'string') return '';
-    return val.trim().slice(0, 140_000);
+    return sanitizeImageUrl(val, 140_000);
   };
   const idList = (arr: unknown) =>
     Array.isArray(arr)
@@ -570,11 +709,34 @@ export function sanitizePublicSiteConfig(
       ? cfg.offices.slice(0, 6)
       : DEFAULT_PUBLIC_OFFICES;
 
+  const rawStats =
+    Array.isArray(cfg.stats) && cfg.stats.length > 0
+      ? cfg.stats.slice(0, 6)
+      : DEFAULT_PUBLIC_STATS;
+
+  const rawCerts =
+    Array.isArray(cfg.certifications) && cfg.certifications.length > 0
+      ? cfg.certifications.slice(0, 8)
+      : DEFAULT_PUBLIC_CERTIFICATIONS;
+
+  const rawTestimonials =
+    Array.isArray(cfg.testimonials) && cfg.testimonials.length > 0
+      ? cfg.testimonials.slice(0, 8)
+      : DEFAULT_PUBLIC_TESTIMONIALS;
+
+  const rawFaqs =
+    Array.isArray(cfg.faqs) && cfg.faqs.length > 0
+      ? cfg.faqs.slice(0, 12)
+      : DEFAULT_PUBLIC_FAQS;
+
   const systemImagesOut: Record<string, string> = {};
   if (allowInlineImages && cfg.systemImages && typeof cfg.systemImages === 'object') {
     for (const [k, v] of Object.entries(cfg.systemImages)) {
       if (typeof v === 'string' && v.trim()) {
-        systemImagesOut[String(k).slice(0, 80)] = v.trim().slice(0, 75_000);
+        const cleanSysImg = sanitizeImageUrl(v, 75_000);
+        if (cleanSysImg) {
+          systemImagesOut[String(k).slice(0, 80)] = cleanSysImg;
+        }
       }
     }
   }
@@ -660,6 +822,34 @@ export function sanitizePublicSiteConfig(
 
     calculatorTitle: str(cfg.calculatorTitle, DEFAULT_PUBLIC_SITE_CONFIG.calculatorTitle || '', 220),
     calculatorSubtitle: str(cfg.calculatorSubtitle, DEFAULT_PUBLIC_SITE_CONFIG.calculatorSubtitle || '', 400),
+
+    stats: rawStats.map((st, idx) => ({
+      id: String(st?.id || `st-${idx + 1}`).slice(0, 40),
+      value: str(st?.value, DEFAULT_PUBLIC_STATS[idx]?.value || '', 40),
+      label: str(st?.label, DEFAULT_PUBLIC_STATS[idx]?.label || '', 120),
+      note: typeof st?.note === 'string' ? st.note.trim().slice(0, 120) : DEFAULT_PUBLIC_STATS[idx]?.note || '',
+    })),
+    certificationsTitle: str(cfg.certificationsTitle, DEFAULT_PUBLIC_SITE_CONFIG.certificationsTitle || '', 180),
+    certifications: rawCerts.map((c, idx) => ({
+      id: String(c?.id || `cert-${idx + 1}`).slice(0, 40),
+      code: str(c?.code, DEFAULT_PUBLIC_CERTIFICATIONS[idx]?.code || '', 60),
+      title: str(c?.title, DEFAULT_PUBLIC_CERTIFICATIONS[idx]?.title || '', 140),
+      issuer: str(c?.issuer, DEFAULT_PUBLIC_CERTIFICATIONS[idx]?.issuer || '', 240),
+    })),
+    testimonialsTitle: str(cfg.testimonialsTitle, DEFAULT_PUBLIC_SITE_CONFIG.testimonialsTitle || '', 180),
+    testimonials: rawTestimonials.map((t, idx) => ({
+      id: String(t?.id || `test-${idx + 1}`).slice(0, 40),
+      author: str(t?.author, DEFAULT_PUBLIC_TESTIMONIALS[idx]?.author || '', 120),
+      sector: str(t?.sector, DEFAULT_PUBLIC_TESTIMONIALS[idx]?.sector || '', 120),
+      quote: str(t?.quote, DEFAULT_PUBLIC_TESTIMONIALS[idx]?.quote || '', 420),
+    })),
+    faqTitle: str(cfg.faqTitle, DEFAULT_PUBLIC_SITE_CONFIG.faqTitle || '', 180),
+    faqs: rawFaqs.map((f, idx) => ({
+      id: String(f?.id || `faq-${idx + 1}`).slice(0, 40),
+      question: str(f?.question, DEFAULT_PUBLIC_FAQS[idx]?.question || '', 240),
+      answer: str(f?.answer, DEFAULT_PUBLIC_FAQS[idx]?.answer || '', 600),
+    })),
+
     contactTag: str(cfg.contactTag, DEFAULT_PUBLIC_SITE_CONFIG.contactTag || '', 120),
     contactTitle: resolvedContactTitle,
     contactSubtitle: str(cfg.contactSubtitle, DEFAULT_PUBLIC_SITE_CONFIG.contactSubtitle || '', 400),
@@ -748,7 +938,7 @@ export function getDefaultPublicShowcaseSnapshot(): PublicShowcaseSnapshot {
     workspaceId: PUBLIC_WORKSPACE_ID,
     settings: {
       ...DEFAULT_APP_SETTINGS,
-      theme: 'rawafid',
+      theme: 'light',
     },
     products: initialProducts,
     solarSystems: initialSolarSystems,
@@ -850,18 +1040,30 @@ export function subscribePublicShowcase(
     );
     const sysImgMap = safeSiteConfig.systemImages || {};
 
-    const sanitizedProducts: PublicProductItem[] = rawProducts.map((p) => ({
-      id: String(p?.id || ''),
-      name: String(p?.name || ''),
-      category: p?.category || 'accessories',
-      brand: String(p?.brand || ''),
-      model: String(p?.model || ''),
-      specs: typeof p?.specs === 'string' ? p.specs : undefined,
-      unit: String(p?.unit || 'قطعة'),
-      stockStatus: p?.stockStatus || 'available',
-      imageUrl: typeof p?.imageUrl === 'string' ? p.imageUrl : undefined,
-      sku: typeof p?.sku === 'string' ? p.sku : undefined,
-    }));
+    const sanitizedProducts: PublicProductItem[] = rawProducts.map((p) => {
+      const safeImg = sanitizeImageUrl(p?.imageUrl, 60_000);
+      const safeThumb = sanitizeImageUrl(p?.thumbnailUrl, 45_000);
+      const safeGallery = Array.isArray(p?.galleryImages)
+        ? p.galleryImages
+            .map((u: unknown) => sanitizeImageUrl(typeof u === 'string' ? u : '', 60_000))
+            .filter((u: string) => Boolean(u) && !isSvgFallbackImage(u))
+            .slice(0, 6)
+        : [];
+      return {
+        id: String(p?.id || ''),
+        name: String(p?.name || ''),
+        category: p?.category || 'accessories',
+        brand: String(p?.brand || ''),
+        model: String(p?.model || ''),
+        specs: typeof p?.specs === 'string' ? p.specs : undefined,
+        unit: String(p?.unit || 'قطعة'),
+        stockStatus: p?.stockStatus || 'available',
+        imageUrl: safeImg || undefined,
+        ...(safeThumb ? { thumbnailUrl: safeThumb } : {}),
+        ...(safeGallery.length > 0 ? { galleryImages: safeGallery } : {}),
+        sku: typeof p?.sku === 'string' ? p.sku : undefined,
+      };
+    });
 
     const sanitizedSystemsFromSource: PublicSolarSystemItem[] = rawSystems.map((s) => {
       const id = String(s?.id || '');
@@ -905,14 +1107,21 @@ export function subscribePublicShowcase(
       : [];
 
     const rawCompany = raw.company as PublicCompanyInfo;
+    const rawManagers = Array.isArray(rawCompany.managers) ? rawCompany.managers : [];
+    const sortedManagers = [...rawManagers].sort((a, b) => {
+      const aPrimary = String(a?.phone || '').includes('0599973304') ? 0 : 1;
+      const bPrimary = String(b?.phone || '').includes('0599973304') ? 0 : 1;
+      return aPrimary - bPrimary;
+    });
     const cleanCompany: PublicCompanyInfo = {
       ...rawCompany,
-      managers: Array.isArray(rawCompany.managers)
-        ? rawCompany.managers.map((m, idx) => ({
-            name: PUBLIC_OFFICE_DEPT_LABELS[idx] || `قسم الاستشارات والمشاريع ${idx + 1}`,
-            phone: String(m?.phone || ''),
-          }))
-        : [],
+      managers: sortedManagers.map((m, idx) => {
+        const phone = String(m?.phone || '');
+        return {
+          name: resolveOfficeDeptLabel(phone, idx),
+          phone,
+        };
+      }),
     };
 
     return {
@@ -969,27 +1178,91 @@ export function subscribePublicShowcase(
 export async function submitPublicInquiry(
   payload: PublicInquiryPayload
 ): Promise<{ ok: boolean; id?: string; emailDelivered?: boolean; error?: string }> {
+  const cleanName = String(payload.name || '').trim().slice(0, 120);
+  const cleanPhone = String(payload.phone || '').trim().slice(0, 32);
+  const cleanCompany = String(payload.company || '').trim().slice(0, 120);
+  const cleanCity = String(payload.city || '').trim().slice(0, 80);
+  const cleanNotes = String(payload.notes || '').trim().slice(0, 800);
+  const cleanSummary = Array.isArray(payload.itemsSummary)
+    ? payload.itemsSummary
+        .map((s) => String(s || '').trim().slice(0, 200))
+        .filter(Boolean)
+        .slice(0, 25)
+    : [];
+
+  if (cleanName.length < 2 || cleanPhone.length < 7) {
+    return { ok: false, error: 'يرجى إدخال الاسم ورقم الهاتف بشكل صحيح.' };
+  }
+
+  const inquiryId = `inq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const createdAtIso = new Date().toISOString();
+
+  // Channel 1: Persist directly in Firestore (survives Vercel deploys/restarts)
+  let savedToFirestore = false;
+  try {
+    const fsPayload: Record<string, unknown> = {
+      id: inquiryId,
+      workspaceId: PUBLIC_WORKSPACE_ID,
+      name: cleanName,
+      phone: cleanPhone,
+      itemsSummary: cleanSummary,
+      status: 'new',
+      createdAtIso,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanCompany) fsPayload.company = cleanCompany;
+    if (cleanCity) fsPayload.city = cleanCity;
+    if (cleanNotes) fsPayload.notes = cleanNotes;
+
+    await setDoc(doc(db, 'publicInquiries', inquiryId), fsPayload);
+    savedToFirestore = true;
+  } catch (err) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.debug('Firestore inquiry write fallback:', err);
+    }
+  }
+
+  // Channel 2: Dispatch email notification & optional server backup via /api/public-inquiries
+  let apiSucceeded = false;
+  let emailDelivered = false;
+  let apiError = '';
   try {
     const resp = await fetch('/api/public-inquiries', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        name: cleanName,
+        phone: cleanPhone,
+        company: cleanCompany,
+        city: cleanCity,
+        notes: cleanNotes,
+        itemsSummary: cleanSummary,
+      }),
     });
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      return {
-        ok: false,
-        error: typeof data?.error === 'string' ? data.error : 'تعذر تسجيل الطلب حالياً.',
-      };
+    if (resp.ok) {
+      apiSucceeded = true;
+      emailDelivered = Boolean(data?.emailDelivered);
+    } else if (typeof data?.error === 'string') {
+      apiError = data.error;
     }
+  } catch {
+    // Non-blocking when Express backend is unavailable on static hosting
+  }
+
+  if (savedToFirestore || apiSucceeded) {
     return {
       ok: true,
-      id: data?.id,
-      emailDelivered: Boolean(data?.emailDelivered),
+      id: inquiryId,
+      emailDelivered,
     };
-  } catch {
-    return { ok: false, error: 'تعذر الاتصال بالخادم، يمكنك الإرسال مباشرة عبر واتساب.' };
   }
+
+  return {
+    ok: false,
+    error: apiError || 'تعذر تسجيل الطلب حالياً، يمكنك الإرسال مباشرة عبر واتساب على 0599973304.',
+  };
 }
 
 export interface PublicInquiryRecord {
@@ -1000,10 +1273,12 @@ export interface PublicInquiryRecord {
   city?: string;
   notes?: string;
   itemsSummary: string[];
+  status?: PublicInquiryStatus;
   createdAt: string;
   emailDelivered?: boolean;
   emailProvider?: string;
   emailError?: string;
+  source?: 'firestore' | 'server';
 }
 
 export async function fetchAdminInquiries(): Promise<{
@@ -1015,22 +1290,138 @@ export async function fetchAdminInquiries(): Promise<{
   if (!user) {
     return { inquiries: [], emailConfigured: false, provider: 'none' };
   }
-  const idToken = await user.getIdToken();
-  const resp = await fetch('/api/public-inquiries', {
-    headers: { Authorization: `Bearer ${idToken}` },
-    cache: 'no-store',
-  });
-  if (!resp.ok) {
-    throw new Error('تعذر جلب سجل رسائل وطلبات الزبائن.');
+
+  const merged = new Map<string, PublicInquiryRecord>();
+
+  // 1. Read durable inquiries from Firestore
+  try {
+    const q = query(
+      collection(db, 'publicInquiries'),
+      orderBy('createdAt', 'desc'),
+      limit(150)
+    );
+    const snap = await getDocs(q);
+    snap.forEach((d) => {
+      const data = d.data() as Record<string, any>;
+      const createdTs =
+        typeof data.createdAtIso === 'string' && data.createdAtIso
+          ? data.createdAtIso
+          : data.createdAt instanceof Timestamp
+            ? data.createdAt.toDate().toISOString()
+            : new Date().toISOString();
+      merged.set(d.id, {
+        id: d.id,
+        name: String(data.name || ''),
+        phone: String(data.phone || ''),
+        company: typeof data.company === 'string' ? data.company : undefined,
+        city: typeof data.city === 'string' ? data.city : undefined,
+        notes: typeof data.notes === 'string' ? data.notes : undefined,
+        itemsSummary: Array.isArray(data.itemsSummary) ? data.itemsSummary.map(String) : [],
+        status: ['new', 'contacted', 'quoted', 'closed'].includes(data.status)
+          ? (data.status as PublicInquiryStatus)
+          : 'new',
+        createdAt: createdTs,
+        emailDelivered: typeof data.emailDelivered === 'boolean' ? data.emailDelivered : undefined,
+        emailProvider: typeof data.emailProvider === 'string' ? data.emailProvider : undefined,
+        source: 'firestore',
+      });
+    });
+  } catch (err) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.debug('Firestore inquiries query fallback:', err);
+    }
   }
-  const data = (await resp.json()) as {
-    inquiries?: PublicInquiryRecord[];
-    emailConfigured?: boolean;
-    provider?: string;
-  };
+
+  // 2. Also read /api/public-inquiries for email provider status + server-cached items
+  let emailConfigured = false;
+  let provider = 'none';
+  try {
+    const idToken = await user.getIdToken();
+    const resp = await fetch('/api/public-inquiries', {
+      headers: { Authorization: `Bearer ${idToken}` },
+      cache: 'no-store',
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        inquiries?: PublicInquiryRecord[];
+        emailConfigured?: boolean;
+        provider?: string;
+      };
+      emailConfigured = Boolean(data.emailConfigured);
+      provider = data.provider || 'none';
+      if (Array.isArray(data.inquiries)) {
+        for (const item of data.inquiries) {
+          // Deduplicate same phone + close timestamp or exact id
+          const alreadyHasPhoneMatch = Array.from(merged.values()).some(
+            (existing) =>
+              existing.id === item.id ||
+              (existing.phone === item.phone &&
+                existing.name === item.name &&
+                Math.abs(new Date(existing.createdAt).getTime() - new Date(item.createdAt).getTime()) <
+                  120_000)
+          );
+          if (!alreadyHasPhoneMatch) {
+            merged.set(item.id, {
+              ...item,
+              status: item.status || 'new',
+              source: 'server',
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    // Express endpoint optional on static deployments
+  }
+
+  const sorted = Array.from(merged.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+
   return {
-    inquiries: Array.isArray(data.inquiries) ? data.inquiries : [],
-    emailConfigured: Boolean(data.emailConfigured),
-    provider: data.provider || 'none',
+    inquiries: sorted,
+    emailConfigured,
+    provider,
   };
+}
+
+export async function updatePublicInquiryStatus(
+  id: string,
+  status: PublicInquiryStatus
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !id) return;
+
+  try {
+    await updateDoc(doc(db, 'publicInquiries', id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking if entry originated only in server cache
+  }
+
+  try {
+    const idToken = await user.getIdToken();
+    await fetch(`/api/public-inquiries/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ status }),
+    });
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function deletePublicInquiry(id: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !id) return;
+  try {
+    await deleteDoc(doc(db, 'publicInquiries', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `publicInquiries/${id}`);
+  }
 }

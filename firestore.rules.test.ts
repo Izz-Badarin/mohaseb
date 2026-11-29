@@ -26,5 +26,12 @@ export const FIRESTORE_RULE_TESTS: RuleTestCase[] = [
   { name: 'Allow team partner create quotations inside rawafid-main', collection: 'quotations', operation: 'create', actor: 'team_partner', expected: 'allow' },
   { name: 'Deny unauthenticated read on quotations', collection: 'quotations', operation: 'get', actor: 'unauth', expected: 'deny' },
   { name: 'Allow team partner create wizardTemplates inside rawafid-main', collection: 'wizardTemplates', operation: 'create', actor: 'team_partner', expected: 'allow' },
+  { name: 'Allow public visitor get on publicCatalog/rawafid-main', collection: 'publicCatalog', operation: 'get', actor: 'unauth', expected: 'allow' },
+  { name: 'Deny public visitor write on publicCatalog/rawafid-main', collection: 'publicCatalog', operation: 'update', actor: 'unauth', expected: 'deny' },
+  { name: 'Allow public visitor create valid new inquiry on publicInquiries', collection: 'publicInquiries', operation: 'create', actor: 'unauth', expected: 'allow' },
+  { name: 'Deny unauthenticated read on publicInquiries', collection: 'publicInquiries', operation: 'get', actor: 'unauth', expected: 'deny' },
+  { name: 'Deny pending sandbox user reading rawafid-main publicInquiries', collection: 'publicInquiries', operation: 'list', actor: 'pending_user', expected: 'deny' },
+  { name: 'Allow team partner read and update publicInquiries in rawafid-main', collection: 'publicInquiries', operation: 'update', actor: 'team_partner', expected: 'allow' },
+  { name: 'Allow admin delete publicInquiries in rawafid-main', collection: 'publicInquiries', operation: 'delete', actor: 'admin', expected: 'allow' },
   { name: 'Deny unknown collection access via default deny', collection: 'unknownCollection', operation: 'get', actor: 'admin', expected: 'deny' },
 ];

@@ -47,7 +47,7 @@ const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
   products: [
     'id', 'name', 'category', 'brand', 'model', 'costPrice', 'sellingPrice',
     'stockQty', 'minLimit', 'unit', 'serialNumbers', 'supplierName',
-    'supplierPrice', 'imageUrl', 'specs', 'sku',
+    'supplierPrice', 'imageUrl', 'thumbnailUrl', 'galleryImages', 'specs', 'sku',
   ],
   clients: ['id', 'name', 'phone', 'email', 'address', 'balance', 'clientType'],
   suppliers: [
@@ -191,6 +191,7 @@ function sanitizeEntityForRules(
   capStr('notes', collectionName === 'projects' || collectionName === 'quotations' ? 2000 : 400);
   capStr('issueDescription', 1000);
   capStr('imageUrl', 190000);
+  capStr('thumbnailUrl', 50000);
   capStr('dataUrl', 190000);
   capStr('title', 160);
   capStr('contractNumber', 80);
@@ -213,6 +214,12 @@ function sanitizeEntityForRules(
   if (Array.isArray(out.materials)) out.materials = out.materials.slice(0, 100);
   if (Array.isArray(out.milestones)) out.milestones = out.milestones.slice(0, 50);
   if (Array.isArray(out.sitePhotos)) out.sitePhotos = out.sitePhotos.slice(0, 30);
+  if (Array.isArray(out.galleryImages)) {
+    out.galleryImages = out.galleryImages
+      .filter((img: unknown) => typeof img === 'string' && img.trim().length > 0)
+      .slice(0, 6)
+      .map((img: string) => img.slice(0, 140000));
+  }
   if (Array.isArray(out.serialNumbers)) out.serialNumbers = out.serialNumbers.slice(0, 500);
   if (Array.isArray(out.transactions)) out.transactions = out.transactions.slice(0, 200);
   if (Array.isArray(out.items)) out.items = out.items.slice(0, 100);

@@ -24,7 +24,7 @@ service cloud.firestore {
 
     function isBootstrapAdmin() {
       return isVerified() &&
-        request.auth.token.email in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps', '24040355@arab-board.education'];
+        request.auth.token.email in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps', '24040355@arab-board.education', 'izzeldden2@gmail.com'];
     }
 
     function isAdmin() {
@@ -175,7 +175,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'workspaceId', 'ownerId', 'name', 'category', 'brand', 'model',
           'costPrice', 'sellingPrice', 'stockQty', 'minLimit', 'unit', 'serialNumbers',
-          'supplierName', 'supplierPrice', 'imageUrl', 'specs', 'sku', 'createdAt', 'updatedAt'
+          'supplierName', 'supplierPrice', 'imageUrl', 'thumbnailUrl', 'galleryImages',
+          'specs', 'sku', 'createdAt', 'updatedAt'
         ]) &&
         isValidStr(data.name, 1, 200) &&
         data.category in ['panels', 'inverters', 'batteries', 'wind', 'breakers', 'cables', 'mounting', 'accessories'] &&
@@ -190,6 +191,8 @@ service cloud.firestore {
         isOptionalStr(data, 'supplierName', 160) &&
         (!('supplierPrice' in data) || data.supplierPrice is number) &&
         isOptionalStr(data, 'imageUrl', 190000) &&
+        isOptionalStr(data, 'thumbnailUrl', 50000) &&
+        (!('galleryImages' in data) || (data.galleryImages is list && data.galleryImages.size() <= 6)) &&
         isOptionalStr(data, 'specs', 500) &&
         isOptionalStr(data, 'sku', 80);
     }
@@ -564,7 +567,7 @@ service cloud.firestore {
         (!('waReminderLogs' in data) || (data.waReminderLogs is map && data.waReminderLogs.keys().size() <= 500)) &&
         (!('readAlertIds' in data) || (data.readAlertIds is list && data.readAlertIds.size() <= 500)) &&
         (!('dismissedAlertIds' in data) || (data.dismissedAlertIds is list && data.dismissedAlertIds.size() <= 500)) &&
-        (!('publicSiteConfig' in data) || (data.publicSiteConfig is map && data.publicSiteConfig.keys().size() <= 65));
+        (!('publicSiteConfig' in data) || (data.publicSiteConfig is map && data.publicSiteConfig.keys().size() <= 80));
     }
 
     function isValidPublicCatalog(data) {
@@ -580,11 +583,38 @@ service cloud.firestore {
         isValidStr(data.ownerId, 1, 128) &&
         data.company is map &&
         data.company.keys().size() <= 20 &&
-        (!('siteConfig' in data) || (data.siteConfig is map && data.siteConfig.keys().size() <= 65)) &&
+        (!('siteConfig' in data) || (data.siteConfig is map && data.siteConfig.keys().size() <= 80)) &&
         data.products is list && data.products.size() <= 200 &&
         data.solarSystems is list && data.solarSystems.size() <= 50 &&
         data.projects is list && data.projects.size() <= 40 &&
         isValidStr(data.publishedAt, 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicInquiry(data, inquiryId) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'name', 'phone', 'itemsSummary', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'phone', 'company', 'city', 'notes',
+          'itemsSummary', 'status', 'emailDelivered', 'emailProvider', 'createdAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == inquiryId &&
+        data.workspaceId == 'rawafid-main' &&
+        isValidStr(data.name, 2, 120) &&
+        isValidStr(data.phone, 7, 32) &&
+        isOptionalStr(data, 'company', 120) &&
+        isOptionalStr(data, 'city', 80) &&
+        isOptionalStr(data, 'notes', 800) &&
+        data.itemsSummary is list &&
+        data.itemsSummary.size() <= 25 &&
+        data.status in ['new', 'contacted', 'quoted', 'closed'] &&
+        (!('emailDelivered' in data) || data.emailDelivered is bool) &&
+        isOptionalStr(data, 'emailProvider', 40) &&
+        isOptionalStr(data, 'createdAtIso', 64) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -836,6 +866,24 @@ service cloud.firestore {
         isValidPublicCatalog(incoming()) &&
         hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
       allow delete: if false;
+    }
+
+    match /publicInquiries/{inquiryId} {
+      allow read: if hasWorkspaceAccess(existing().workspaceId, 'public-visitor');
+      allow create: if isValidId(inquiryId) &&
+        isValidPublicInquiry(incoming(), inquiryId) &&
+        incoming().status == 'new' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isValidId(inquiryId) &&
+        isValidPublicInquiry(incoming(), inquiryId) &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        hasWorkspaceAccess(existing().workspaceId, 'public-visitor');
+      allow delete: if isVerified() &&
+        hasWorkspaceAccess(existing().workspaceId, 'public-visitor');
     }
   }
 }

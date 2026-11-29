@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MaintenanceTicket, Product, Project, Supplier } from '../types';
 import {
   Package,
@@ -11,16 +11,16 @@ import {
   Truck,
   Trash2,
   Edit3,
-  Upload,
-  Sparkles,
+  Globe,
   LayoutGrid,
   List,
-  Image as ImageIcon,
   Loader2,
-  Link2,
+  CheckCircle2,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
+import { isSvgFallbackImage } from '../utils/imageCompress';
+import { autoFetchBestProductImage, ProductImageManager } from './ProductImageManager';
 
 interface InventoryViewProps {
   products: Product[];
@@ -46,67 +46,6 @@ const CATEGORY_LABELS: Record<Product['category'], string> = {
   mounting: 'هياكل تثبيت',
   accessories: 'ملحقات وأدوات فحص',
 };
-
-const MAX_IMAGE_DATA_URL_CHARS = 140000;
-
-async function compressImageDataUrlToMaxLength(
-  src: string,
-  initialMaxDim = 480,
-  maxChars = MAX_IMAGE_DATA_URL_CHARS
-): Promise<string> {
-  if (!src.startsWith('data:image/')) return src;
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onerror = () => resolve(src);
-    img.onload = () => {
-      const dims = [initialMaxDim, 360, 280, 220];
-      const qualities = [0.82, 0.68, 0.54, 0.42];
-      let best = src;
-      for (const dim of dims) {
-        const scale = Math.min(1, dim / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(best);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        for (const q of qualities) {
-          const webp = canvas.toDataURL('image/webp', q);
-          best = webp.length <= best.length ? webp : best;
-          if (webp.length <= maxChars) {
-            resolve(webp);
-            return;
-          }
-          const jpeg = canvas.toDataURL('image/jpeg', q);
-          best = jpeg.length <= best.length ? jpeg : best;
-          if (jpeg.length <= maxChars) {
-            resolve(jpeg);
-            return;
-          }
-        }
-      }
-      resolve(best);
-    };
-    img.src = src;
-  });
-}
-
-async function resizeImageFileToDataUrl(file: File, maxDim = 480): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('تعذر قراءة الملف'));
-    reader.onload = () => {
-      const src = reader.result as string;
-      void compressImageDataUrlToMaxLength(src, maxDim, MAX_IMAGE_DATA_URL_CHARS).then(resolve);
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
   products,
@@ -142,10 +81,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [newSerialInput, setNewSerialInput] = useState('');
   const [serialError, setSerialError] = useState<string | null>(null);
 
-  const [isGeneratingAi, setIsGeneratingAi] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [aiSuccess, setAiSuccess] = useState<string | null>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [bulkFetchStatus, setBulkFetchStatus] = useState<{
+    running: boolean;
+    done: number;
+    total: number;
+    message?: string;
+  }>({ running: false, done: 0, total: 0 });
 
   const [formState, setFormState] = useState({
     name: '',
@@ -162,6 +103,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     supplierName: suppliers[0]?.name || 'وكيل Jinko المعتمد - الخليل',
     supplierPriceDisplay: 380,
     imageUrl: '',
+    thumbnailUrl: '' as string | undefined,
+    galleryImages: [] as string[],
   });
 
   const categories = [
@@ -196,10 +139,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   );
   const lowStockCount = products.filter((p) => p.stockQty <= p.minLimit).length;
 
+  const missingImagesList = products.filter(
+    (p) => !p.imageUrl || isSvgFallbackImage(p.imageUrl)
+  );
+
   const openAddModal = () => {
     setEditingProduct(null);
-    setAiError(null);
-    setAiSuccess(null);
     setFormState({
       name: '',
       sku: '',
@@ -215,14 +160,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       supplierName: suppliers[0]?.name || 'وكيل Jinko المعتمد - الخليل',
       supplierPriceDisplay: convertFromIls(380),
       imageUrl: '',
+      thumbnailUrl: undefined,
+      galleryImages: [],
     });
     setIsFormModalOpen(true);
   };
 
   const openEditModal = (prod: Product) => {
     setEditingProduct(prod);
-    setAiError(null);
-    setAiSuccess(null);
     setFormState({
       name: prod.name,
       sku: prod.sku || '',
@@ -238,62 +183,60 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       supplierName: prod.supplierName,
       supplierPriceDisplay: convertFromIls(prod.supplierPrice || prod.costPrice),
       imageUrl: prod.imageUrl || '',
+      thumbnailUrl: prod.thumbnailUrl,
+      galleryImages: Array.isArray(prod.galleryImages) ? prod.galleryImages : [],
     });
     setIsFormModalOpen(true);
   };
 
-  const handleUploadImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const dataUrl = await resizeImageFileToDataUrl(file);
-      setFormState((prev) => ({ ...prev, imageUrl: dataUrl }));
-      setAiError(null);
-    } catch {
-      setAiError('تعذر معالجة ملف الصورة المرفوع.');
-    }
-  };
-
-  const handleGenerateAiImage = async () => {
-    if (!formState.name.trim()) {
-      setAiError('أدخل اسم الصنف أولاً ليتمكن الذكاء الاصطناعي من رسم صورة دقيقة له.');
+  const handleBulkAutoFetchImages = async () => {
+    if (!onUpdateProduct || bulkFetchStatus.running) return;
+    const targets = missingImagesList.slice(0, 20);
+    if (targets.length === 0) {
+      setBulkFetchStatus({
+        running: false,
+        done: 0,
+        total: 0,
+        message: 'جميع المنتجات تمتلك صوراً مخصصة بالفعل.',
+      });
       return;
     }
-    setIsGeneratingAi(true);
-    setAiError(null);
-    setAiSuccess(null);
-    try {
-      const response = await fetch('/api/ai/generate-product-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: formState.name,
-          category: formState.category,
-          brand: formState.brand,
-          model: formState.model,
-          specs: formState.specs,
-        }),
+
+    setBulkFetchStatus({ running: true, done: 0, total: targets.length });
+    let matchedCount = 0;
+
+    for (let i = 0; i < targets.length; i += 1) {
+      const prod = targets[i];
+      const fetched = await autoFetchBestProductImage({
+        name: prod.name,
+        brand: prod.brand,
+        model: prod.model,
+        category: prod.category,
       });
-      const data = await response.json();
-      if (!response.ok || !data.imageUrl) {
-        throw new Error(data.error || 'تعذر توليد الصورة عبر الخادم');
+      if (fetched.matchedOnline) {
+        matchedCount += 1;
+        const existingGallery = Array.isArray(prod.galleryImages)
+          ? prod.galleryImages.filter((g) => !isSvgFallbackImage(g))
+          : [];
+        onUpdateProduct({
+          ...prod,
+          imageUrl: fetched.imageUrl,
+          thumbnailUrl: fetched.thumbnailUrl,
+          galleryImages: Array.from(new Set([fetched.imageUrl, ...existingGallery])).slice(0, 6),
+        });
       }
-      const optimizedUrl = await compressImageDataUrlToMaxLength(
-        String(data.imageUrl),
-        480,
-        MAX_IMAGE_DATA_URL_CHARS
-      );
-      setFormState((prev) => ({
-        ...prev,
-        imageUrl: optimizedUrl,
-        specs: prev.specs.trim() ? prev.specs : data.suggestedSpecs || prev.specs,
-      }));
-      setAiSuccess('تم توليد صورة المنتج بالذكاء الاصطناعي المجاني وضغطها للحفظ السحابي بنجاح.');
-    } catch (err: any) {
-      setAiError(err?.message || 'تعذر الاتصال بخدمة الذكاء الاصطناعي المجانية.');
-    } finally {
-      setIsGeneratingAi(false);
+      setBulkFetchStatus({ running: true, done: i + 1, total: targets.length });
     }
+
+    setBulkFetchStatus({
+      running: false,
+      done: targets.length,
+      total: targets.length,
+      message:
+        matchedCount > 0
+          ? `تم جلب وتحديث صور حقيقية لـ ${matchedCount} منتج تلقائياً من الإنترنت.`
+          : 'لم تُعثر نتائج إنترنت جديدة؛ تبقى الصور الافتراضية الاحترافية للفئة فعّالة ويمكنك التوليد بالذكاء.',
+    });
   };
 
   const handleSaveProduct = (e: React.FormEvent) => {
@@ -304,6 +247,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const resolvedImg =
       formState.imageUrl.trim() ||
       getCategoryFallbackImage(formState.category, formState.brand || formState.name);
+    const cleanGallery = Array.isArray(formState.galleryImages)
+      ? formState.galleryImages.filter((g) => Boolean(g) && !isSvgFallbackImage(g)).slice(0, 6)
+      : [];
 
     if (editingProduct && onUpdateProduct) {
       onUpdateProduct({
@@ -322,6 +268,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         unit: formState.unit,
         supplierName: formState.supplierName,
         imageUrl: resolvedImg,
+        thumbnailUrl: formState.thumbnailUrl || undefined,
+        galleryImages: cleanGallery,
       });
     } else {
       const created: Product = {
@@ -341,6 +289,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         serialNumbers: [`SN-${Math.floor(Math.random() * 89999 + 10000)}`],
         supplierName: formState.supplierName,
         imageUrl: resolvedImg,
+        thumbnailUrl: formState.thumbnailUrl || undefined,
+        galleryImages: cleanGallery,
       };
       onAddProduct(created);
     }
@@ -404,6 +354,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <span className="text-slate-400">قيمة المخزون (التكلفة): </span>
             <span className="font-mono font-bold text-emerald-400">{formatMoney(totalInventoryCostValue)}</span>
           </div>
+          {onUpdateProduct && missingImagesList.length > 0 && (
+            <button
+              type="button"
+              disabled={bulkFetchStatus.running}
+              onClick={handleBulkAutoFetchImages}
+              className="px-3.5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {bulkFetchStatus.running ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Globe className="w-4 h-4" />
+              )}
+              {bulkFetchStatus.running
+                ? `جاري جلب الصور (${bulkFetchStatus.done}/${bulkFetchStatus.total})...`
+                : `جلب صور تلقائية (${missingImagesList.length})`}
+            </button>
+          )}
           <button
             onClick={openAddModal}
             className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-2"
@@ -413,6 +380,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </button>
         </div>
       </div>
+
+      {bulkFetchStatus.message && (
+        <div className="bg-sky-500/10 border border-sky-500/35 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-sky-200">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
+            <span>{bulkFetchStatus.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBulkFetchStatus((s) => ({ ...s, message: undefined }))}
+            className="text-slate-400 hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filters, Low-Stock Toggle, View Switcher & Search */}
       <div className="flex flex-col gap-3 bg-slate-900/80 p-4 rounded-2xl border border-slate-800">
@@ -507,7 +490,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {filteredProducts.map((prod) => {
             const isLow = prod.stockQty <= prod.minLimit;
-            const imgSrc = prod.imageUrl || getCategoryFallbackImage(prod.category, prod.brand || prod.name);
+            const fallbackThumb = getCategoryFallbackImage(prod.category, prod.brand || prod.name);
+            const imgSrc = prod.thumbnailUrl || prod.imageUrl || fallbackThumb;
+            const galleryCount = Array.isArray(prod.galleryImages) ? prod.galleryImages.length : 0;
             const isBelowCost = settings.showPriceWarnings && prod.sellingPrice < (prod.supplierPrice || prod.costPrice);
 
             return (
@@ -517,10 +502,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               >
                 <div>
                   <div className="relative h-36 bg-slate-950 border-b border-slate-800 overflow-hidden flex items-center justify-center">
-                    <img src={imgSrc} alt={prod.name} className="w-full h-full object-cover" />
+                    <img
+                      src={imgSrc}
+                      alt={prod.name}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        if (e.currentTarget.src !== fallbackThumb) e.currentTarget.src = fallbackThumb;
+                      }}
+                      className="w-full h-full object-cover"
+                    />
                     <span className="absolute top-2 right-2 text-[10px] font-bold px-2 py-0.5 rounded bg-slate-950/85 text-amber-400 border border-amber-500/30">
                       {CATEGORY_LABELS[prod.category] || prod.category}
                     </span>
+                    {galleryCount > 1 && (
+                      <span className="absolute bottom-2 right-2 text-[10px] font-bold px-2 py-0.5 rounded bg-slate-950/85 text-sky-300 border border-sky-500/35">
+                        +{galleryCount} صور
+                      </span>
+                    )}
                     {prod.sku && (
                       <span className="absolute bottom-2 left-2 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950/85 text-slate-300 border border-slate-700">
                         {prod.sku}
@@ -650,7 +648,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <tbody className="divide-y divide-slate-800/60">
                 {filteredProducts.map((prod) => {
                   const isLow = prod.stockQty <= prod.minLimit;
-                  const imgSrc = prod.imageUrl || getCategoryFallbackImage(prod.category, prod.brand || prod.name);
+                  const fallbackThumb = getCategoryFallbackImage(prod.category, prod.brand || prod.name);
+                  const imgSrc = prod.thumbnailUrl || prod.imageUrl || fallbackThumb;
                   return (
                     <tr key={prod.id} className="hover:bg-slate-800/40 transition">
                       <td className="px-4 py-3.5">
@@ -658,6 +657,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <img
                             src={imgSrc}
                             alt={prod.name}
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              if (e.currentTarget.src !== fallbackThumb) e.currentTarget.src = fallbackThumb;
+                            }}
                             className="w-14 h-11 rounded-lg object-cover border border-slate-700 bg-slate-950 shrink-0"
                           />
                           <div>
@@ -910,67 +913,31 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveProduct} className="space-y-4 text-xs">
-              {/* Image Picker & Free AI Generator */}
-              <div className="bg-slate-950/70 p-4 rounded-xl border border-slate-800 flex flex-col sm:flex-row gap-4 items-center">
-                <div className="w-36 h-28 rounded-xl bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
-                  {formState.imageUrl ? (
-                    <img src={formState.imageUrl} alt="معاينة الصنف" className="w-full h-full object-cover" />
-                  ) : (
-                    <div className="text-center text-slate-500 p-2 flex flex-col items-center gap-1">
-                      <ImageIcon className="w-6 h-6" />
-                      <span className="text-[10px]">معاينة الصورة</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex-1 w-full space-y-2.5">
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => imageInputRef.current?.click()}
-                      className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center gap-1.5 border border-slate-700 transition"
-                    >
-                      <Upload className="w-3.5 h-3.5 text-amber-400" />
-                      رفع صورة من الجهاز
-                    </button>
-                    <input
-                      ref={imageInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleUploadImage}
-                      className="hidden"
-                    />
-
-                    <button
-                      type="button"
-                      disabled={isGeneratingAi}
-                      onClick={handleGenerateAiImage}
-                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:opacity-95 disabled:opacity-60 text-slate-950 font-bold flex items-center gap-1.5 transition"
-                    >
-                      {isGeneratingAi ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
-                      )}
-                      {isGeneratingAi ? 'جاري التوليد بالذكاء الاصطناعي...' : 'توليد صورة بالذكاء الاصطناعي (AI مجاني)'}
-                    </button>
-                  </div>
-
-                  <div className="relative">
-                    <Link2 className="w-3.5 h-3.5 text-slate-500 absolute right-3 top-2.5" />
-                    <input
-                      type="text"
-                      value={formState.imageUrl}
-                      onChange={(e) => setFormState({ ...formState, imageUrl: e.target.value })}
-                      placeholder="أو الصق رابط صورة خارجي (https://...)"
-                      className="w-full bg-slate-900 border border-slate-700 rounded-xl pr-8 pl-3 py-2 text-white font-mono text-[11px] focus:outline-none"
-                    />
-                  </div>
-
-                  {aiError && <p className="text-[11px] text-red-400 font-semibold">{aiError}</p>}
-                  {aiSuccess && <p className="text-[11px] text-emerald-400 font-semibold">{aiSuccess}</p>}
-                </div>
-              </div>
+              {/* Multi-Source Image & Gallery Manager */}
+              <ProductImageManager
+                name={formState.name}
+                category={formState.category}
+                brand={formState.brand}
+                model={formState.model}
+                specs={formState.specs}
+                imageUrl={formState.imageUrl}
+                thumbnailUrl={formState.thumbnailUrl}
+                galleryImages={formState.galleryImages}
+                onChange={({ imageUrl, thumbnailUrl, galleryImages }) =>
+                  setFormState((prev) => ({
+                    ...prev,
+                    imageUrl,
+                    thumbnailUrl,
+                    galleryImages,
+                  }))
+                }
+                onSuggestedSpecs={(suggested) =>
+                  setFormState((prev) => ({
+                    ...prev,
+                    specs: prev.specs.trim() ? prev.specs : suggested,
+                  }))
+                }
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">

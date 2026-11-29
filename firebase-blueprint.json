@@ -88,6 +88,8 @@
         "supplierName": { "type": "string", "maxLength": 160 },
         "supplierPrice": { "type": "number" },
         "imageUrl": { "type": "string", "maxLength": 190000 },
+        "thumbnailUrl": { "type": "string", "maxLength": 50000 },
+        "galleryImages": { "type": "array", "maxItems": 6 },
         "specs": { "type": "string", "maxLength": 500 },
         "sku": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -574,6 +576,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "ownerId", "company", "products", "solarSystems", "projects", "publishedAt", "createdAt", "updatedAt"]
+    },
+    "PublicInquiry": {
+      "title": "PublicInquiry",
+      "description": "Visitor quote and inspection inquiry persisted centrally in Firestore for durable Vercel and multi-device delivery",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+        "company": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "itemsSummary": { "type": "array", "maxItems": 25 },
+        "status": { "type": "string", "enum": ["new", "contacted", "quoted", "closed"] },
+        "emailDelivered": { "type": "boolean" },
+        "emailProvider": { "type": "string", "maxLength": 40 },
+        "createdAtIso": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "name", "phone", "itemsSummary", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -676,6 +700,10 @@
     "/publicCatalog/{workspaceId}": {
       "schema": { "$ref": "#/entities/PublicCatalog" },
       "description": "Sanitized public website catalog projection synced from admin ERP"
+    },
+    "/publicInquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/PublicInquiry" },
+      "description": "Public quote and site-visit inquiries persisted centrally for workspace staff"
     }
   }
 }

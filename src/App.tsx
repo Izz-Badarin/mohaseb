@@ -302,7 +302,7 @@ function AppContent() {
     }
   };
 
-  const currentTheme = settings.theme || 'slate';
+  const currentTheme = settings.theme || 'light';
   const handleThemeChange = (theme: string) => {
     updateSettings({ theme });
   };

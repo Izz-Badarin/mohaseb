@@ -344,8 +344,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           type="button"
           onClick={() => {
             resetSettings();
-            onThemeChange('slate');
-            showNotice('تمت استعادة الإعدادات الافتراضية بنجاح (العملة الرسمية: الشيكل ₪).');
+            onThemeChange('light');
+            showNotice('تمت استعادة الإعدادات الافتراضية بنجاح (العملة الرسمية: الشيكل ₪ · المظهر النهاري).');
           }}
           className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold flex items-center gap-2 transition self-start sm:self-auto"
         >

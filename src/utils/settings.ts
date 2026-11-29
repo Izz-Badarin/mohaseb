@@ -32,7 +32,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showPriceWarnings: true,
   showEngineeringWarnings: true,
   convertDisplayByRate: true,
-  theme: 'slate',
+  theme: 'light',
   expiryAlertWindowDays: 30,
 };
 

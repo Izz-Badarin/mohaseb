@@ -25,11 +25,12 @@ const BOOTSTRAP_ADMIN_EMAILS = new Set([
   'eng.izzbadarin@gmail.com',
   '24040355@arab-board.education',
   'p8440@ppu.edu.ps',
+  'izzeldden2@gmail.com',
 ]);
 
 const PUBLIC_OFFICE_DEPT_LABELS = [
-  'قسم الهندسة والمبيعات — مكتب السموع',
   'قسم المشاريع والخدمة — مكتب دورا',
+  'قسم الهندسة والمبيعات — مكتب السموع',
 ];
 
 function getClientIp(req: Request): string {
@@ -136,6 +137,150 @@ function sanitizePromptSegment(input: string): string {
     .replace(/[^\p{L}\p{N}\s.,+\-/()]/gu, '')
     .trim()
     .slice(0, 120);
+}
+
+function sanitizeImageUrlServer(raw: unknown, maxChars: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (
+    trimmed.startsWith('/assets/') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('http://') ||
+    lower.startsWith('data:image/jpeg;') ||
+    lower.startsWith('data:image/jpg;') ||
+    lower.startsWith('data:image/png;') ||
+    lower.startsWith('data:image/webp;') ||
+    lower.startsWith('data:image/gif;') ||
+    lower.startsWith('data:image/svg+xml;')
+  ) {
+    return trimmed.slice(0, maxChars);
+  }
+  return undefined;
+}
+
+const CATEGORY_SEARCH_KEYWORDS: Record<string, string[]> = {
+  panels: ['photovoltaic solar panel', 'monocrystalline solar panel'],
+  inverters: ['solar power inverter', 'hybrid solar inverter'],
+  batteries: ['lithium battery energy storage', 'LiFePO4 battery pack'],
+  wind: ['wind turbine generator', 'wind power turbine'],
+  breakers: ['circuit breaker electrical', 'surge protection electrical'],
+  cables: ['solar power cable wire', 'electrical copper cable'],
+  mounting: ['solar panel mounting bracket', 'aluminum solar rail'],
+  accessories: ['MC4 solar connector', 'solar electrical tool'],
+};
+
+interface ImageSearchCandidate {
+  url: string;
+  thumbnailUrl: string;
+  title: string;
+  source: 'openverse' | 'wikimedia';
+}
+
+async function searchOpenverseImages(queryText: string): Promise<ImageSearchCandidate[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+  try {
+    const endpoint = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(queryText)}&page_size=8&mature=false`;
+    const resp = await fetch(endpoint, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Rawafid-ERP/1.0 (https://rawafid-energy.local)',
+      },
+    });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      results?: Array<{
+        url?: string;
+        thumbnail?: string;
+        title?: string;
+        width?: number;
+        height?: number;
+      }>;
+    };
+    const items = Array.isArray(data.results) ? data.results : [];
+    const out: ImageSearchCandidate[] = [];
+    for (const item of items) {
+      const mainUrl = typeof item.url === 'string' && item.url.startsWith('https://') ? item.url : '';
+      const thumbUrl =
+        typeof item.thumbnail === 'string' && item.thumbnail.startsWith('https://')
+          ? item.thumbnail
+          : mainUrl;
+      if (!mainUrl) continue;
+      if (/\.(svg|pdf|tif|tiff)$/i.test(mainUrl)) continue;
+      if (item.width && item.width < 220) continue;
+      out.push({
+        url: mainUrl.slice(0, 500),
+        thumbnailUrl: thumbUrl.slice(0, 500),
+        title: String(item.title || queryText).slice(0, 120),
+        source: 'openverse',
+      });
+    }
+    return out.slice(0, 6);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchWikimediaImages(queryText: string): Promise<ImageSearchCandidate[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+  try {
+    const endpoint =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
+      `&gsrsearch=${encodeURIComponent(queryText)}&gsrlimit=8&prop=imageinfo&iiprop=url|mime|size` +
+      `&iiurlwidth=640&format=json&origin=*`;
+    const resp = await fetch(endpoint, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Rawafid-ERP/1.0 (https://rawafid-energy.local)',
+      },
+    });
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            title?: string;
+            imageinfo?: Array<{
+              url?: string;
+              thumburl?: string;
+              mime?: string;
+              width?: number;
+              height?: number;
+            }>;
+          }
+        >;
+      };
+    };
+    const pages = data.query?.pages ? Object.values(data.query.pages) : [];
+    const out: ImageSearchCandidate[] = [];
+    for (const p of pages) {
+      const info = p.imageinfo?.[0];
+      if (!info) continue;
+      const mime = String(info.mime || '').toLowerCase();
+      if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(mime)) continue;
+      const chosenUrl = info.thumburl || info.url || '';
+      if (!chosenUrl.startsWith('https://')) continue;
+      out.push({
+        url: chosenUrl.slice(0, 500),
+        thumbnailUrl: (info.thumburl || chosenUrl).slice(0, 500),
+        title: String(p.title || queryText).replace(/^File:/i, '').slice(0, 120),
+        source: 'wikimedia',
+      });
+    }
+    return out.slice(0, 6);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchPollinationsImage(promptText: string): Promise<{ dataUrl: string; provider: string }> {
@@ -530,31 +675,46 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || !raw.company || !Array.isArray(raw.products)) {
     return null;
   }
-  const products = (raw.products as any[]).slice(0, 150).map((p) => ({
-    id: String(p?.id || '').slice(0, 80),
-    name: String(p?.name || '').slice(0, 180),
-    category: String(p?.category || 'accessories').slice(0, 40),
-    brand: String(p?.brand || '').slice(0, 80),
-    model: String(p?.model || '').slice(0, 100),
-    specs: typeof p?.specs === 'string' ? p.specs.slice(0, 320) : undefined,
-    unit: String(p?.unit || 'قطعة').slice(0, 30),
-    stockStatus: ['available', 'low', 'on_order'].includes(p?.stockStatus) ? p.stockStatus : 'available',
-    imageUrl: typeof p?.imageUrl === 'string' ? p.imageUrl.slice(0, 60000) : undefined,
-    sku: typeof p?.sku === 'string' ? p.sku.slice(0, 60) : undefined,
-  }));
+  const products = (raw.products as any[]).slice(0, 150).map((p) => {
+    const safeMain = sanitizeImageUrlServer(p?.imageUrl, 65000);
+    const safeThumb = sanitizeImageUrlServer(p?.thumbnailUrl, 24000);
+    const safeGallery = Array.isArray(p?.galleryImages)
+      ? p.galleryImages
+          .map((g: unknown) => sanitizeImageUrlServer(g, 65000))
+          .filter((g: string | undefined): g is string => Boolean(g))
+          .slice(0, 6)
+      : undefined;
+    return {
+      id: String(p?.id || '').slice(0, 80),
+      name: String(p?.name || '').slice(0, 180),
+      category: String(p?.category || 'accessories').slice(0, 40),
+      brand: String(p?.brand || '').slice(0, 80),
+      model: String(p?.model || '').slice(0, 100),
+      specs: typeof p?.specs === 'string' ? p.specs.slice(0, 320) : undefined,
+      unit: String(p?.unit || 'قطعة').slice(0, 30),
+      stockStatus: ['available', 'low', 'on_order'].includes(p?.stockStatus) ? p.stockStatus : 'available',
+      imageUrl: safeMain,
+      ...(safeThumb ? { thumbnailUrl: safeThumb } : {}),
+      ...(safeGallery && safeGallery.length > 0 ? { galleryImages: safeGallery } : {}),
+      sku: typeof p?.sku === 'string' ? p.sku.slice(0, 60) : undefined,
+    };
+  });
   const solarSystems = Array.isArray(raw.solarSystems)
-    ? raw.solarSystems.slice(0, 45).map((s: any) => ({
-        id: String(s?.id || '').slice(0, 80),
-        name: String(s?.name || '').slice(0, 180),
-        capacityKW: Math.max(0, Number(s?.capacityKW) || 0),
-        description: String(s?.description || '').slice(0, 450),
-        components: Array.isArray(s?.components)
-          ? s.components.slice(0, 15).map((c: any) => String(c || '').slice(0, 140))
-          : [],
-        warrantyYears: Math.max(1, Number(s?.warrantyYears) || 10),
-        targetAudience: ['سكني', 'تجاري', 'زراعي'].includes(s?.targetAudience) ? s.targetAudience : 'سكني',
-        ...(typeof s?.imageUrl === 'string' && s.imageUrl ? { imageUrl: s.imageUrl.slice(0, 75000) } : {}),
-      }))
+    ? raw.solarSystems.slice(0, 45).map((s: any) => {
+        const safeSysImg = sanitizeImageUrlServer(s?.imageUrl, 75000);
+        return {
+          id: String(s?.id || '').slice(0, 80),
+          name: String(s?.name || '').slice(0, 180),
+          capacityKW: Math.max(0, Number(s?.capacityKW) || 0),
+          description: String(s?.description || '').slice(0, 450),
+          components: Array.isArray(s?.components)
+            ? s.components.slice(0, 15).map((c: any) => String(c || '').slice(0, 140))
+            : [],
+          warrantyYears: Math.max(1, Number(s?.warrantyYears) || 10),
+          targetAudience: ['سكني', 'تجاري', 'زراعي'].includes(s?.targetAudience) ? s.targetAudience : 'سكني',
+          ...(safeSysImg ? { imageUrl: safeSysImg } : {}),
+        };
+      })
     : [];
   const projects = Array.isArray(raw.projects)
     ? raw.projects.slice(0, 24).map((pr: any) => ({
@@ -565,7 +725,10 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
           : 'installed',
         startDate: typeof pr?.startDate === 'string' ? pr.startDate.slice(0, 32) : undefined,
         sitePhotos: Array.isArray(pr?.sitePhotos)
-          ? pr.sitePhotos.slice(0, 3).map((img: any) => String(img || '').slice(0, 80000))
+          ? pr.sitePhotos
+              .slice(0, 3)
+              .map((img: any) => sanitizeImageUrlServer(img, 80000))
+              .filter((img: string | undefined): img is string => Boolean(img))
           : [],
         equipmentHighlights: Array.isArray(pr?.equipmentHighlights)
           ? pr.equipmentHighlights.slice(0, 6).map((m: any) => String(m || '').slice(0, 100))
@@ -584,16 +747,32 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
     agentsAr: String(c.agentsAr || '').slice(0, 180),
     agentsEn: String(c.agentsEn || '').slice(0, 180),
     managers: Array.isArray(c.managers)
-      ? c.managers.slice(0, 6).map((m: any, idx: number) => ({
-          name: PUBLIC_OFFICE_DEPT_LABELS[idx] || `قسم الاستشارات والمشاريع ${idx + 1}`,
-          phone: String(m?.phone || '').slice(0, 30),
-        }))
+      ? [...c.managers]
+          .sort((a: any, b: any) => {
+            const aPrimary = String(a?.phone || '').includes('0599973304') ? 0 : 1;
+            const bPrimary = String(b?.phone || '').includes('0599973304') ? 0 : 1;
+            return aPrimary - bPrimary;
+          })
+          .slice(0, 6)
+          .map((m: any, idx: number) => {
+            const phone = String(m?.phone || '').slice(0, 30);
+            const digits = phone.replace(/[^\d]/g, '');
+            const label = digits.includes('0599973304')
+              ? 'قسم المشاريع والخدمة — مكتب دورا'
+              : digits.includes('0594345464')
+                ? 'قسم الهندسة والمبيعات — مكتب السموع'
+                : PUBLIC_OFFICE_DEPT_LABELS[idx] || `قسم الاستشارات والمشاريع ${idx + 1}`;
+            return {
+              name: label,
+              phone,
+            };
+          })
       : [],
-    logoDataUrl: typeof c.logoDataUrl === 'string' ? c.logoDataUrl.slice(0, 150000) : undefined,
+    logoDataUrl: sanitizeImageUrlServer(c.logoDataUrl, 150000),
     officialCurrency: ['ILS', 'USD', 'JOD'].includes(c.officialCurrency) ? c.officialCurrency : 'ILS',
     ilsPerUsd: Number(c.ilsPerUsd) > 0 ? Number(c.ilsPerUsd) : 3.65,
     ilsPerJod: Number(c.ilsPerJod) > 0 ? Number(c.ilsPerJod) : 5.15,
-    theme: typeof c.theme === 'string' ? c.theme.slice(0, 40) : 'rawafid',
+    theme: typeof c.theme === 'string' ? c.theme.slice(0, 40) : 'light',
   };
 
   let siteConfig: Record<string, unknown> | undefined;
@@ -601,7 +780,7 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
     const { inquiryEmails: _stripPrivateEmails, ...restSite } = raw.siteConfig as Record<string, any>;
     siteConfig = {
       ...restSite,
-      heroImageUrl: typeof restSite.heroImageUrl === 'string' ? restSite.heroImageUrl.slice(0, 140000) : '',
+      heroImageUrl: sanitizeImageUrlServer(restSite.heroImageUrl, 140000) || '',
     };
   }
 
@@ -740,6 +919,7 @@ async function startServer() {
 
       const record = {
         ...baseRecord,
+        status: 'new',
         emailDelivered: emailResult.delivered,
         emailProvider: emailResult.provider,
         ...(emailResult.error ? { emailError: emailResult.error } : {}),
@@ -749,10 +929,86 @@ async function startServer() {
       const list = readPersistedInquiries();
       list.unshift(record);
       fs.writeFileSync(PUBLIC_INQUIRIES_FILE, JSON.stringify(list.slice(0, 200)), 'utf8');
-      res.json({ ok: true, id, emailDelivered: emailResult.delivered });
+      res.json({
+        ok: true,
+        id,
+        emailDelivered: emailResult.delivered,
+        emailProvider: emailResult.provider,
+      });
     } catch (err) {
       console.error('Public inquiry save failed:', err);
       res.status(500).json({ error: 'تعذر حفظ الطلب على الخادم.' });
+    }
+  });
+
+  app.patch('/api/public-inquiries/:id', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const member = await verifyAuthorizedMember(token);
+    if (!member) {
+      res.status(401).json({ error: 'مطلوب تسجيل دخول إداري مخوّل.' });
+      return;
+    }
+    const targetId = String(req.params.id || '').slice(0, 80);
+    const status = String(req.body?.status || '').trim();
+    if (!['new', 'contacted', 'quoted', 'closed'].includes(status)) {
+      res.status(400).json({ error: 'حالة الطلب غير صالحة.' });
+      return;
+    }
+    const list = readPersistedInquiries();
+    const updated = list.map((item) => (item.id === targetId ? { ...item, status } : item));
+    ensureCacheDir();
+    fs.writeFileSync(PUBLIC_INQUIRIES_FILE, JSON.stringify(updated), 'utf8');
+    res.json({ ok: true });
+  });
+
+  app.post('/api/products/search-image', async (req: Request, res: Response) => {
+    try {
+      const name = typeof req.body?.name === 'string' ? sanitizePromptSegment(req.body.name) : '';
+      const brand = typeof req.body?.brand === 'string' ? sanitizePromptSegment(req.body.brand) : '';
+      const model = typeof req.body?.model === 'string' ? sanitizePromptSegment(req.body.model) : '';
+      const categoryKey =
+        typeof req.body?.category === 'string' ? req.body.category.trim().toLowerCase() : 'accessories';
+
+      const fallbackTerms = CATEGORY_SEARCH_KEYWORDS[categoryKey] || CATEGORY_SEARCH_KEYWORDS.accessories;
+      const englishTokens = [brand, model, fallbackTerms[0]]
+        .filter((s) => s && /[a-zA-Z0-9]/.test(s))
+        .join(' ')
+        .trim();
+      const primaryQuery = englishTokens || fallbackTerms[0];
+      const secondaryQuery = fallbackTerms[1] || fallbackTerms[0];
+
+      const [openverseMain, wikiMain] = await Promise.all([
+        searchOpenverseImages(primaryQuery),
+        searchWikimediaImages(primaryQuery),
+      ]);
+
+      let combined = [...openverseMain, ...wikiMain];
+      if (combined.length < 3 && secondaryQuery !== primaryQuery) {
+        const [openverseFallback, wikiFallback] = await Promise.all([
+          searchOpenverseImages(secondaryQuery),
+          searchWikimediaImages(secondaryQuery),
+        ]);
+        combined = [...combined, ...openverseFallback, ...wikiFallback];
+      }
+
+      const seen = new Set<string>();
+      const deduped: ImageSearchCandidate[] = [];
+      for (const item of combined) {
+        if (!item.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        deduped.push(item);
+        if (deduped.length >= 8) break;
+      }
+
+      res.json({
+        ok: true,
+        query: name ? `${name} (${primaryQuery})` : primaryQuery,
+        candidates: deduped,
+      });
+    } catch (err) {
+      console.error('Product internet image search failed:', err);
+      res.status(500).json({ error: 'تعذر البحث عن صور المنتج عبر الإنترنت.' });
     }
   });
 
