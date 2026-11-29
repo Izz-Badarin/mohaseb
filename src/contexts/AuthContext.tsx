@@ -481,11 +481,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { ok: false, details: ['البريد الإلكتروني للمستخدم غير موثق (emailVerified = false).'] };
     }
     const bootstrap = isBootstrapAdminEmail(current.email);
-    const targetRole: Exclude<UserRole, 'pending'> = bootstrap
-      ? 'admin'
-      : profile?.role && profile.role !== 'pending'
-        ? profile.role
-        : 'admin';
+    if (!bootstrap) {
+      return { ok: false, details: ['إصلاح عضوية rawafid-main محصور بحساب Bootstrap Admin موثق؛ لم يتم منح دور جديد.'] };
+    }
     const targetName = (
       profile?.displayName ||
       current.displayName ||
@@ -591,55 +589,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       details.push(`تعذر تهيئة workspaces/rawafid-main: ${err?.code || err?.message || 'permission-denied'}`);
     }
 
-    let memberOperation = 'read';
+    const memberPath = `workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`;
+    const mRef = doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', current.uid);
+    let existingMember: Record<string, any> | null = null;
+    let membershipReadSucceeded = false;
     try {
-      const mRef = doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', current.uid);
       const mSnap = await getDoc(mRef);
-      recordFirebaseRead(`workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, 'read');
-      if (!mSnap.exists()) {
-        memberOperation = 'create';
-        await setDoc(mRef, {
-          uid: current.uid,
-          workspaceId: SHARED_WORKSPACE_ID,
-          email: (current.email || '').slice(0, 200),
-          displayName: targetName,
-          role: targetRole,
-          status: 'active',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, 'create');
-        details.push('تم إنشاء عضوية workspaces/rawafid-main/members/{uid} بنجاح.');
-      } else if (bootstrap) {
-        const existing = mSnap.data();
-        memberOperation = 'update';
-        await setDoc(mRef, {
-          uid: current.uid,
-          workspaceId: SHARED_WORKSPACE_ID,
-          email: (current.email || '').toLowerCase().slice(0, 200),
-          displayName: targetName,
-          role: 'admin',
-          status: 'active',
-          createdAt: existing?.createdAt instanceof Timestamp ? existing.createdAt : serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, 'update');
-        details.push('تمت إعادة بناء عضوية Bootstrap Admin في rawafid-main.');
-      } else {
-        memberOperation = 'update';
-        await updateDoc(mRef, {
-          role: targetRole,
-          status: 'active',
-          displayName: targetName,
-          updatedAt: serverTimestamp(),
-        });
-        recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, 'update');
-        details.push('تم تحديث عضوية workspaces/rawafid-main/members/{uid} بنجاح.');
-      }
+      membershipReadSucceeded = true;
+      recordFirebaseRead(memberPath, 'read');
+      if (mSnap.exists()) existingMember = mSnap.data() as Record<string, any>;
     } catch (err: any) {
-      recordFirebaseError({ operation: memberOperation, path: `workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, error: err });
+      recordFirebaseError({ operation: 'get', path: memberPath, error: err });
+      details.push(`تعذرت قراءة العضوية مباشرة (${err?.code || 'read-error'})؛ سأحاول إصلاحاً كاملاً بحساب Bootstrap دون الاعتماد على قيمها القديمة.`);
+    }
+
+    let memberOperation = membershipReadSucceeded ? (existingMember ? 'update' : 'create') : 'write';
+    try {
+      await setDoc(mRef, {
+        uid: current.uid,
+        workspaceId: SHARED_WORKSPACE_ID,
+        email: (current.email || '').toLowerCase().slice(0, 200),
+        displayName: targetName,
+        role: 'admin',
+        status: 'active',
+        createdAt: existingMember?.createdAt instanceof Timestamp ? existingMember.createdAt : serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      recordFirebaseWrite(memberPath, memberOperation);
+      details.push(existingMember
+        ? 'أُعيد بناء العضوية بحقول القواعد المسموحة، مع status=active وrole=admin وworkspaceId=rawafid-main.'
+        : membershipReadSucceeded
+          ? 'أُنشئ مستند العضوية الكامل بحقول القواعد المطلوبة.'
+          : 'نجحت محاولة إعادة بناء العضوية دون قراءة المستند السابق؛ راجع فحص القراءة بعد الإصلاح.');
+    } catch (err: any) {
+      recordFirebaseError({ operation: memberOperation, path: memberPath, error: err });
       allOk = false;
-      details.push(`تعذر تهيئة عضوية rawafid-main: ${err?.code || err?.message || 'permission-denied'}`);
+      details.push(`تعذر إنشاء/تحديث العضوية: ${err?.code || err?.message || 'permission-denied'}. لا يستطيع العميل تجاوز Rules المنشورة.`);
     }
 
     return { ok: allOk, details };

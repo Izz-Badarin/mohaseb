@@ -197,7 +197,8 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
       const preflight = [
         `Auth: ${before.auth.signedIn ? `signed-in ${before.auth.uid}` : 'signed out'} · emailVerified=${before.auth.emailVerified} · bootstrap=${before.auth.isBootstrapAdmin}`,
         `Workspace ${before.workspace.expectedWorkspaceId}: ${before.workspaceDocCheck.status}`,
-        `Membership: status=${member.status ?? '(missing)'} · role=${member.role ?? '(missing)'} · uid=${member.uid ?? '(missing)'} · email=${member.email ?? '(missing)'}`,
+        `users/${before.auth.uid}: role=${before.userDocCheck.data?.role ?? '(missing/unreadable)'} · workspaceId=${before.userDocCheck.data?.workspaceId ?? '(missing/unreadable)'}`,
+        `Membership: status=${member.status ?? '(missing/unreadable)'} · role=${member.role ?? '(missing)'} · uid=${member.uid ?? '(missing)'} · email=${member.email ?? '(missing)'}`,
         `Local hasWorkspaceAccess projection: ${before.membershipRuleEvaluation.workspaceAccessPasses === null ? 'unknown' : before.membershipRuleEvaluation.workspaceAccessPasses ? 'pass' : 'fail'}`,
         `Local appSettings access gate: ${before.membershipRuleEvaluation.appSettingsAccessGatePasses === null ? 'unknown' : before.membershipRuleEvaluation.appSettingsAccessGatePasses ? 'pass' : 'fail'}; schema/envelope still require a separate write test.`,
       ];
@@ -315,6 +316,19 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
     ) || null;
   const getUnclassifiedWrite = (collectionId: string) =>
     telemetry.operationLog.find((entry) => entry.collection === collectionId && entry.operation.toLowerCase() === 'write') || null;
+  const unreadable = (result: DiagnosticOpResult) => result.status === 'denied' || result.status === 'error';
+  const presenceFlag = (result: DiagnosticOpResult): boolean | null => unreadable(result) ? null : result.exists === true;
+  const memberFieldFlag = (result: DiagnosticOpResult, field: string): boolean | null => {
+    if (unreadable(result)) return null;
+    if (result.exists !== true) return false;
+    return result.data?.[field] === true;
+  };
+  const displayMembershipValue = (result: DiagnosticOpResult, field: string): string => {
+    if (unreadable(result)) return '(unreadable)';
+    if (result.exists !== true) return '(membership document missing)';
+    const value = result.data?.[field];
+    return value === null || value === undefined ? '(field missing)' : String(value);
+  };
 
   return (
     <div className="space-y-5">
@@ -358,7 +372,7 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition"
           >
             {repairing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
-            <span>تحليل وإصلاح الصلاحيات</span>
+            <span>Membership Repair Tool · تحليل وإصلاح العضوية</span>
           </button>
 
           {report && (
@@ -765,35 +779,43 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-[10px]">
                   {[
-                    ['User Found', report.userDocCheck.exists === true],
-                    ['Workspace Found', report.workspaceDocCheck.exists === true],
-                    ['Membership Found', report.membershipDocCheck.exists === true],
+                    ['User Found', presenceFlag(report.userDocCheck)],
+                    ['Workspace Found', presenceFlag(report.workspaceDocCheck)],
+                    ['Membership Found', presenceFlag(report.membershipDocCheck)],
                     ['Email Verified', report.auth.emailVerified],
-                    ['Member UID matches Auth (integrity)', report.membershipDocCheck.data?.uidMatchesAuth === true],
-                    ['Member email matches Auth (informational)', report.membershipDocCheck.data?.emailMatchesAuth === true],
-                    ['Status Active', report.membershipDocCheck.data?.statusActive === true],
-                    ['Role Authorized', report.membershipDocCheck.data?.roleAuthorized === true],
-                    ['Workspace Matches', report.membershipDocCheck.data?.workspaceMatches === true],
+                    ['Member UID matches Auth (integrity)', memberFieldFlag(report.membershipDocCheck, 'uidMatchesAuth')],
+                    ['Member email matches Auth (informational)', memberFieldFlag(report.membershipDocCheck, 'emailMatchesAuth')],
+                    ['Status Active', memberFieldFlag(report.membershipDocCheck, 'statusActive')],
+                    ['Role Authorized', memberFieldFlag(report.membershipDocCheck, 'roleAuthorized')],
+                    ['Workspace Matches', memberFieldFlag(report.membershipDocCheck, 'workspaceMatches')],
                   ].map(([label, pass]) => (
-                    <div key={String(label)} className={`rounded-md px-2 py-1.5 border ${pass ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-200' : 'border-red-500/20 bg-red-500/10 text-red-200'}`}>
-                      {pass ? '✅' : '❌'} {String(label)}
+                    <div key={String(label)} className={`rounded-md px-2 py-1.5 border ${pass === null ? 'border-amber-500/20 bg-amber-500/10 text-amber-200' : pass ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-200' : 'border-red-500/20 bg-red-500/10 text-red-200'}`}>
+                      {pass === null ? '⚠️ غير معلوم' : pass ? '✅' : '❌'} {String(label)}
                     </div>
                   ))}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] text-slate-200">
                   {[
-                    ['Current Membership Status', report.membershipDocCheck.data?.status],
-                    ['Current Role', report.membershipDocCheck.data?.role],
-                    ['Current Workspace', report.membershipDocCheck.data?.workspaceId],
-                    ['Current Member Email', report.membershipDocCheck.data?.email],
-                    ['Current Member UID', report.membershipDocCheck.data?.uid],
-                    ['approved (not used by current access predicates)', report.membershipDocCheck.data?.approved],
-                    ['active (not used; rules check status)', report.membershipDocCheck.data?.active],
+                    ['Current Membership Status', displayMembershipValue(report.membershipDocCheck, 'status')],
+                    ['Current Role', displayMembershipValue(report.membershipDocCheck, 'role')],
+                    ['Current Workspace', displayMembershipValue(report.membershipDocCheck, 'workspaceId')],
+                    ['Current Member Email', displayMembershipValue(report.membershipDocCheck, 'email')],
+                    ['Current Member UID', displayMembershipValue(report.membershipDocCheck, 'uid')],
+                    ['approved (not used by current access predicates)', displayMembershipValue(report.membershipDocCheck, 'approved')],
+                    ['active (not used; rules check status)', displayMembershipValue(report.membershipDocCheck, 'active')],
                   ].map(([label, value]) => (
                     <div key={String(label)} className="rounded-md bg-slate-950/60 px-2 py-1.5 break-all">
                       <span className="text-slate-400">{String(label)}:</span> {value === null || value === undefined ? '(field missing)' : String(value)}
                     </div>
                   ))}
+                </div>
+                <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-2 text-[10px] leading-relaxed text-slate-200 space-y-1">
+                  <div className="font-bold text-purple-200">Membership Repair Tool · Schema check against isValidWorkspaceMember()</div>
+                  <div>نتيجة البنية: {report.membershipDocCheck.status === 'denied' || report.membershipDocCheck.status === 'error' ? 'غير محسومة؛ لا يمكن قراءة المستند' : report.membershipDocCheck.exists !== true ? 'لا يوجد مستند ليتحقق من بنيته' : report.membershipDocCheck.data?.schemaValid === true ? '✅ الحقول سليمة' : '❌ البنية ناقصة أو تحتوي حقولاً غير مسموحة'}.</div>
+                  <div>Missing fields: {Array.isArray(report.membershipDocCheck.data?.missingFields) && report.membershipDocCheck.data!.missingFields!.length ? (report.membershipDocCheck.data!.missingFields as string[]).join(', ') : report.membershipDocCheck.exists === true ? 'none' : 'unknown'}.</div>
+                  <div>Invalid values: {Array.isArray(report.membershipDocCheck.data?.invalidFields) && report.membershipDocCheck.data!.invalidFields!.length ? (report.membershipDocCheck.data!.invalidFields as string[]).join(', ') : report.membershipDocCheck.exists === true ? 'none' : 'unknown'}.</div>
+                  <div>Unexpected fields (not allowed on membership writes): {Array.isArray(report.membershipDocCheck.data?.unexpectedFields) && report.membershipDocCheck.data!.unexpectedFields!.length ? (report.membershipDocCheck.data!.unexpectedFields as string[]).join(', ') : report.membershipDocCheck.exists === true ? 'none' : 'unknown'}.</div>
+                  <div>Rules require field names <code>uid</code> and <code>email</code>, not aliases <code>memberUid</code>/<code>memberEmail</code>. Exact required keys are uid, workspaceId, email, displayName, role, status, createdAt, updatedAt. Optional keys are not permitted by the current member validator; in particular <code>approved</code> and boolean <code>active</code> are not rule inputs and cause validator rejection if present during a member write.</div>
                 </div>
                 <div className="rounded-lg bg-slate-950/60 p-2 text-[10px] leading-relaxed text-slate-300 space-y-1">
                   <div>Membership predicate <code>hasWorkspaceMembership</code>: {report.membershipRuleEvaluation.membershipPredicatePasses === null ? 'غير محسوم (تعذر قراءة المستند)' : report.membershipRuleEvaluation.membershipPredicatePasses ? '✅ Pass' : '❌ Fail'}.</div>
