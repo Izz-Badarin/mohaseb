@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -148,7 +149,7 @@ export function sanitizeId(raw: string): string {
   return cleaned || `doc-${Date.now()}`;
 }
 
-function stripUndefinedDeep<T>(value: T): T {
+export function stripUndefinedDeep<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((v) => stripUndefinedDeep(v)) as unknown as T;
   }
@@ -497,18 +498,27 @@ export async function saveWorkspaceSettings(
   const settingsRef = doc(db, 'appSettings', workspaceId);
   let docExists = false;
   let meta = docMetaCache.get(cacheKey);
-  try {
-    const existingSnap = await getDoc(settingsRef);
-    if (existingSnap.exists()) {
-      docExists = true;
-      const d = existingSnap.data() as Record<string, any>;
-      if (d.ownerId && d.createdAt instanceof Timestamp) {
-        meta = { ownerId: d.ownerId, createdAt: d.createdAt };
-        docMetaCache.set(cacheKey, meta);
+  if (!meta) {
+    try {
+      let existingSnap;
+      try {
+        existingSnap = await getDocFromServer(settingsRef);
+      } catch {
+        existingSnap = await getDoc(settingsRef);
       }
+      if (existingSnap.exists()) {
+        docExists = true;
+        const d = existingSnap.data() as Record<string, any>;
+        if (d.ownerId && d.createdAt instanceof Timestamp) {
+          meta = { ownerId: d.ownerId, createdAt: d.createdAt };
+          docMetaCache.set(cacheKey, meta);
+        }
+      }
+    } catch {
+      // Fall through to cached meta or create path
     }
-  } catch {
-    // Fall through to cached meta or create path
+  } else {
+    docExists = true;
   }
 
   const clean: Record<string, any> = {};
@@ -520,12 +530,24 @@ export async function saveWorkspaceSettings(
     typeof clean.companyNameAr === 'string' && clean.companyNameAr.trim().length > 0
       ? clean.companyNameAr.trim().slice(0, 160)
       : 'الروافد لحلول الطاقة البديلة';
+  if (typeof clean.companyNameEn === 'string') clean.companyNameEn = clean.companyNameEn.slice(0, 160);
+  if (typeof clean.taglineAr === 'string') clean.taglineAr = clean.taglineAr.slice(0, 250);
+  if (typeof clean.taglineEn === 'string') clean.taglineEn = clean.taglineEn.slice(0, 250);
+  if (typeof clean.locationAr === 'string') clean.locationAr = clean.locationAr.slice(0, 250);
+  if (typeof clean.locationEn === 'string') clean.locationEn = clean.locationEn.slice(0, 250);
+  if (typeof clean.agentsAr === 'string') clean.agentsAr = clean.agentsAr.slice(0, 250);
+  if (typeof clean.agentsEn === 'string') clean.agentsEn = clean.agentsEn.slice(0, 250);
   clean.officialCurrency = ['ILS', 'USD', 'JOD'].includes(clean.officialCurrency)
     ? clean.officialCurrency
     : 'ILS';
   clean.ilsPerUsd = Number.isFinite(Number(clean.ilsPerUsd)) ? Number(clean.ilsPerUsd) : 3.65;
   clean.ilsPerJod = Number.isFinite(Number(clean.ilsPerJod)) ? Number(clean.ilsPerJod) : 5.15;
   clean.vatRate = Number.isFinite(Number(clean.vatRate)) ? Number(clean.vatRate) : 16;
+  if ('expiryAlertWindowDays' in clean) {
+    clean.expiryAlertWindowDays = Number.isFinite(Number(clean.expiryAlertWindowDays))
+      ? Number(clean.expiryAlertWindowDays)
+      : 30;
+  }
 
   if (typeof clean.logoDataUrl === 'string') {
     clean.logoDataUrl = clean.logoDataUrl.slice(0, 190000);
@@ -542,11 +564,23 @@ export async function saveWorkspaceSettings(
   if (Array.isArray(clean.customWaTemplates)) {
     clean.customWaTemplates = clean.customWaTemplates.slice(0, 50);
   }
+  if (clean.waScheduleConfig && typeof clean.waScheduleConfig === 'object' && !Array.isArray(clean.waScheduleConfig)) {
+    const entries = Object.entries(clean.waScheduleConfig).slice(0, 10);
+    clean.waScheduleConfig = Object.fromEntries(entries);
+  }
+  if (clean.waReminderLogs && typeof clean.waReminderLogs === 'object' && !Array.isArray(clean.waReminderLogs)) {
+    const entries = Object.entries(clean.waReminderLogs).slice(-500);
+    clean.waReminderLogs = Object.fromEntries(entries);
+  }
   if (Array.isArray(clean.readAlertIds)) {
     clean.readAlertIds = clean.readAlertIds.slice(0, 500);
   }
   if (Array.isArray(clean.dismissedAlertIds)) {
     clean.dismissedAlertIds = clean.dismissedAlertIds.slice(0, 500);
+  }
+  if (clean.publicSiteConfig && typeof clean.publicSiteConfig === 'object' && !Array.isArray(clean.publicSiteConfig)) {
+    const entries = Object.entries(clean.publicSiteConfig).slice(0, 80);
+    clean.publicSiteConfig = Object.fromEntries(entries);
   }
 
   try {

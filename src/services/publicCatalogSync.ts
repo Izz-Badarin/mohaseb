@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -14,6 +15,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { formatFirestoreErrorAr, stripUndefinedDeep } from './firestoreErp';
 import { recordFirebaseSyncStatus, recordFirebaseWrite } from './firebaseTelemetry';
 import { putPendingFirestoreWrite, removePendingWritesForPath } from './pendingFirestoreWrites';
 import {
@@ -1072,34 +1074,45 @@ async function writePublicCatalogFirestore(snapshot: PublicShowcaseSnapshot): Pr
     throw new Error('AUTH_REQUIRED');
   }
   const ref = doc(db, 'publicCatalog', snapshot.workspaceId);
-  let docExists = false;
+  let docExists = Boolean(cachedPublicMeta);
 
-  try {
-    const existingSnap = await getDoc(ref);
-    if (existingSnap.exists()) {
-      docExists = true;
-      const existingData = existingSnap.data() as Record<string, any>;
-      if (existingData.ownerId && existingData.createdAt instanceof Timestamp) {
-        cachedPublicMeta = {
-          ownerId: existingData.ownerId,
-          createdAt: existingData.createdAt,
-        };
+  if (!cachedPublicMeta) {
+    try {
+      let existingSnap;
+      try {
+        existingSnap = await getDocFromServer(ref);
+      } catch {
+        existingSnap = await getDoc(ref);
       }
+      if (existingSnap.exists()) {
+        docExists = true;
+        const existingData = existingSnap.data() as Record<string, any>;
+        if (existingData.ownerId && existingData.createdAt instanceof Timestamp) {
+          cachedPublicMeta = {
+            ownerId: existingData.ownerId,
+            createdAt: existingData.createdAt,
+          };
+        }
+      }
+    } catch {
+      // Proceed cleanly with cached meta or create path
     }
-  } catch {
-    // Proceed cleanly with cached meta or create path
   }
 
-  const cleanSiteConfig = sanitizePublicSiteConfig(snapshot.siteConfig, true, false);
+  const cleanSiteConfig = stripUndefinedDeep(sanitizePublicSiteConfig(snapshot.siteConfig, true, false));
+  const cleanCompany = stripUndefinedDeep(snapshot.company);
+  const cleanProducts = stripUndefinedDeep(snapshot.products);
+  const cleanSolarSystems = stripUndefinedDeep(snapshot.solarSystems);
+  const cleanProjects = stripUndefinedDeep(snapshot.projects);
   try {
-    if (docExists) {
+    if (docExists && cachedPublicMeta) {
       await updateDoc(ref, {
         workspaceId: snapshot.workspaceId,
-        company: snapshot.company,
+        company: cleanCompany,
         siteConfig: cleanSiteConfig,
-        products: snapshot.products,
-        solarSystems: snapshot.solarSystems,
-        projects: snapshot.projects,
+        products: cleanProducts,
+        solarSystems: cleanSolarSystems,
+        projects: cleanProjects,
         publishedAt: snapshot.publishedAt,
         updatedAt: serverTimestamp(),
       });
@@ -1107,11 +1120,11 @@ async function writePublicCatalogFirestore(snapshot: PublicShowcaseSnapshot): Pr
       await setDoc(ref, {
         workspaceId: snapshot.workspaceId,
         ownerId: cachedPublicMeta?.ownerId || uid,
-        company: snapshot.company,
+        company: cleanCompany,
         siteConfig: cleanSiteConfig,
-        products: snapshot.products,
-        solarSystems: snapshot.solarSystems,
-        projects: snapshot.projects,
+        products: cleanProducts,
+        solarSystems: cleanSolarSystems,
+        projects: cleanProjects,
         publishedAt: snapshot.publishedAt,
         createdAt: cachedPublicMeta?.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1201,7 +1214,10 @@ export async function publishPublicShowcase(
       }),
     });
     if (resp.ok) {
-      apiSaved = true;
+      const respBody = (await resp.json().catch(() => ({}))) as { persistedVia?: string };
+      if (respBody?.persistedVia !== 'firestore') {
+        apiSaved = true;
+      }
     } else {
       lastError = `تعذر التحديث المؤقت على الخادم (${resp.status}).`;
     }
@@ -1214,7 +1230,7 @@ export async function publishPublicShowcase(
     await writePublicCatalogFirestore(snapshot);
     firestoreSaved = true;
   } catch (err) {
-    lastError = err instanceof Error ? err.message : 'تعذر الحفظ في قاعدة البيانات السحابية.';
+    lastError = formatFirestoreErrorAr(err);
   }
 
   return {

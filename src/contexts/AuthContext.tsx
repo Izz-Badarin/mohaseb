@@ -159,7 +159,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const initialPayload: Record<string, unknown> = {
             uid: firebaseUser.uid,
-            email: (firebaseUser.email || '').slice(0, 200),
+            email: normalizedEmail.slice(0, 200),
             displayName: effectiveDisplayName,
             role: effectiveRole,
             workspaceId: effectiveWorkspace,
@@ -241,7 +241,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               await setDoc(memberRef, {
                 uid: firebaseUser.uid,
                 workspaceId: SHARED_WORKSPACE_ID,
-                email: (firebaseUser.email || '').slice(0, 200),
+                email: normalizedEmail.slice(0, 200),
                 displayName: effectiveDisplayName,
                 role: effectiveRole,
                 status: 'active',
@@ -501,7 +501,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         userOperation = 'create';
         await setDoc(userRef, {
           uid: current.uid,
-          email: (current.email || '').slice(0, 200),
+          email: (current.email || '').trim().toLowerCase().slice(0, 200),
           displayName: targetName,
           role: bootstrap ? 'admin' : profile?.role || 'pending',
           workspaceId: bootstrap ? SHARED_WORKSPACE_ID : profile?.workspaceId || `ws-${current.uid}`,

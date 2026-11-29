@@ -1056,7 +1056,10 @@ service cloud.firestore {
     }
 
     match /appSettings/{wsId} {
-      allow get: if isValidId(wsId) && hasWorkspaceAccess(wsId) && (resource == null || existing().workspaceId == wsId);
+      allow get: if isValidId(wsId) && (
+        (hasWorkspaceAccess(wsId) && (resource == null || existing().workspaceId == wsId)) ||
+        (wsId == 'rawafid-main' && isBootstrapAdmin())
+      );
       allow list: if isVerified() && hasWorkspaceAccess(existing().workspaceId);
       allow create: if isVerified() &&
         isValidId(wsId) &&
@@ -1070,6 +1073,14 @@ service cloud.firestore {
         hasImmutableEnvelope(incoming(), existing()) &&
         isValidAppSettings(incoming()) &&
         hasWorkspaceAccess(existing().workspaceId);
+      // Allow a verified bootstrap admin to repair appSettings/rawafid-main if legacy envelope metadata is missing or stale.
+      allow update: if isBootstrapAdmin() &&
+        wsId == 'rawafid-main' &&
+        incoming().workspaceId == wsId &&
+        isValidStr(incoming().ownerId, 1, 128) &&
+        incoming().createdAt is timestamp &&
+        incoming().updatedAt == request.time &&
+        isValidAppSettings(incoming());
       allow delete: if false;
     }
 
@@ -1088,6 +1099,14 @@ service cloud.firestore {
         hasImmutableEnvelope(incoming(), existing()) &&
         isValidPublicCatalog(incoming()) &&
         hasWorkspaceAccess(existing().workspaceId);
+      // Allow a verified bootstrap admin to repair publicCatalog/rawafid-main if legacy envelope metadata is missing or stale.
+      allow update: if isBootstrapAdmin() &&
+        wsId == 'rawafid-main' &&
+        incoming().workspaceId == wsId &&
+        isValidStr(incoming().ownerId, 1, 128) &&
+        incoming().createdAt is timestamp &&
+        incoming().updatedAt == request.time &&
+        isValidPublicCatalog(incoming());
       allow delete: if false;
     }
 
