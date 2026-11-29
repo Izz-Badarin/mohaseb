@@ -396,6 +396,9 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
               <div className="text-[11px] font-mono text-slate-400 break-all">
                 UID: {report.auth.uid || '-'}
               </div>
+              <div className="text-[10px] text-slate-400 break-words" dir="auto">
+                ID token claims: <code className="text-slate-300">{report.auth.tokenClaimsError || JSON.stringify(report.auth.tokenClaims)}</code>
+              </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] font-bold ${

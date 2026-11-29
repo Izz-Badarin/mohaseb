@@ -499,13 +499,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         details.push('تم إنشاء سجل المستخدم في users/{uid}.');
       } else {
         const d = uSnap.data();
-        if (bootstrap && (d?.role !== 'admin' || d?.workspaceId !== SHARED_WORKSPACE_ID)) {
-          await updateDoc(userRef, {
+        if (bootstrap && (
+          d?.uid !== current.uid ||
+          d?.email !== (current.email || '').toLowerCase() ||
+          d?.role !== 'admin' ||
+          d?.workspaceId !== SHARED_WORKSPACE_ID ||
+          typeof d?.displayName !== 'string' ||
+          !(d?.createdAt instanceof Timestamp)
+        )) {
+          const repairedUser: Record<string, unknown> = {
+            uid: current.uid,
+            email: (current.email || '').toLowerCase().slice(0, 200),
+            displayName: targetName,
             role: 'admin',
             workspaceId: SHARED_WORKSPACE_ID,
+            createdAt: d?.createdAt instanceof Timestamp ? d.createdAt : serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
-          details.push('تم تحديث users/{uid} إلى role=admin و workspaceId=rawafid-main.');
+          };
+          if (typeof d?.photoURL === 'string') repairedUser.photoURL = d.photoURL.slice(0, 500);
+          await setDoc(userRef, repairedUser);
+          details.push('تمت إعادة بناء سجل users/{uid} بصلاحيات Bootstrap Admin.');
         } else {
           details.push(`سجل users/{uid} سليم (role=${d?.role}, workspaceId=${d?.workspaceId}).`);
         }
@@ -528,6 +541,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: serverTimestamp(),
         });
         details.push('تم إنشاء مستند workspaces/rawafid-main بنجاح.');
+      } else if (bootstrap && (
+        wsSnap.data()?.id !== SHARED_WORKSPACE_ID ||
+        wsSnap.data()?.ownerId !== current.uid ||
+        wsSnap.data()?.status !== 'active' ||
+        typeof wsSnap.data()?.name !== 'string' ||
+        !(wsSnap.data()?.createdAt instanceof Timestamp)
+      )) {
+        const existingWorkspace = wsSnap.data();
+        await setDoc(wsRef, {
+          id: SHARED_WORKSPACE_ID,
+          name: 'الروافد لحلول الطاقة البديلة',
+          ownerId: current.uid,
+          status: 'active',
+          createdAt: existingWorkspace?.createdAt instanceof Timestamp ? existingWorkspace.createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        details.push('تمت إعادة بناء بيانات workspaces/rawafid-main الأساسية.');
       } else {
         details.push('مستند workspaces/rawafid-main موجود وسليم.');
       }
@@ -551,6 +581,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: serverTimestamp(),
         });
         details.push('تم إنشاء عضوية workspaces/rawafid-main/members/{uid} بنجاح.');
+      } else if (bootstrap) {
+        const existing = mSnap.data();
+        await setDoc(mRef, {
+          uid: current.uid,
+          workspaceId: SHARED_WORKSPACE_ID,
+          email: (current.email || '').toLowerCase().slice(0, 200),
+          displayName: targetName,
+          role: 'admin',
+          status: 'active',
+          createdAt: existing?.createdAt instanceof Timestamp ? existing.createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        details.push('تمت إعادة بناء عضوية Bootstrap Admin في rawafid-main.');
       } else {
         await updateDoc(mRef, {
           role: targetRole,

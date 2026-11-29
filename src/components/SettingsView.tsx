@@ -1,4 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db } from '../firebase';
 import { ErpBackupSnapshot, OfficialCurrencyCode, UserRole } from '../types';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from '../contexts/AuthContext';
@@ -94,12 +96,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     upsertWorkspaceInvite,
     deleteWorkspaceInvite,
     removeTeamMember,
+    ensureWorkspaceMembership,
   } = useAuth();
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isMigrating, setIsMigrating] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
+  const [isEmergencyCheckRunning, setIsEmergencyCheckRunning] = useState(false);
+  const [emergencyReport, setEmergencyReport] = useState<string[]>([]);
   const [savingUid, setSavingUid] = useState<string | null>(null);
   const [editingMemberUid, setEditingMemberUid] = useState<string | null>(null);
   const [editingMemberName, setEditingMemberName] = useState('');
@@ -125,6 +130,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTimeout(() => {
       setFeedback((prev) => (prev === msg ? null : prev));
     }, 4500);
+  };
+
+  const runEmergencyHealthCheck = async (repair: boolean) => {
+    if (!user || !isBootstrapAdminEmail(user.email)) return;
+    setIsEmergencyCheckRunning(true);
+    const lines: string[] = [];
+    let result: 'success' | 'partial' | 'failure' = 'success';
+    try {
+      const token = await user.getIdTokenResult(true);
+      lines.push(`Auth: verified=${user.emailVerified}; uid=${user.uid}; claims=${JSON.stringify(token.claims).slice(0, 300)}`);
+      const [profileSnap, workspaceSnap, memberSnap] = await Promise.all([
+        getDoc(doc(db, 'users', user.uid)),
+        getDoc(doc(db, 'workspaces', SHARED_WORKSPACE_ID)),
+        getDoc(doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', user.uid)),
+      ]);
+      lines.push(`users/${user.uid}: ${profileSnap.exists() ? `role=${profileSnap.data().role}, workspaceId=${profileSnap.data().workspaceId}` : 'MISSING'}`);
+      lines.push(`workspaces/${SHARED_WORKSPACE_ID}: ${workspaceSnap.exists() ? `status=${workspaceSnap.data().status}, ownerId=${workspaceSnap.data().ownerId}` : 'MISSING'}`);
+      lines.push(`members/${user.uid}: ${memberSnap.exists() ? `role=${memberSnap.data().role}, status=${memberSnap.data().status}` : 'MISSING'}`);
+      if (repair) {
+        const repairResult = await ensureWorkspaceMembership();
+        lines.push(...repairResult.details);
+        if (!repairResult.ok) result = 'partial';
+      }
+    } catch (error: any) {
+      result = 'failure';
+      lines.push(`تعذر الفحص/الإصلاح: ${error?.code || error?.message || String(error)}`);
+    }
+    setEmergencyReport(lines);
+    try {
+      const auditId = `admin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      await setDoc(doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'adminAuditLog', auditId), {
+        id: auditId,
+        workspaceId: SHARED_WORKSPACE_ID,
+        actorUid: user.uid,
+        actorEmail: (user.email || '').toLowerCase(),
+        action: repair ? 'emergency_membership_repair' : 'emergency_health_check',
+        device: typeof navigator === 'undefined' ? 'unknown' : `${navigator.userAgent.slice(0, 260)} | ${navigator.language}`.slice(0, 300),
+        result,
+        details: lines.join(' | ').slice(0, 1000) || 'No diagnostic details',
+        createdAt: serverTimestamp(),
+      });
+      lines.push('تم تسجيل العملية في سجل التدقيق.');
+    } catch (error: any) {
+      lines.push(`تعذر حفظ سجل التدقيق: ${error?.code || error?.message || String(error)}`);
+    }
+    setEmergencyReport([...lines]);
+    setIsEmergencyCheckRunning(false);
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -359,6 +411,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{feedback}</span>
         </div>
+      )}
+
+      {isCloudActive && isBootstrapAdminEmail(user?.email) && (
+        <section className="bg-slate-900/90 rounded-2xl p-5 border border-amber-500/30 shadow-lg space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-black text-amber-300 flex items-center gap-2"><ShieldAlert className="w-5 h-5" />الإدارة الطارئة (Emergency Administration)</h3>
+              <p className="text-xs text-slate-400 mt-1">فحص Auth/claims وملف المستخدم وWorkspace والعضوية، مع إصلاح أفضل جهد لحساب Bootstrap الموثق.</p>
+            </div>
+            <div className="flex gap-2">
+              <button type="button" disabled={isEmergencyCheckRunning} onClick={() => void runEmergencyHealthCheck(false)} className="px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs font-bold disabled:opacity-50">فحص صحة النظام</button>
+              <button type="button" disabled={isEmergencyCheckRunning} onClick={() => void runEmergencyHealthCheck(true)} className="px-3 py-2 rounded-lg bg-amber-400 text-slate-950 text-xs font-black disabled:opacity-50">{isEmergencyCheckRunning ? 'جارٍ التنفيذ...' : 'إصلاح العضوية/الوصول'}</button>
+            </div>
+          </div>
+          <p className="text-[11px] text-amber-100/80">الحساب المسموح: {user?.email}. يعتمد الإصلاح على قواعد Firestore المنشورة؛ لا يتجاوز قواعداً رافضة ولا يصلح فقدان حساب Auth أو تعطل مشروع Firebase.</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {teamUsers.map((member) => <div key={member.uid} className="rounded-lg bg-slate-950/60 border border-slate-800 p-2 text-[11px] text-slate-300"><b className="text-white">{member.displayName || member.email}</b><div>{member.email} · {member.role} · {member.workspaceId}</div></div>)}
+          </div>
+          {emergencyReport.length > 0 && <pre dir="auto" className="whitespace-pre-wrap break-words rounded-xl bg-slate-950 p-3 border border-slate-800 text-[11px] text-emerald-200">{emergencyReport.join('\\n')}</pre>}
+        </section>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
