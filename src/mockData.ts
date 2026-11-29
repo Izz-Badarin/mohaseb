@@ -20,15 +20,14 @@ import {
   ContractCurrencyCode,
   DailyGoal,
 } from './types';
-import { getCategoryFallbackImage } from './utils/productThumbnails';
 
 export const COMPANY_INFO = {
   nameAr: 'الروافد لحلول الطاقة البديلة',
   nameEn: 'RAWAFED ENERGY SOLUTIONS',
   taglineAr: 'أنظمة الطاقة الشمسية وطاقة الرياح وتخزين الطاقة • وكلاء Deye & Jinko',
   taglineEn: 'Solar, Wind & Energy Storage Systems',
-  locationAr: 'الخليل (مكتب السموع · مكتب دورا) - فلسطين',
-  locationEn: 'Hebron (Al-Samou & Dura Offices) - Palestine',
+  locationAr: 'الخليل - فلسطين',
+  locationEn: 'Hebron - Palestine',
   agentsAr: 'وكلاء Deye & Jinko المعتمدون',
   agentsEn: 'Authorized Agents for Deye & Jinko',
   managers: [
@@ -359,7 +358,7 @@ export const initialProducts: Product[] = [
     serialNumbers: ['JK-720-2026-001', 'JK-720-2026-002'],
     supplierName: 'وكيل Jinko المعتمد - الخليل',
     supplierPrice: 380,
-    imageUrl: getCategoryFallbackImage('panels', 'Jinko 720W'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/30/Solar_array-3.jpg/960px-Solar_array-3.jpg',
   },
   {
     id: 'eq-solar-jinko-585',
@@ -377,7 +376,7 @@ export const initialProducts: Product[] = [
     serialNumbers: ['JK-585-2026-011'],
     supplierName: 'وكيل Jinko المعتمد - الخليل',
     supplierPrice: 315,
-    imageUrl: getCategoryFallbackImage('panels', 'Jinko 585W'),
+    imageUrl: 'https://api.openverse.org/v1/images/3cf77b1f-11a9-45a2-9a9b-1faf6d184501/thumb/',
   },
   {
     id: 'eq-solar-longi-580',
@@ -395,7 +394,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 325,
-    imageUrl: getCategoryFallbackImage('panels', 'LONGi 580W'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e1/Solar_panels_on_a_roof.jpg/960px-Solar_panels_on_a_roof.jpg',
   },
   {
     id: 'eq-solar-200w-dc',
@@ -413,7 +412,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 185,
-    imageUrl: getCategoryFallbackImage('panels', 'Mono 200W'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/bc/Eco-Camper_125W_Flexible_Solar_Panel.jpg/960px-Eco-Camper_125W_Flexible_Solar_Panel.jpg',
   },
 
   // 2. Inverters
@@ -433,7 +432,7 @@ export const initialProducts: Product[] = [
     serialNumbers: ['DEYE-12K-2026-101'],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 6100,
-    imageUrl: getCategoryFallbackImage('inverters', 'Deye 12kW 3P'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/42/Dornbirn-SMA_Sunny_Boy_inverter-01ASD.jpg/960px-Dornbirn-SMA_Sunny_Boy_inverter-01ASD.jpg',
   },
   {
     id: 'eq-inv-deye-8kw',
@@ -451,7 +450,7 @@ export const initialProducts: Product[] = [
     serialNumbers: ['DEYE-8K-2026-004'],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 4450,
-    imageUrl: getCategoryFallbackImage('inverters', 'Deye 8kW 1P'),
+    imageUrl: 'https://api.openverse.org/v1/images/6f41826f-88df-49d2-aac3-f46d94b49596/thumb/',
   },
   {
     id: 'eq-inv-deye-5kw',
@@ -469,7 +468,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 2950,
-    imageUrl: getCategoryFallbackImage('inverters', 'Deye 5kW 1P'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/14/Inverter_SMA_Sunny_Boy_SB_2800i-02ASD.jpg/960px-Inverter_SMA_Sunny_Boy_SB_2800i-02ASD.jpg',
   },
   {
     id: 'eq-inv-deye-50kw',
@@ -487,7 +486,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 22500,
-    imageUrl: getCategoryFallbackImage('inverters', 'Deye 50kW HV'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/Sunsathi_inverter.jpg/960px-Sunsathi_inverter.jpg',
   },
   {
     id: 'eq-inv-ongrid-25kw',
@@ -505,7 +504,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 4800,
-    imageUrl: getCategoryFallbackImage('inverters', 'On-Grid 25kW'),
+    imageUrl: 'https://api.openverse.org/v1/images/a2b164e3-7bd6-4159-b482-f7cac8405d3e/thumb/',
   },
   {
     id: 'eq-inv-pump-15kw',
@@ -523,7 +522,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 2650,
-    imageUrl: getCategoryFallbackImage('inverters', 'Solar Pump 15kW'),
+    imageUrl: 'https://api.openverse.org/v1/images/95a40dc9-083a-4f70-875b-9d9e9894e142/thumb/',
   },
 
   // 3. Batteries
@@ -543,7 +542,7 @@ export const initialProducts: Product[] = [
     serialNumbers: ['DEYE-BAT-16-001'],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 6000,
-    imageUrl: getCategoryFallbackImage('batteries', 'Deye 16kWh'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6f/Tesla_Powerwall_in_Kenya.jpg/960px-Tesla_Powerwall_in_Kenya.jpg',
   },
   {
     id: 'eq-bat-deye-6kw',
@@ -561,7 +560,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 3450,
-    imageUrl: getCategoryFallbackImage('batteries', 'Deye 6.14kWh'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/29/Tesla_Powerwall_%2844121297432%29.jpg/960px-Tesla_Powerwall_%2844121297432%29.jpg',
   },
   {
     id: 'eq-bat-rack-5kw',
@@ -579,7 +578,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 2850,
-    imageUrl: getCategoryFallbackImage('batteries', 'Rack 5.12kWh'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7c/Telecomm_batteries.jpg/960px-Telecomm_batteries.jpg',
   },
   {
     id: 'eq-bat-gel-200ah',
@@ -597,7 +596,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 820,
-    imageUrl: getCategoryFallbackImage('batteries', 'GEL 12V 200Ah'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2c/12V_VRLA_Battery.jpg/960px-12V_VRLA_Battery.jpg',
   },
 
   // 4. Wind Energy
@@ -617,7 +616,7 @@ export const initialProducts: Product[] = [
     serialNumbers: ['WIND-3K-2026-01'],
     supplierName: 'شركة الآفاق للحلول الريحية',
     supplierPrice: 4200,
-    imageUrl: getCategoryFallbackImage('wind', 'Wind VAWT 3kW'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Vertical_Axis_Wind_Turbines.jpg/960px-Vertical_Axis_Wind_Turbines.jpg',
   },
   {
     id: 'eq-wind-turbine-5kw',
@@ -635,7 +634,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة الآفاق للحلول الريحية',
     supplierPrice: 7400,
-    imageUrl: getCategoryFallbackImage('wind', 'Wind HAWT 5kW'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/28/Evance_R9000_5kW_small_domestic_wind_turbine.JPG/960px-Evance_R9000_5kW_small_domestic_wind_turbine.JPG',
   },
   {
     id: 'eq-wind-controller',
@@ -653,7 +652,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة الآفاق للحلول الريحية',
     supplierPrice: 1150,
-    imageUrl: getCategoryFallbackImage('wind', 'Wind MPPT 5kW'),
+    imageUrl: 'https://api.openverse.org/v1/images/e8b354f2-6306-4749-800e-849e31c6c5ef/thumb/',
   },
 
   // 5. Breakers & Protection & Boards
@@ -673,7 +672,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 350,
-    imageUrl: getCategoryFallbackImage('breakers', 'DC MCB 1000V'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3f/MCB_Hager_C10.jpg/960px-MCB_Hager_C10.jpg',
   },
   {
     id: 'eq-brk-spd',
@@ -691,7 +690,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 420,
-    imageUrl: getCategoryFallbackImage('breakers', 'SPD Type 2'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/SwitchboardSurgeProtector-40kA-DinRail.jpg/960px-SwitchboardSurgeProtector-40kA-DinRail.jpg',
   },
   {
     id: 'eq-brk-ats',
@@ -709,7 +708,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مورد اللوحات الكهربائية',
     supplierPrice: 950,
-    imageUrl: getCategoryFallbackImage('breakers', 'ATS + MCCB 250A'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Intelligent_Transfer_Switch.jpg/960px-Intelligent_Transfer_Switch.jpg',
   },
   {
     id: 'eq-brk-combiner-4',
@@ -727,7 +726,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مورد اللوحات الكهربائية',
     supplierPrice: 540,
-    imageUrl: getCategoryFallbackImage('breakers', 'Combiner 4-1'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/36/Solar_combiner_box.jpg/960px-Solar_combiner_box.jpg',
   },
   {
     id: 'eq-brk-rccb',
@@ -745,7 +744,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 145,
-    imageUrl: getCategoryFallbackImage('breakers', 'RCCB 63A'),
+    imageUrl: 'https://api.openverse.org/v1/images/dfc60714-9b7b-40cf-be5f-123db7f290bd/thumb/',
   },
   {
     id: 'eq-brk-box-36',
@@ -763,7 +762,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مورد اللوحات الكهربائية',
     supplierPrice: 220,
-    imageUrl: getCategoryFallbackImage('breakers', 'Board IP65 36W'),
+    imageUrl: 'https://api.openverse.org/v1/images/5def7ccb-d080-4e52-9d69-e789519ad11d/thumb/',
   },
 
   // 6. Cables, Connectors & Earthing
@@ -783,7 +782,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 420,
-    imageUrl: getCategoryFallbackImage('cables', 'Solar Cable 6mm'),
+    imageUrl: 'https://api.openverse.org/v1/images/4807bbc1-e78b-405d-ae97-b92cad17ad3f/thumb/',
   },
   {
     id: 'eq-cab-pv-4mm',
@@ -801,7 +800,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 295,
-    imageUrl: getCategoryFallbackImage('cables', 'Solar Cable 4mm'),
+    imageUrl: 'https://api.openverse.org/v1/images/5e664303-2ec9-4996-9b54-fe1fdaa7952d/thumb/',
   },
   {
     id: 'eq-cab-pv-10mm',
@@ -819,7 +818,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 7.5,
-    imageUrl: getCategoryFallbackImage('cables', 'Solar Cable 10mm'),
+    imageUrl: 'https://api.openverse.org/v1/images/132a774e-728a-4707-ab15-0ff7f573ce33/thumb/',
   },
   {
     id: 'eq-cab-bat-35mm',
@@ -837,7 +836,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 28,
-    imageUrl: getCategoryFallbackImage('cables', 'Battery 35mm'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0d/%D0%9D%D0%B0%D0%BA%D0%BE%D0%BD%D0%B5%D1%87%D0%BD%D0%B8%D0%BA%D0%B8_%D0%BD%D0%B0_%D1%80%D0%B0%D0%B7%D0%B4%D0%B5%D0%BB%D1%8B%D0%B2%D0%B0%D0%B5%D0%BC%D1%83%D1%8E_%D0%B6%D0%B8%D0%BB%D1%83_112113.jpg/960px-%D0%9D%D0%B0%D0%BA%D0%BE%D0%BD%D0%B5%D1%87%D0%BD%D0%B8%D0%BA%D0%B8_%D0%BD%D0%B0_%D1%80%D0%B0%D0%B7%D0%B4%D0%B5%D0%BB%D1%8B%D0%B2%D0%B0%D0%B5%D0%BC%D1%83%D1%8E_%D0%B6%D0%B8%D0%BB%D1%83_112113.jpg',
   },
   {
     id: 'eq-cab-ac-4x16',
@@ -855,7 +854,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 36,
-    imageUrl: getCategoryFallbackImage('cables', 'AC Cable 4x16'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5d/20_kV_cables_manufactured_by_General_Cable_%285%29.jpg/960px-20_kV_cables_manufactured_by_General_Cable_%285%29.jpg',
   },
   {
     id: 'eq-cab-mc4',
@@ -873,7 +872,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 6.5,
-    imageUrl: getCategoryFallbackImage('cables', 'MC4 IP68'),
+    imageUrl: 'https://api.openverse.org/v1/images/2ddfe387-a419-4c36-b1a5-c84caa8526e4/thumb/',
   },
   {
     id: 'eq-cab-earthing',
@@ -891,7 +890,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 165,
-    imageUrl: getCategoryFallbackImage('cables', 'Earthing Kit'),
+    imageUrl: 'https://api.openverse.org/v1/images/0b822246-ac46-4bd8-83c4-e5777a9a04f1/thumb/',
   },
   {
     id: 'eq-cab-conduit',
@@ -909,7 +908,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 8.5,
-    imageUrl: getCategoryFallbackImage('cables', 'UV Conduit 25mm'),
+    imageUrl: 'https://api.openverse.org/v1/images/01cd7bc5-24d2-47e6-a669-224a73d111bb/thumb/',
   },
 
   // 7. Mounting Structures
@@ -929,7 +928,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 2100,
-    imageUrl: getCategoryFallbackImage('mounting', 'Galvanized Rack'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/95/Ground_mounted_solar_panels.gk.jpg/960px-Ground_mounted_solar_panels.gk.jpg',
   },
   {
     id: 'eq-mount-rail-42',
@@ -947,7 +946,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 68,
-    imageUrl: getCategoryFallbackImage('mounting', 'Alu Rail 4.2m'),
+    imageUrl: 'https://api.openverse.org/v1/images/8f2b7acd-39a6-4921-a55b-58cc32c91667/thumb/',
   },
   {
     id: 'eq-mount-clamps',
@@ -965,7 +964,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 5.5,
-    imageUrl: getCategoryFallbackImage('mounting', 'Mid/End Clamps'),
+    imageUrl: 'https://api.openverse.org/v1/images/f6391a0a-f306-48bb-a6bf-9ebfd2aed417/thumb/',
   },
   {
     id: 'eq-mount-tinroof',
@@ -983,7 +982,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 12,
-    imageUrl: getCategoryFallbackImage('mounting', 'Tin Roof Feet'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/01/Thing_film_solar_on_standing_seam_metal_roof.webp/960px-Thing_film_solar_on_standing_seam_metal_roof.webp',
   },
   {
     id: 'eq-mount-concrete',
@@ -1001,7 +1000,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 45,
-    imageUrl: getCategoryFallbackImage('mounting', 'Ballast Base'),
+    imageUrl: 'https://api.openverse.org/v1/images/bb8f3dfa-8ed8-4e17-a30d-de8f1245521d/thumb/',
   },
 
   // 8. Accessories & Tools
@@ -1021,7 +1020,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 190,
-    imageUrl: getCategoryFallbackImage('accessories', 'Smart Logger'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1d/Logarex_smart_household_electricity_meter_build_year_2023.jpg/960px-Logarex_smart_household_electricity_meter_build_year_2023.jpg',
   },
   {
     id: 'eq-acc-crimptool',
@@ -1039,7 +1038,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 290,
-    imageUrl: getCategoryFallbackImage('accessories', 'Solar Tool Kit'),
+    imageUrl: 'https://api.openverse.org/v1/images/981612c9-5f06-412d-80e1-002f0baedf91/thumb/',
   },
   {
     id: 'eq-acc-labels-seal',
@@ -1057,7 +1056,7 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 85,
-    imageUrl: getCategoryFallbackImage('accessories', 'Field Safety Pack'),
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2f/Cable_ties.jpg/960px-Cable_ties.jpg',
   },
 ];
 

@@ -97,6 +97,7 @@ import {
   publishPublicShowcase,
 } from './services/publicCatalogSync';
 import { getCategoryFallbackImage } from './utils/productThumbnails';
+import { isSvgFallbackImage } from './utils/imageCompress';
 import { DEFAULT_APP_SETTINGS } from './utils/settings';
 
 function findMatchingClient(list: Client[], clientId?: string, clientName?: string): Client | undefined {
@@ -127,9 +128,12 @@ function migrateInitialProducts(savedProducts: Product[]): Product[] {
   const byId = new Map(initialProducts.map((p) => [p.id, p]));
   const updatedExisting = savedProducts.map((p) => {
     const seed = byId.get(p.id);
+    const needsRealPhoto = !p.imageUrl || isSvgFallbackImage(p.imageUrl);
     return {
       ...p,
-      imageUrl: p.imageUrl || seed?.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name),
+      imageUrl: needsRealPhoto
+        ? seed?.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name)
+        : p.imageUrl,
       specs: p.specs || seed?.specs,
       sku: p.sku || seed?.sku,
     };
@@ -802,6 +806,8 @@ function AppContent() {
     };
     void bootstrapWorkspace();
 
+    const upgradedSeedIds = new Set<string>();
+
     const unsubscribers = [
       subscribeWorkspaceCollection<Project>('projects', wsId, (items) => active && setProjects(items), onSubError),
       subscribeWorkspaceCollection<Product>(
@@ -809,12 +815,35 @@ function AppContent() {
         wsId,
         (items) => {
           if (!active) return;
-          setProducts(
-            items.map((p) => ({
+          const seedById = new Map(initialProducts.map((sp) => [sp.id, sp]));
+          const pendingSeedUpgrades: Product[] = [];
+          const normalized = items.map((p) => {
+            const seed = seedById.get(p.id);
+            const hasSvgOrEmpty = !p.imageUrl || isSvgFallbackImage(p.imageUrl);
+            const upgradedUrl = hasSvgOrEmpty
+              ? seed?.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name)
+              : p.imageUrl;
+            const nextProd = {
               ...p,
-              imageUrl: p.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name),
-            }))
-          );
+              imageUrl: upgradedUrl,
+            };
+            if (
+              hasSvgOrEmpty &&
+              seed?.imageUrl &&
+              !isSvgFallbackImage(seed.imageUrl) &&
+              !upgradedSeedIds.has(p.id)
+            ) {
+              upgradedSeedIds.add(p.id);
+              pendingSeedUpgrades.push(nextProd);
+            }
+            return nextProd;
+          });
+          setProducts(normalized);
+          if (pendingSeedUpgrades.length > 0) {
+            pendingSeedUpgrades.forEach((prod) => {
+              void upsertErpDoc('products', wsId, prod).catch(() => {});
+            });
+          }
         },
         onSubError
       ),
@@ -1114,7 +1143,12 @@ function AppContent() {
     const missing = initialProducts.filter((p) => !existingIds.has(p.id));
     const migrated = migrateInitialProducts(products);
     setProducts(migrated);
-    missing.forEach((p) => syncUpsert('products', p));
+    const prevImgById = new Map(products.map((p) => [p.id, p.imageUrl]));
+    migrated.forEach((p) => {
+      if (!existingIds.has(p.id) || prevImgById.get(p.id) !== p.imageUrl) {
+        syncUpsert('products', p);
+      }
+    });
     return missing.length;
   };
 

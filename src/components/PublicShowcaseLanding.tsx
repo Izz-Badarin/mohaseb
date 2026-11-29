@@ -33,7 +33,6 @@ import {
   MessageCircle,
   Moon,
   Package,
-  Phone,
   Quote,
   ShieldCheck,
   ShoppingBag,
@@ -499,25 +498,25 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   const resolvedSvc2Image = svc2?.imageUrl || windCommercialImg;
   const eyebrowText =
     siteConfig.heroEyebrow ||
-    `مكتب دورا (${primaryPhone}) · مكتب السموع (${company.locationAr || 'الخليل - فلسطين'}) · ${company.agentsAr || COMPANY_INFO.agentsAr}`;
+    `${company.locationAr || 'الخليل - فلسطين'} · ${company.agentsAr || COMPANY_INFO.agentsAr}`;
 
   return (
     <div dir="rtl" className={publicTheme === 'dark' ? 'dark' : ''}>
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
+      <div className="min-h-screen bg-[#eef3f8] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
         {/* Editable Announcement / Promo Banner */}
         {siteConfig.promoEnabled && siteConfig.promoText && (
-          <div className="bg-amber-500 text-slate-950 px-4 py-2 text-xs sm:text-sm font-bold">
+          <div className="bg-[#06294e] dark:bg-slate-900 text-white border-b border-[#041d38] dark:border-slate-800 px-4 py-2 text-xs sm:text-sm font-bold">
             <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-3 text-center">
-              <span className="inline-flex items-center gap-1.5 font-black">
-                <Megaphone className="w-4 h-4 shrink-0" />
+              <span className="inline-flex items-center gap-1.5 font-black text-[#ffb07a]">
+                <Megaphone className="w-4 h-4 shrink-0 text-[#f37021]" />
                 <span>{siteConfig.promoBadge || 'معاينة هندسية مجانية'}:</span>
               </span>
-              <span>{siteConfig.promoText}</span>
+              <span className="text-slate-100">{siteConfig.promoText}</span>
               {siteConfig.promoCtaLabel && (
                 <button
                   type="button"
                   onClick={() => switchSection('contact')}
-                  className="px-3 py-1 rounded-lg bg-slate-950 text-amber-400 text-xs font-black hover:bg-slate-900 transition whitespace-nowrap"
+                  className="px-3.5 py-1 rounded-lg bg-[#f37021] text-white text-xs font-black hover:bg-[#d95d14] transition whitespace-nowrap shadow-sm"
                 >
                   {siteConfig.promoCtaLabel}
                 </button>
@@ -527,27 +526,34 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
         )}
 
         {/* Strict 3-Zone Sticky Header */}
-        <header className="sticky top-0 z-40 bg-white/92 dark:bg-slate-950/92 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
-            {/* Zone 1: Single-line Brand Title */}
+        <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/92 backdrop-blur-md border-b border-[#d5e0ec] dark:border-slate-800/80 border-t-[3px] border-t-[#06294e] dark:border-t-[#f37021] shadow-[0_2px_16px_-6px_rgba(6,41,78,0.12)] dark:shadow-none">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-3">
+            {/* Zone 1: Prominent Brand Logo & Title */}
             <button
               type="button"
               onClick={() => switchSection('home')}
-              className="flex items-center gap-2.5 text-sm sm:text-base font-extrabold text-slate-900 dark:text-white whitespace-nowrap shrink-0 text-right"
+              className="flex items-center gap-3 text-sm sm:text-base font-extrabold text-[#06294e] dark:text-white whitespace-nowrap shrink-0 text-right group"
             >
               <RawafidLogo
                 variant="icon"
-                width={44}
-                height={32}
+                width={62}
+                height={42}
                 customSrc={company.logoDataUrl || undefined}
               />
-              <span>{company.companyNameAr || COMPANY_INFO.nameAr}</span>
+              <div className="flex flex-col leading-tight">
+                <span className="font-black text-[#06294e] dark:text-white group-hover:text-[#f37021] transition-colors">
+                  {company.companyNameAr || COMPANY_INFO.nameAr}
+                </span>
+                <span className="hidden sm:block text-[10px] font-bold text-slate-500 dark:text-slate-400 tracking-wide">
+                  {company.companyNameEn || COMPANY_INFO.nameEn}
+                </span>
+              </div>
             </button>
 
             {/* Zone 2: Clean Section Tab Navigation */}
             <nav
               aria-label="أقسام الموقع"
-              className="hidden lg:flex items-center gap-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-1"
+              className="hidden lg:flex items-center gap-1 bg-[#f4f7fb] dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-1"
             >
               {SECTION_TABS.map((tab) => {
                 const Icon = tab.icon;
@@ -559,8 +565,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     onClick={() => switchSection(tab.id)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
                       isActive
-                        ? 'bg-amber-500 text-slate-950 shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800/70'
+                        ? 'bg-[#06294e] text-white dark:bg-[#f37021] dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white hover:bg-white dark:hover:bg-slate-800/70'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -577,7 +583,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 onClick={() => setPublicTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
                 title={publicTheme === 'dark' ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
                 aria-label={publicTheme === 'dark' ? 'تفعيل الوضع النهاري' : 'تفعيل الوضع الليلي'}
-                className="px-2.5 sm:px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+                className="px-2.5 sm:px-3 py-2 rounded-xl bg-[#f4f7fb] dark:bg-slate-900 hover:bg-[#e8eff7] dark:hover:bg-slate-800 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
               >
                 {publicTheme === 'dark' ? (
                   <>
@@ -586,7 +592,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   </>
                 ) : (
                   <>
-                    <Moon className="w-4 h-4 shrink-0 text-slate-700" />
+                    <Moon className="w-4 h-4 shrink-0 text-[#06294e]" />
                     <span className="hidden sm:inline">ليلي</span>
                   </>
                 )}
@@ -598,7 +604,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     <button
                       type="button"
                       onClick={() => onEditSection(activeSection)}
-                      className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+                      className="px-3.5 py-2 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#06294e]/25 dark:border-[#f37021]/40 text-[#06294e] dark:text-[#ff944d] text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
                     >
                       <Edit3 className="w-3.5 h-3.5 shrink-0" />
                       <span className="hidden sm:inline">تعديل هذا القسم</span>
@@ -608,7 +614,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     <button
                       type="button"
                       onClick={onExitPreview}
-                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+                      className="px-3.5 py-2 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
                     >
                       <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
                       <span>عودة للوحة الإدارة</span>
@@ -619,7 +625,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 <button
                   type="button"
                   onClick={() => setLoginModalOpen(true)}
-                  className="px-3.5 sm:px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black flex items-center gap-2 transition whitespace-nowrap shrink-0"
+                  className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs sm:text-sm font-black flex items-center gap-2 transition whitespace-nowrap shrink-0 shadow-sm"
                 >
                   <LogIn className="w-4 h-4 shrink-0" />
                   <span>{unauthorizedUserEmail ? 'حالة الدخول' : 'تسجيل الدخول'}</span>
@@ -629,7 +635,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           </div>
 
           {/* Mobile / Tablet Single-Tap Horizontal Section Switcher */}
-          <div className="lg:hidden border-t border-slate-200 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
+          <div className="lg:hidden border-t border-[#d5e0ec] dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
             {SECTION_TABS.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeSection === tab.id;
@@ -640,8 +646,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   onClick={() => switchSection(tab.id)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
                     isActive
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
+                      ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
+                      : 'bg-[#f4f7fb] dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-[#d5e0ec] dark:border-slate-800'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -661,11 +667,29 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 {/* Hero Row */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
                   <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
-                    <div className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400">
+                    {/* Prominent Official Brand Identity Card */}
+                    <div className="inline-flex items-center gap-3.5 self-start bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl px-4 py-2.5 shadow-[0_4px_16px_-6px_rgba(6,41,78,0.1)] dark:shadow-none">
+                      <RawafidLogo
+                        variant="hero"
+                        width={92}
+                        height={60}
+                        customSrc={company.logoDataUrl || undefined}
+                      />
+                      <div className="space-y-0.5 text-right">
+                        <div className="text-sm sm:text-base font-black text-[#06294e] dark:text-white">
+                          {company.companyNameAr || COMPANY_INFO.nameAr}
+                        </div>
+                        <div className="text-[11px] font-bold text-[#d95d14] dark:text-[#ff944d]">
+                          {company.companyNameEn || COMPANY_INFO.nameEn}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-[#ff944d]">
                       {eyebrowText}
                     </div>
 
-                    <h1 className="text-3xl sm:text-4xl lg:text-[2.65rem] font-black text-slate-900 dark:text-white leading-[1.22] text-balance">
+                    <h1 className="text-3xl sm:text-4xl lg:text-[2.65rem] font-black text-[#06294e] dark:text-white leading-[1.22] text-balance">
                       {siteConfig.heroTitle}
                     </h1>
 
@@ -677,7 +701,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       <button
                         type="button"
                         onClick={() => switchSection('contact')}
-                        className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
+                        className="px-6 py-3 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
                       >
                         <MessageCircle className="w-4 h-4 shrink-0" />
                         <span>{siteConfig.heroPrimaryCta || 'اطلب معاينة وعرض سعر'}</span>
@@ -685,25 +709,28 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       <button
                         type="button"
                         onClick={() => switchSection('products')}
-                        className="px-5 py-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap"
+                        className="px-5 py-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#f4f7fb] dark:hover:bg-slate-800 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shadow-xs"
                       >
                         <span>{siteConfig.heroSecondaryCta || 'تصفح المنتجات والمخزون'}</span>
                         <ArrowUpLeft className="w-4 h-4 shrink-0" />
                       </button>
-                      <a
-                        href={`tel:${primaryPhone}`}
-                        className="px-4 py-3 rounded-xl bg-emerald-600/10 dark:bg-emerald-500/15 hover:bg-emerald-600/20 border border-emerald-600/30 text-emerald-700 dark:text-emerald-300 text-sm font-black flex items-center gap-2 transition whitespace-nowrap"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openWhatsAppInquiry(
+                            `السلام عليكم، أود الاستفسار عن أنظمة الطاقة الشمسية لدى ${company.companyNameAr}`
+                          )
+                        }
+                        className="px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
                       >
-                        <Phone className="w-4 h-4 shrink-0" />
-                        <span dir="ltr" className="font-mono tabular-nums">
-                          {primaryPhone}
-                        </span>
-                      </a>
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>تواصل عبر واتساب</span>
+                      </button>
                     </div>
                   </div>
 
                   <div className="lg:col-span-6">
-                    <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 aspect-[16/9] lg:h-full lg:aspect-auto min-h-[270px] shadow-xl">
+                    <div className="relative rounded-2xl overflow-hidden border border-[#d5e0ec] dark:border-slate-800 bg-[#06294e] aspect-[16/9] lg:h-full lg:aspect-auto min-h-[270px] shadow-lg shadow-[#06294e]/10 dark:shadow-none">
                       {!heroImgFailed ? (
                         <img
                           src={resolvedHeroImage}
@@ -715,30 +742,30 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-slate-950 to-amber-950/30 p-8 text-center gap-3">
-                          <Sun className="w-14 h-14 text-amber-400" />
+                        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#06294e] via-slate-950 to-[#06294e] p-8 text-center gap-3">
+                          <Sun className="w-14 h-14 text-[#f37021]" />
                           <span className="text-sm font-bold text-slate-200">
                             {company.companyNameAr || COMPANY_INFO.nameAr}
                           </span>
                         </div>
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-transparent pointer-events-none" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#06294e]/90 via-slate-950/20 to-transparent pointer-events-none" />
                       <div className="absolute bottom-4 right-4 left-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-100">
                         <span className="font-bold">{siteConfig.heroImageCaption}</span>
-                        <span className="text-amber-300 font-semibold">Solar · Hybrid · Storage</span>
+                        <span className="text-[#ff944d] font-semibold">Solar · Hybrid · Storage</span>
                       </div>
                     </div>
                   </div>
                 </div>
 
                 {/* Live 4-Metric Trust Strip */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-6 border-t border-slate-200 dark:border-slate-800/80">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-6 border-t border-[#d5e0ec] dark:border-slate-800/80">
                   <button
                     type="button"
                     onClick={() => switchSection('products')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-amber-500/50 border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-sm dark:shadow-none"
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-[#06294e]/40 dark:hover:border-[#f37021]/50 border border-[#d5e0ec] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                   >
-                    <div className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white font-mono tabular-nums">
+                    <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white font-mono tabular-nums">
                       {availableProductsCount}+
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -748,9 +775,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   <button
                     type="button"
                     onClick={() => switchSection('systems')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-amber-500/50 border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-sm dark:shadow-none"
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-[#f37021]/50 border border-[#d5e0ec] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                   >
-                    <div className="text-2xl sm:text-3xl font-black text-amber-600 dark:text-amber-400 font-mono tabular-nums">
+                    <div className="text-2xl sm:text-3xl font-black text-[#d95d14] dark:text-[#ff944d] font-mono tabular-nums">
                       {visibleSystems.length}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -760,9 +787,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   <button
                     type="button"
                     onClick={() => switchSection('projects')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-amber-500/50 border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-sm dark:shadow-none"
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-[#06294e]/40 dark:hover:border-[#f37021]/50 border border-[#d5e0ec] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                   >
-                    <div className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white font-mono tabular-nums">
+                    <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white font-mono tabular-nums">
                       {visibleProjects.length > 0 ? visibleProjects.length : '100%'}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -774,9 +801,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   <button
                     type="button"
                     onClick={() => switchSection('services')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-amber-500/50 border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-sm dark:shadow-none"
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-emerald-500/50 border border-[#d5e0ec] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                   >
-                    <div className="text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                    <div className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
                       25 سنة
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -786,25 +813,24 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {/* Editorial Block: من نحن */}
-                <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm dark:shadow-none">
+                <div className="bg-white dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     <div className="lg:col-span-5 space-y-2.5">
-                      <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                      <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                         {siteConfig.aboutTag || 'من نحن'}
                       </div>
-                      <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-snug">
+                      <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white leading-snug">
                         {siteConfig.aboutTitle}
                       </h2>
                       <div className="flex flex-wrap gap-2 pt-2">
-                        {officesList.map((off) => (
-                          <div
-                            key={off.id}
-                            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5"
-                          >
-                            <MapPin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                            <span>{off.name}</span>
-                          </div>
-                        ))}
+                        <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#06294e] dark:text-slate-300 bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-lg px-3 py-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
+                          <span>{company.locationAr || 'الخليل - فلسطين'}</span>
+                        </div>
+                        <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#06294e] dark:text-slate-300 bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-lg px-3 py-1.5">
+                          <BadgeCheck className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
+                          <span>{company.agentsAr || COMPANY_INFO.agentsAr}</span>
+                        </div>
                       </div>
                     </div>
                     <div className="lg:col-span-7 space-y-3 text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -820,12 +846,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
                 {/* Vision & Mission 2-Column Block */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <article className="bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-3 shadow-sm dark:shadow-none">
+                  <article className="bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-3 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
                     <div className="flex items-center gap-2.5">
-                      <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                        <Compass className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                      <div className="w-10 h-10 rounded-xl bg-[#06294e]/8 dark:bg-[#f37021]/15 border border-[#06294e]/15 dark:border-[#f37021]/30 flex items-center justify-center shrink-0">
+                        <Compass className="w-5 h-5 text-[#06294e] dark:text-[#ff944d]" />
                       </div>
-                      <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                      <h2 className="text-lg sm:text-xl font-black text-[#06294e] dark:text-white">
                         {siteConfig.visionTitle || 'رؤيتنا'}
                       </h2>
                     </div>
@@ -834,12 +860,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </p>
                   </article>
 
-                  <article className="bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-3 shadow-sm dark:shadow-none">
+                  <article className="bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-3 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
                     <div className="flex items-center gap-2.5">
-                      <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
-                        <Target className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                      <div className="w-10 h-10 rounded-xl bg-emerald-500/12 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                        <Target className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
                       </div>
-                      <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                      <h2 className="text-lg sm:text-xl font-black text-[#06294e] dark:text-white">
                         {siteConfig.missionTitle || 'رسالتنا'}
                       </h2>
                     </div>
@@ -852,10 +878,10 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 {/* Core Values (قيمنا - 6 Cards) */}
                 <div className="space-y-5">
                   <div className="space-y-1">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                       {siteConfig.valuesTag || 'مبادئنا الراسخة'}
                     </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.valuesTitle || 'قيمنا'}
                     </h2>
                   </div>
@@ -866,13 +892,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       return (
                         <article
                           key={val.id || idx}
-                          className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5 shadow-sm dark:shadow-none"
+                          className="bg-white dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-5 space-y-2.5 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                         >
                           <div className="flex items-center gap-2.5">
-                            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                              <ValIcon className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                            <div className="w-9 h-9 rounded-xl bg-[#f37021]/10 border border-[#f37021]/25 flex items-center justify-center shrink-0">
+                              <ValIcon className="w-4 h-4 text-[#d95d14] dark:text-[#ff944d]" />
                             </div>
-                            <h3 className="text-base font-black text-slate-900 dark:text-white">
+                            <h3 className="text-base font-black text-[#06294e] dark:text-white">
                               {val.title}
                             </h3>
                           </div>
@@ -890,12 +916,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   {statsList.map((stat, idx) => (
                     <div
                       key={stat.id || idx}
-                      className="bg-amber-500/5 dark:bg-slate-900/70 border border-amber-500/25 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-1 shadow-sm dark:shadow-none"
+                      className="bg-white dark:bg-slate-900/70 border border-[#d5e0ec] dark:border-slate-800 border-t-[3px] border-t-[#f37021] rounded-2xl p-4 sm:p-5 space-y-1 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                     >
-                      <div className="text-2xl sm:text-3xl font-black text-amber-600 dark:text-amber-400 font-mono tabular-nums">
+                      <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-[#ff944d] font-mono tabular-nums">
                         {stat.value}
                       </div>
-                      <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                      <div className="text-xs sm:text-sm font-black text-[#06294e] dark:text-white">
                         {stat.label}
                       </div>
                       {stat.note && (
@@ -910,11 +936,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 {/* Certifications & Engineering Standards */}
                 <div className="space-y-5">
                   <div className="space-y-1">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
                       <BadgeCheck className="w-4 h-4" />
                       <span>معايير الاعتماد والسلامة</span>
                     </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.certificationsTitle || 'الاعتمادات ومعايير الجودة الهندسية'}
                     </h2>
                   </div>
@@ -923,12 +949,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     {certificationsList.map((cert, idx) => (
                       <article
                         key={cert.id || idx}
-                        className="bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2 shadow-sm dark:shadow-none"
+                        className="bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-5 space-y-2 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                       >
-                        <div className="inline-block px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] font-mono font-black text-amber-700 dark:text-amber-300">
+                        <div className="inline-block px-2.5 py-1 rounded-lg bg-[#06294e] dark:bg-[#f37021]/15 border border-[#06294e] dark:border-[#f37021]/30 text-[11px] font-mono font-black text-white dark:text-[#ff944d]">
                           {cert.code}
                         </div>
-                        <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                        <h3 className="text-sm sm:text-base font-black text-[#06294e] dark:text-white">
                           {cert.title}
                         </h3>
                         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -942,11 +968,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 {/* Client Testimonials */}
                 <div className="space-y-5">
                   <div className="space-y-1">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
                       <Quote className="w-4 h-4" />
                       <span>تجارب حقيقية في الميدان</span>
                     </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.testimonialsTitle || 'آراء وثقة عملائنا في القطاعات كافة'}
                     </h2>
                   </div>
@@ -955,19 +981,19 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     {testimonialsList.map((t, idx) => (
                       <article
                         key={t.id || idx}
-                        className="bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none"
+                        className="bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-4 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                       >
                         <div className="space-y-3">
-                          <Quote className="w-6 h-6 text-amber-500/70" />
+                          <Quote className="w-6 h-6 text-[#f37021]/75" />
                           <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                             «{t.quote}»
                           </p>
                         </div>
-                        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-0.5">
-                          <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                        <div className="pt-3 border-t border-[#d5e0ec] dark:border-slate-800 space-y-0.5">
+                          <div className="text-xs sm:text-sm font-black text-[#06294e] dark:text-white">
                             {t.author || t.clientLabel}
                           </div>
-                          <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          <div className="text-[11px] font-semibold text-[#d95d14] dark:text-[#ff944d]">
                             {t.sector}
                           </div>
                         </div>
@@ -977,18 +1003,18 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {/* Interactive FAQ Accordion */}
-                <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5 shadow-sm dark:shadow-none">
+                <div className="bg-white dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
                   <div className="space-y-1">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
                       <HelpCircle className="w-4 h-4" />
                       <span>إجابات هندسية واضحة</span>
                     </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.faqTitle || 'الأسئلة الشائعة حول الأنظمة الشمسية والتخزين'}
                     </h2>
                   </div>
 
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                  <div className="divide-y divide-[#e2eaf3] dark:divide-slate-800">
                     {faqsList.map((faq, idx) => {
                       const faqKey = faq.id || `faq-${idx}`;
                       const isOpen = openFaqId === faqKey;
@@ -998,11 +1024,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                             type="button"
                             onClick={() => setOpenFaqId(isOpen ? null : faqKey)}
                             aria-expanded={isOpen}
-                            className="w-full flex items-center justify-between gap-4 py-2 text-right font-black text-sm sm:text-base text-slate-900 dark:text-white hover:text-amber-600 dark:hover:text-amber-400 transition"
+                            className="w-full flex items-center justify-between gap-4 py-2 text-right font-black text-sm sm:text-base text-[#06294e] dark:text-white hover:text-[#f37021] dark:hover:text-[#ff944d] transition"
                           >
                             <span>{faq.question}</span>
                             <ChevronDown
-                              className={`w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 transition-transform duration-200 ${
+                              className={`w-4 h-4 shrink-0 text-[#f37021] transition-transform duration-200 ${
                                 isOpen ? 'rotate-180' : ''
                               }`}
                             />
@@ -1019,13 +1045,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {/* Our Promise Highlight Callout */}
-                <div className="bg-gradient-to-l from-amber-500/15 via-amber-500/10 to-white dark:from-amber-500/15 dark:via-slate-900 dark:to-slate-900 border border-amber-500/35 rounded-2xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                <div className="bg-gradient-to-l from-[#06294e] via-[#0a3666] to-[#06294e] dark:from-[#f37021]/15 dark:via-slate-900 dark:to-slate-900 border border-[#06294e] dark:border-[#f37021]/35 rounded-2xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 text-white">
                   <div className="space-y-2 max-w-3xl">
-                    <div className="inline-flex items-center gap-2 text-xs font-black text-amber-700 dark:text-amber-400">
-                      <HeartHandshake className="w-4 h-4" />
+                    <div className="inline-flex items-center gap-2 text-xs font-black text-[#ffb07a] dark:text-[#ff944d]">
+                      <HeartHandshake className="w-4 h-4 text-[#f37021]" />
                       <span>{siteConfig.promiseTitle || 'وعدنا لعملائنا'}</span>
                     </div>
-                    <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-relaxed">
+                    <p className="text-sm sm:text-base font-bold text-slate-100 leading-relaxed">
                       {siteConfig.promiseText}
                     </p>
                   </div>
@@ -1033,23 +1059,26 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     <button
                       type="button"
                       onClick={() => switchSection('contact')}
-                      className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black transition whitespace-nowrap"
+                      className="px-5 py-2.5 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs sm:text-sm font-black transition whitespace-nowrap shadow-sm"
                     >
                       احجز معاينة ميدانية
                     </button>
-                    <a
-                      href={`tel:${primaryPhone}`}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openWhatsAppInquiry(
+                          `السلام عليكم، أود حجز معاينة ميدانية مع ${company.companyNameAr}`
+                        )
+                      }
                       className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black flex items-center gap-1.5 transition whitespace-nowrap"
                     >
-                      <Phone className="w-3.5 h-3.5 shrink-0" />
-                      <span dir="ltr" className="font-mono tabular-nums">
-                        {primaryPhone}
-                      </span>
-                    </a>
+                      <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>تواصل عبر واتساب</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => switchSection('calculator')}
-                      className="px-4 py-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
+                      className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
                     >
                       احسب منظومتك
                     </button>
@@ -1059,7 +1088,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 {/* Quick Section Directory */}
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-lg sm:text-xl font-black text-[#06294e] dark:text-white">
                       تصفح أقسام الشركة
                     </h2>
                     <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -1100,9 +1129,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       },
                       {
                         id: 'contact' as PublicSectionId,
-                        icon: Phone,
+                        icon: MessageCircle,
                         title: 'التواصل وطلب المعاينة',
-                        desc: 'تواصل مباشرة مع مكتب السموع ومكتب دورا أو أرسل طلب معاينة هندسية.',
+                        desc: 'راسل فريقنا الهندسي مباشرة عبر واتساب أو أرسل طلب معاينة هندسية لموقعك.',
                       },
                     ].map((card) => {
                       const Icon = card.icon;
@@ -1111,14 +1140,14 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           key={card.id}
                           type="button"
                           onClick={() => switchSection(card.id)}
-                          className="text-right bg-white dark:bg-slate-900/80 hover:bg-amber-50/40 dark:hover:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-500/50 rounded-2xl p-5 space-y-2 transition group shadow-sm dark:shadow-none"
+                          className="text-right bg-white dark:bg-slate-900/80 hover:bg-[#f4f7fb] dark:hover:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 hover:border-[#f37021]/60 rounded-2xl p-5 space-y-2 transition group shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                         >
                           <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-sm">
-                              <Icon className="w-4 h-4 shrink-0" />
+                            <div className="flex items-center gap-2 text-[#06294e] dark:text-[#ff944d] font-bold text-sm">
+                              <Icon className="w-4 h-4 shrink-0 text-[#f37021]" />
                               <span>{card.title}</span>
                             </div>
-                            <ArrowUpLeft className="w-4 h-4 text-slate-400 dark:text-slate-500 group-hover:text-amber-600 dark:group-hover:text-amber-400 transition" />
+                            <ArrowUpLeft className="w-4 h-4 text-slate-400 dark:text-slate-500 group-hover:text-[#f37021] transition" />
                           </div>
                           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                             {card.desc}
@@ -1138,10 +1167,10 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
                 <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
                   <div className="space-y-2 max-w-2xl">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                       {siteConfig.servicesSectionTag}
                     </div>
-                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.servicesSectionTitle}
                     </h2>
                     <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1155,7 +1184,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         `السلام عليكم، أود حجز استشارة هندسية مع ${company.companyNameAr}`
                       )
                     }
-                    className="self-start md:self-auto px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0"
+                    className="self-start md:self-auto px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0 shadow-sm"
                   >
                     <MessageCircle className="w-4 h-4 shrink-0" />
                     <span>استشارة هندسية عبر واتساب</span>
@@ -1165,8 +1194,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 {/* Top 2 Featured Photo Services */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
                   {svc1 && (
-                    <article className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm dark:shadow-none">
-                      <div className="aspect-[16/9] bg-slate-950 overflow-hidden">
+                    <article className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
+                      <div className="aspect-[16/9] bg-[#06294e] overflow-hidden">
                         {!storageImgFailed ? (
                           <img
                             src={resolvedSvc1Image}
@@ -1179,16 +1208,16 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           />
                         ) : (
                           <div className="w-full h-full flex flex-col items-center justify-center p-8 gap-3 text-slate-300">
-                            <BatteryCharging className="w-12 h-12 text-amber-400" />
+                            <BatteryCharging className="w-12 h-12 text-[#f37021]" />
                             <span className="text-sm font-bold">{svc1.title}</span>
                           </div>
                         )}
                       </div>
                       <div className="p-6 space-y-2">
-                        <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                        <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                           {svc1.tag}
                         </div>
-                        <h3 className="text-xl font-black text-slate-900 dark:text-white">
+                        <h3 className="text-xl font-black text-[#06294e] dark:text-white">
                           {svc1.title}
                         </h3>
                         <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -1199,8 +1228,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   )}
 
                   {svc2 && (
-                    <article className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm dark:shadow-none">
-                      <div className="aspect-[16/9] bg-slate-950 overflow-hidden">
+                    <article className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
+                      <div className="aspect-[16/9] bg-[#06294e] overflow-hidden">
                         {!windImgFailed ? (
                           <img
                             src={resolvedSvc2Image}
@@ -1213,16 +1242,16 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           />
                         ) : (
                           <div className="w-full h-full flex flex-col items-center justify-center p-8 gap-3 text-slate-300">
-                            <Wind className="w-12 h-12 text-amber-400" />
+                            <Wind className="w-12 h-12 text-[#f37021]" />
                             <span className="text-sm font-bold">{svc2.title}</span>
                           </div>
                         )}
                       </div>
                       <div className="p-6 space-y-2">
-                        <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                        <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                           {svc2.tag}
                         </div>
-                        <h3 className="text-xl font-black text-slate-900 dark:text-white">
+                        <h3 className="text-xl font-black text-[#06294e] dark:text-white">
                           {svc2.title}
                         </h3>
                         <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -1239,16 +1268,16 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     {restServices.map((card) => (
                       <article
                         key={card.id}
-                        className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-2.5 flex flex-col justify-between shadow-sm dark:shadow-none"
+                        className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 space-y-2.5 flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                       >
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                            <span className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                               {card.tag}
                             </span>
-                            <Zap className="w-4 h-4 text-amber-500/70 shrink-0" />
+                            <Zap className="w-4 h-4 text-[#f37021] shrink-0" />
                           </div>
-                          <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-snug">
+                          <h3 className="text-base sm:text-lg font-black text-[#06294e] dark:text-white leading-snug">
                             {card.title}
                           </h3>
                           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1265,9 +1294,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   {agenciesList.map((brand, idx) => (
                     <div
                       key={`${brand.name}-${idx}`}
-                      className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-4 text-center shadow-sm dark:shadow-none"
+                      className="bg-white dark:bg-slate-900/70 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-4 py-4 text-center shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                     >
-                      <div className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                      <div className="text-base sm:text-lg font-black text-[#06294e] dark:text-white">
                         {brand.name}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -1286,10 +1315,10 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
                 <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
                   <div className="space-y-2 max-w-2xl">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                       {siteConfig.systemsSectionTag}
                     </div>
-                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.systemsSectionTitle}
                     </h2>
                     <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1297,7 +1326,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl self-start md:self-auto shadow-sm dark:shadow-none">
+                  <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-xl self-start md:self-auto shadow-xs dark:shadow-none">
                     {(['all', 'سكني', 'تجاري', 'زراعي'] as const).map((aud) => (
                       <button
                         key={aud}
@@ -1305,8 +1334,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         onClick={() => setAudienceFilter(aud)}
                         className={`px-3.5 py-2 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 ${
                           audienceFilter === aud
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                            ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white'
                         }`}
                       >
                         {aud === 'all' ? 'الكل' : aud}
@@ -1316,7 +1345,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {filteredSystems.length === 0 ? (
-                  <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                  <div className="bg-white dark:bg-slate-900/70 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                     لا توجد باقات مصنّفة تحت هذا التبويب حالياً — تواصل معنا لتفصيل منظومة خاصة لاحتياجك.
                   </div>
                 ) : (
@@ -1328,9 +1357,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       return (
                         <article
                           key={sys.id}
-                          className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-amber-500/50 transition-colors shadow-sm dark:shadow-none"
+                          className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#f37021]/60 transition-colors shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                         >
-                          <div className="aspect-[16/9] bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-hidden relative">
+                          <div className="aspect-[16/9] bg-[#06294e] border-b border-[#d5e0ec] dark:border-slate-800 overflow-hidden relative">
                             <img
                               src={cardPhoto}
                               alt={sys.name}
@@ -1343,12 +1372,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               }}
                               className="w-full h-full object-cover"
                             />
-                            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent pointer-events-none" />
+                            <div className="absolute inset-0 bg-gradient-to-t from-[#06294e]/85 via-transparent to-transparent pointer-events-none" />
                             <div className="absolute bottom-3 right-3 left-3 flex items-center justify-between gap-2 text-xs">
-                              <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-black">
+                              <span className="px-2.5 py-1 rounded-lg bg-[#f37021] text-white font-black">
                                 {sys.targetAudience} · {sys.capacityKW} kW
                               </span>
-                              <span className="px-2.5 py-1 rounded-lg bg-slate-950/80 text-emerald-300 font-bold flex items-center gap-1">
+                              <span className="px-2.5 py-1 rounded-lg bg-[#06294e]/85 text-emerald-300 font-bold flex items-center gap-1">
                                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                                 <span>ضمان {sys.warrantyYears} سنة</span>
                               </span>
@@ -1357,7 +1386,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
                           <div className="p-6 sm:p-7 flex-1 flex flex-col justify-between gap-6">
                             <div className="space-y-4">
-                              <h3 className="text-xl font-black text-slate-900 dark:text-white leading-snug">
+                              <h3 className="text-xl font-black text-[#06294e] dark:text-white leading-snug">
                                 {sys.name}
                               </h3>
                               <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -1365,7 +1394,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               </p>
 
                               {sys.components.length > 0 && (
-                                <ul className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                                <ul className="pt-3 border-t border-[#d5e0ec] dark:border-slate-800/80 space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
                                   {sys.components.map((comp, idx) => (
                                     <li key={`${sys.id}-c-${idx}`} className="flex items-start gap-2">
                                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
@@ -1376,12 +1405,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               )}
                             </div>
 
-                            <div className="pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="pt-4 border-t border-[#d5e0ec] dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                               <div>
                                 <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
                                   التسعير والاعتماد
                                 </span>
-                                <span className="text-sm font-bold text-amber-600 dark:text-amber-400">
+                                <span className="text-sm font-bold text-[#06294e] dark:text-[#ff944d]">
                                   عرض سعر هندسي حسب المعاينة
                                 </span>
                               </div>
@@ -1390,7 +1419,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => addSystemToInquiry(sys)}
-                                  className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold transition whitespace-nowrap"
+                                  className="px-3.5 py-2.5 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-white text-xs font-bold transition whitespace-nowrap"
                                 >
                                   أضف للاستفسار
                                 </button>
@@ -1401,7 +1430,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                                       `السلام عليكم، أود الاستفسار وطلب عرض سعر للباقة: ${sys.name} (${sys.capacityKW} kW)`
                                     )
                                   }
-                                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
+                                  className="px-4 py-2.5 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
                                 >
                                   <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                                   <span>اطلب عرض سعر</span>
@@ -1438,10 +1467,10 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
                 <div className="space-y-8">
                   <div className="space-y-2 max-w-2xl">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                       {siteConfig.projectsSectionTag}
                     </div>
-                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.projectsSectionTitle}
                     </h2>
                     <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1457,9 +1486,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         return (
                           <article
                             key={proj.id}
-                            className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm dark:shadow-none"
+                            className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                           >
-                            <div className="aspect-[16/9] bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-hidden">
+                            <div className="aspect-[16/9] bg-[#06294e] border-b border-[#d5e0ec] dark:border-slate-800 overflow-hidden">
                               <img
                                 src={coverPhoto}
                                 alt={proj.projectName}
@@ -1476,11 +1505,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
                             <div className="p-5 sm:p-6 space-y-3 flex-1 flex flex-col justify-between">
                               <div className="space-y-2">
-                                <div className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+                                <div className="text-xs font-semibold text-[#d95d14] dark:text-[#ff944d]">
                                   {PROJECT_STATUS_LABELS[proj.status]}
                                   {proj.startDate ? ` · ${proj.startDate}` : ''}
                                 </div>
-                                <h3 className="text-lg font-black text-slate-900 dark:text-white leading-snug">
+                                <h3 className="text-lg font-black text-[#06294e] dark:text-white leading-snug">
                                   {proj.projectName}
                                 </h3>
                                 {proj.summary && (
@@ -1490,7 +1519,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                                 )}
                               </div>
 
-                              <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                              <div className="pt-3 border-t border-[#d5e0ec] dark:border-slate-800/80 space-y-2 text-xs text-slate-600 dark:text-slate-300">
                                 {proj.equipmentHighlights.length > 0 && (
                                   <div className="leading-relaxed">
                                     <span className="text-slate-500 dark:text-slate-400">المكونات: </span>
@@ -1536,9 +1565,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         return (
                           <article
                             key={item.sector}
-                            className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm dark:shadow-none"
+                            className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                           >
-                            <div className="aspect-[16/9] bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-hidden">
+                            <div className="aspect-[16/9] bg-[#06294e] border-b border-[#d5e0ec] dark:border-slate-800 overflow-hidden">
                               <img
                                 src={item.photo}
                                 alt={item.title}
@@ -1548,11 +1577,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               />
                             </div>
                             <div className="p-6 space-y-2.5">
-                              <div className="flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
+                              <div className="flex items-center gap-2 text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                                 <Icon className="w-4 h-4 shrink-0" />
                                 <span>{item.sector}</span>
                               </div>
-                              <h3 className="text-lg font-black text-slate-900 dark:text-white leading-snug">
+                              <h3 className="text-lg font-black text-[#06294e] dark:text-white leading-snug">
                                 {item.title}
                               </h3>
                               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1567,12 +1596,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {/* Competitive Advantages Grid */}
-                <div className="pt-8 border-t border-slate-200 dark:border-slate-800/80 space-y-6">
+                <div className="pt-8 border-t border-[#d5e0ec] dark:border-slate-800/80 space-y-6">
                   <div className="space-y-1">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                       لماذا يختارنا العملاء
                     </div>
-                    <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                    <h3 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.advantagesTitle}
                     </h3>
                   </div>
@@ -1581,12 +1610,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     {advantagesList.map((adv, idx) => (
                       <div
                         key={`${adv.index}-${idx}`}
-                        className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5 shadow-sm dark:shadow-none"
+                        className="bg-white dark:bg-slate-900/70 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-5 space-y-2.5 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
                       >
-                        <div className="text-xs font-mono font-black text-amber-600 dark:text-amber-400">
+                        <div className="text-xs font-mono font-black text-[#f37021]">
                           {adv.index}.
                         </div>
-                        <h4 className="text-base font-black text-slate-900 dark:text-white">
+                        <h4 className="text-base font-black text-[#06294e] dark:text-white">
                           {adv.title}
                         </h4>
                         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1620,10 +1649,10 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
                 <div className="lg:col-span-6 space-y-6">
                   <div className="space-y-3">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                       {siteConfig.contactTag}
                     </div>
-                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                    <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.contactTitle}
                     </h2>
                     <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1631,63 +1660,52 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </p>
                   </div>
 
-                  {/* Two Company Offices (مكتب السموع & مكتب دورا) */}
+                  {/* Two Company Offices (مكتب السموع & مكتب دورا - exclusively in Contact) */}
                   <div className="space-y-3">
-                    <div className="text-xs font-black text-slate-700 dark:text-slate-300">
+                    <div className="text-xs font-black text-[#06294e] dark:text-slate-300">
                       {siteConfig.officesTitle || 'مكاتبنا ومراكز الخدمة'}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {officesList.map((office) => (
                         <div
                           key={office.id}
-                          className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 shadow-sm dark:shadow-none"
+                          className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-5 space-y-3 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none flex flex-col justify-between"
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
-                              <MapPin className="w-3.5 h-3.5 shrink-0" />
-                              <span>فرع معتمد</span>
-                            </span>
-                          </div>
-                          <div className="font-black text-slate-900 dark:text-white text-base">
-                            {office.name}
-                          </div>
-                          <div className="text-xs text-slate-600 dark:text-slate-400">
-                            {office.address}
-                          </div>
-                          {office.hours && (
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                              <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span>{office.hours}</span>
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
+                                <MapPin className="w-3.5 h-3.5 shrink-0" />
+                                <span>فرع معتمد</span>
+                              </span>
                             </div>
-                          )}
-                          {office.phone && (
-                            <>
-                              <div className="text-sm font-mono text-slate-800 dark:text-slate-300 tabular-nums pt-0.5">
-                                {office.phone}
+                            <div className="font-black text-[#06294e] dark:text-white text-base">
+                              {office.name}
+                            </div>
+                            <div className="text-xs text-slate-600 dark:text-slate-400">
+                              {office.address}
+                            </div>
+                            {office.hours && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
+                                <span>{office.hours}</span>
                               </div>
-                              <div className="flex items-center gap-2 pt-1">
-                                <a
-                                  href={`tel:${office.phone}`}
-                                  className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-                                >
-                                  <Phone className="w-3.5 h-3.5 shrink-0" />
-                                  <span>اتصال</span>
-                                </a>
-                                <a
-                                  href={buildWhatsAppUrl(
-                                    office.phone,
-                                    `السلام عليكم ${company.companyNameAr} (${office.name})، أود الاستفسار عن أنظمة الطاقة الشمسية.`
-                                  )}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-                                >
-                                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                                  <span>واتساب</span>
-                                </a>
-                              </div>
-                            </>
-                          )}
+                            )}
+                          </div>
+
+                          <div className="pt-2">
+                            <a
+                              href={buildWhatsAppUrl(
+                                office.phone || primaryPhone,
+                                `السلام عليكم ${company.companyNameAr} (${office.name})، أود الاستفسار عن أنظمة الطاقة الشمسية.`
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap shadow-xs"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>تواصل عبر واتساب</span>
+                            </a>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1695,13 +1713,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {/* Contact Request Form */}
-                <div className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-5 shadow-sm dark:shadow-none">
+                <div className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-5 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
                   <div className="space-y-1">
-                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
                       <ClipboardCheck className="w-4 h-4" />
                       <span>نموذج طلب معاينة أو عرض سعر رسمي</span>
                     </div>
-                    <h3 className="text-xl font-black text-slate-900 dark:text-white">
+                    <h3 className="text-xl font-black text-[#06294e] dark:text-white">
                       أرسل بيانات مشروعك الآن
                     </h3>
                   </div>
@@ -1722,7 +1740,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           value={visitName}
                           onChange={(e) => setVisitName(e.target.value)}
                           placeholder="الاسم الكامل"
-                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-amber-500"
+                          className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                         />
                       </div>
                       <div>
@@ -1730,7 +1748,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           htmlFor="visit-phone"
                           className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1"
                         >
-                          رقم الهاتف *
+                          رقم هاتفك للتواصل *
                         </label>
                         <input
                           id="visit-phone"
@@ -1740,7 +1758,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           value={visitPhone}
                           onChange={(e) => setVisitPhone(e.target.value)}
                           placeholder="059xxxxxxx"
-                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:border-amber-500"
+                          className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                         />
                       </div>
                     </div>
@@ -1758,7 +1776,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         value={visitCompany}
                         onChange={(e) => setVisitCompany(e.target.value)}
                         placeholder="منزل سكني، مصنع، مزرعة — المدينة أو البلدة"
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-amber-500"
+                        className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                       />
                     </div>
 
@@ -1774,8 +1792,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         rows={3}
                         value={visitNotes}
                         onChange={(e) => setVisitNotes(e.target.value)}
-                        placeholder="مثال: أرغب بمنظومة 12kW هجينة مع بطاريات لمنزل في منطقة السموع أو دورا..."
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-amber-500"
+                        placeholder="مثال: أرغب بمنظومة 12kW هجينة مع بطاريات لمنزل أو منشأة في محافظة الخليل..."
+                        className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                       />
                     </div>
 
@@ -1798,7 +1816,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       <button
                         type="submit"
                         disabled={visitSubmitting}
-                        className="flex-1 py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
+                        className="flex-1 py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
                       >
                         {visitSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
                         <span>إرسال الطلب للفريق الهندسي</span>
@@ -1818,9 +1836,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               .join('\n')
                           )
                         }
-                        className="py-3 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition whitespace-nowrap"
+                        className="py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition whitespace-nowrap"
                       >
-                        <MessageCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <MessageCircle className="w-4 h-4 shrink-0" />
                         <span>إرسال واتساب</span>
                       </button>
                     </div>
@@ -1831,33 +1849,26 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           )}
         </main>
 
-        {/* Quiet Footer */}
-        <footer className="border-t border-slate-200 dark:border-slate-900 bg-white dark:bg-slate-950 py-6">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-            <div className="text-center md:text-right space-y-1">
-              <div>
-                © {new Date().getFullYear()} {company.companyNameAr || COMPANY_INFO.nameAr} —{' '}
-                {siteConfig.footerNote || 'مكتب دورا (0599973304) · مكتب السموع (0594345464) · الخليل - فلسطين'}
-              </div>
-              <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 text-[11px]">
-                <a
-                  href={`tel:${primaryPhone}`}
-                  className="inline-flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400 hover:underline"
-                >
-                  <Phone className="w-3 h-3" />
-                  <span dir="ltr">{primaryPhone}</span>
-                </a>
-                {officesList[1]?.phone && officesList[1].phone !== primaryPhone && (
-                  <a
-                    href={`tel:${officesList[1].phone}`}
-                    className="inline-flex items-center gap-1 font-mono font-semibold text-slate-600 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400"
-                  >
-                    <Phone className="w-3 h-3" />
-                    <span dir="ltr">{officesList[1].phone}</span>
-                  </a>
-                )}
+        {/* Branded Deep Navy Footer */}
+        <footer className="border-t border-[#06294e] dark:border-slate-900 bg-[#06294e] dark:bg-slate-950 py-7 text-slate-200">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-5 text-xs">
+            <div className="flex flex-col sm:flex-row items-center gap-3.5 text-center sm:text-right">
+              <RawafidLogo
+                variant="header"
+                width={76}
+                height={50}
+                customSrc={company.logoDataUrl || undefined}
+              />
+              <div className="space-y-1">
+                <div className="font-bold text-white">
+                  © {new Date().getFullYear()} {company.companyNameAr || COMPANY_INFO.nameAr}
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  {siteConfig.footerNote || 'الخليل — فلسطين · وكلاء Deye & Jinko المعتمدون'}
+                </div>
               </div>
             </div>
+
             <div className="flex flex-wrap items-center justify-center gap-4">
               {SECTION_TABS.filter((t) => t.id !== 'home').map((tab) => (
                 <button
@@ -1866,18 +1877,30 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   onClick={() => switchSection(tab.id)}
                   className={`transition ${
                     activeSection === tab.id
-                      ? 'text-amber-600 dark:text-amber-400 font-bold'
-                      : 'hover:text-amber-600 dark:hover:text-amber-400'
+                      ? 'text-[#ff944d] font-bold'
+                      : 'text-slate-300 hover:text-[#ff944d]'
                   }`}
                 >
                   {tab.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() =>
+                  openWhatsAppInquiry(
+                    `السلام عليكم، أود التواصل مع ${company.companyNameAr} للاستفسار عن أنظمة الطاقة الشمسية.`
+                  )
+                }
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 transition"
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>تواصل عبر واتساب</span>
+              </button>
               {!previewMode && (
                 <button
                   type="button"
                   onClick={() => setLoginModalOpen(true)}
-                  className="text-slate-700 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400 transition font-bold"
+                  className="text-white hover:text-[#ff944d] transition font-bold"
                 >
                   بوابة الإدارة وفريق العمل
                 </button>
@@ -1891,11 +1914,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           <button
             type="button"
             onClick={() => setInquiryDrawerOpen(true)}
-            className="fixed bottom-4 left-4 z-40 px-4 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-2xl shadow-amber-500/25 flex items-center gap-2 transition"
+            className="fixed bottom-4 left-4 z-40 px-4 py-3 rounded-2xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black shadow-2xl shadow-[#06294e]/30 flex items-center gap-2 transition"
           >
             <ShoppingBag className="w-4 h-4 shrink-0" />
             <span>قائمة الاستفسار</span>
-            <span className="font-mono tabular-nums bg-slate-950 text-amber-400 px-2 py-0.5 rounded-lg">
+            <span className="font-mono tabular-nums bg-[#06294e] text-white px-2 py-0.5 rounded-lg">
               {totalInquiryQty}
             </span>
           </button>
@@ -1915,35 +1938,35 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
         {/* Staff & Management Login Modal */}
         {!previewMode && loginModalOpen && (
           <div
-            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-[#06294e]/75 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
             aria-label="تسجيل دخول الإدارة وفريق العمل"
           >
-            <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5 text-center relative">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5 text-center relative">
               <button
                 type="button"
                 onClick={() => setLoginModalOpen(false)}
-                className="absolute top-4 left-4 p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                className="absolute top-4 left-4 p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-[#06294e] dark:hover:text-white hover:bg-[#f4f7fb] dark:hover:bg-slate-800 transition"
                 aria-label="إغلاق نافذة تسجيل الدخول"
               >
                 <X className="w-4 h-4" />
               </button>
 
               <div className="flex justify-center pt-1">
-                <div className="bg-white rounded-2xl p-2.5 border border-amber-500/30 shadow-md">
+                <div className="bg-white rounded-2xl p-2.5 border border-[#06294e]/20 shadow-md">
                   <RawafidLogo
                     variant="full"
-                    width={116}
-                    height={76}
+                    width={132}
+                    height={84}
                     customSrc={company.logoDataUrl || undefined}
                   />
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <h2 className="text-lg font-black text-slate-900 dark:text-white flex items-center justify-center gap-2">
-                  <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-lg font-black text-[#06294e] dark:text-white flex items-center justify-center gap-2">
+                  <Lock className="w-4 h-4 text-[#f37021]" />
                   <span>بوابة الإدارة وفريق العمل</span>
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1975,12 +1998,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           setCopiedHost(true);
                           window.setTimeout(() => setCopiedHost(false), 2500);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-[11px] font-bold flex items-center gap-1.5 transition"
+                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#f4f7fb] dark:hover:bg-slate-800 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-[11px] font-bold flex items-center gap-1.5 transition"
                       >
                         {copiedHost ? (
                           <Check className="w-3 h-3 text-emerald-500" />
                         ) : (
-                          <Copy className="w-3 h-3 text-amber-500" />
+                          <Copy className="w-3 h-3 text-[#f37021]" />
                         )}
                         <span>
                           {copiedHost ? 'تم نسخ النطاق' : `نسخ النطاق (${window.location.hostname})`}
@@ -1991,7 +2014,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1.5 transition"
+                          className="px-2.5 py-1.5 rounded-lg bg-[#f37021]/15 hover:bg-[#f37021]/25 border border-[#f37021]/40 text-[#d95d14] dark:text-[#ff944d] text-[11px] font-bold flex items-center gap-1.5 transition"
                         >
                           <ExternalLink className="w-3 h-3" />
                           <span>فتح إعدادات Firebase Auth</span>
@@ -2004,13 +2027,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
               {unauthorizedUserEmail ? (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 text-right space-y-2">
-                    <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                  <div className="p-4 rounded-xl bg-[#f37021]/10 border border-[#f37021]/35 text-right space-y-2">
+                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                       الحساب غير مخوّل للدخول إلى لوحة الإدارة
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                       تم تسجيل الدخول بالحساب{' '}
-                      <span className="font-mono text-slate-900 dark:text-white font-bold">
+                      <span className="font-mono text-[#06294e] dark:text-white font-bold">
                         {unauthorizedUserEmail}
                       </span>
                       ، لكنه لا يمتلك صلاحية معتمدة بعد. يرجى الطلب من الإدارة تفعيل حسابك من قسم الصلاحيات، أو تسجيل الخروج والدخول بحساب إداري معتمد.
@@ -2019,7 +2042,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   <button
                     type="button"
                     onClick={() => void logout()}
-                    className="w-full py-3 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold text-sm flex items-center justify-center gap-2 transition"
+                    className="w-full py-3 px-4 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-white font-bold text-sm flex items-center justify-center gap-2 transition"
                   >
                     <LogOut className="w-4 h-4" />
                     <span>تسجيل الخروج / التبديل لحساب آخر</span>
@@ -2030,7 +2053,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   type="button"
                   disabled={isSigningIn}
                   onClick={() => void signInWithGoogle()}
-                  className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition"
+                  className="w-full py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#f37021]/20 transition"
                 >
                   {isSigningIn ? (
                     <Loader2 className="w-4 h-4 animate-spin" />

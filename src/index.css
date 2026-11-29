@@ -151,20 +151,20 @@
 }
 
 [data-theme="light"] {
-  --t-bg: #eef2f7;
-  --t-bg-grad: linear-gradient(135deg, #eef2f7 0%, #f8fafc 50%, #e2e8f0 100%);
+  --t-bg: #eef3f8;
+  --t-bg-grad: linear-gradient(135deg, #eef3f8 0%, #f6f9fc 52%, #e5edf6 100%);
   --t-surface: #ffffff;
-  --t-surface-90: rgba(255, 255, 255, 0.96);
-  --t-surface-deep: #f1f5f9;
-  --t-surface-deep-soft: rgba(241, 245, 249, 0.9);
-  --t-surface-hover: #e2e8f0;
-  --t-border: #cbd5e1;
-  --t-border-subtle: #cbd5e1;
+  --t-surface-90: rgba(255, 255, 255, 0.97);
+  --t-surface-deep: #f2f6fb;
+  --t-surface-deep-soft: rgba(242, 246, 251, 0.94);
+  --t-surface-hover: #e5edf6;
+  --t-border: #d0dce9;
+  --t-border-subtle: #d0dce9;
   --t-accent: #f37021;
   --t-accent-strong: #d95d14;
-  --t-accent-text: #c2410c;
-  --t-accent-soft: rgba(243, 112, 33, 0.12);
-  --t-accent-border: rgba(243, 112, 33, 0.38);
+  --t-accent-text: #06294e;
+  --t-accent-soft: rgba(6, 41, 78, 0.08);
+  --t-accent-border: rgba(6, 41, 78, 0.22);
   --t-on-accent: #ffffff;
   --t-text: #0f172a;
   --t-text-secondary: #334155;
@@ -193,12 +193,22 @@
 }
 
 .theme-nav-active {
+  background: linear-gradient(to left, #06294e, #0c3b6e) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 16px -4px rgba(6, 41, 78, 0.28) !important;
+}
+
+[data-theme]:not([data-theme="light"]) .theme-nav-active {
   background: linear-gradient(to left, var(--t-accent), var(--t-accent-strong)) !important;
   color: var(--t-on-accent) !important;
   box-shadow: 0 6px 16px -4px var(--t-accent-border) !important;
 }
 
 .theme-nav-active .theme-nav-active-icon {
+  color: #ffffff !important;
+}
+
+[data-theme]:not([data-theme="light"]) .theme-nav-active .theme-nav-active-icon {
   color: var(--t-on-accent) !important;
 }
 
@@ -312,14 +322,37 @@
   color: var(--t-text-muted) !important;
 }
 
+[data-theme="light"] .theme-shell :is(
+  .text-emerald-300,
+  .text-emerald-400
+):not(.contract-a4-page *):not(.official-a4-page *):not([class*="bg-emerald-600"] *) {
+  color: #047857 !important;
+}
+
+[data-theme="light"] .theme-shell :is(
+  .text-sky-300,
+  .text-sky-400,
+  .text-blue-300,
+  .text-blue-400
+):not(.contract-a4-page *):not(.official-a4-page *) {
+  color: #0369a1 !important;
+}
+
+[data-theme="light"] .theme-shell :is(
+  .text-red-300,
+  .text-red-400
+):not(.contract-a4-page *):not(.official-a4-page *):not([class*="bg-red-600"] *) {
+  color: #b91c1c !important;
+}
+
 [data-theme="light"] .theme-shell :is(input, select, textarea):not(.contract-a4-page *):not(.official-a4-page *):not(.bg-white) {
   color: #0f172a !important;
 }
 
 [data-theme="light"] .theme-shell .from-slate-900 {
   --tw-gradient-from: #ffffff !important;
-  --tw-gradient-via: #f8fafc !important;
-  --tw-gradient-to: #f1f5f9 !important;
+  --tw-gradient-via: #f5f8fc !important;
+  --tw-gradient-to: #eef3f8 !important;
 }
 
 /* =========================================================

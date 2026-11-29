@@ -29,8 +29,8 @@ const BOOTSTRAP_ADMIN_EMAILS = new Set([
 ]);
 
 const PUBLIC_OFFICE_DEPT_LABELS = [
-  'قسم المشاريع والخدمة — مكتب دورا',
-  'قسم الهندسة والمبيعات — مكتب السموع',
+  'قسم المشاريع والخدمة الهندسية',
+  'قسم الهندسة والمبيعات',
 ];
 
 function getClientIp(req: Request): string {
@@ -742,8 +742,8 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
     companyNameEn: String(c.companyNameEn || 'RAWAFED ENERGY SOLUTIONS').slice(0, 140),
     taglineAr: String(c.taglineAr || '').slice(0, 220),
     taglineEn: String(c.taglineEn || '').slice(0, 220),
-    locationAr: String(c.locationAr || 'الخليل (مكتب السموع · مكتب دورا) - فلسطين').slice(0, 160),
-    locationEn: String(c.locationEn || 'Hebron (Al-Samou & Dura Offices) - Palestine').slice(0, 160),
+    locationAr: String(c.locationAr || 'الخليل - فلسطين').replace(/\(مكتب.*?\)/g, '').trim().slice(0, 160) || 'الخليل - فلسطين',
+    locationEn: String(c.locationEn || 'Hebron - Palestine').replace(/\(Al-Samou.*?\)/gi, '').trim().slice(0, 160) || 'Hebron - Palestine',
     agentsAr: String(c.agentsAr || '').slice(0, 180),
     agentsEn: String(c.agentsEn || '').slice(0, 180),
     managers: Array.isArray(c.managers)
@@ -756,12 +756,7 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
           .slice(0, 6)
           .map((m: any, idx: number) => {
             const phone = String(m?.phone || '').slice(0, 30);
-            const digits = phone.replace(/[^\d]/g, '');
-            const label = digits.includes('0599973304')
-              ? 'قسم المشاريع والخدمة — مكتب دورا'
-              : digits.includes('0594345464')
-                ? 'قسم الهندسة والمبيعات — مكتب السموع'
-                : PUBLIC_OFFICE_DEPT_LABELS[idx] || `قسم الاستشارات والمشاريع ${idx + 1}`;
+            const label = PUBLIC_OFFICE_DEPT_LABELS[idx] || `قسم الاستشارات والمشاريع ${idx + 1}`;
             return {
               name: label,
               phone,

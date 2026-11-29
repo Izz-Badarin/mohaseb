@@ -171,7 +171,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
   onUpdateProject,
   onDeleteProject,
 }) => {
-  const { settings, updateSettings } = useAppSettings();
+  const { settings, updateSettings, settingsSyncError, flushSettingsSave } = useAppSettings();
   const { profile } = useAuth();
 
   const [subTab, setSubTab] = useState<PublicAdminSubTab>('hero');
@@ -273,6 +273,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
       sanitizePublicSiteConfig(
         settings.publicSiteConfig || DEFAULT_PUBLIC_SITE_CONFIG,
         true,
+        true,
         true
       ),
     [settings.publicSiteConfig]
@@ -308,10 +309,17 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
   const handlePublishNow = async () => {
     setIsPublishing(true);
     try {
-      await publishPublicShowcase(liveSnapshot, siteConfig.inquiryEmails);
-      notify('ok', 'تم حفظ ونشر جميع تعديلات الموقع الخارجي بنجاح.');
+      const settingsSaved = await flushSettingsSave();
+      const result = await publishPublicShowcase(liveSnapshot, siteConfig.inquiryEmails);
+      if (result.ok && settingsSaved) {
+        notify('ok', 'تم حفظ ونشر جميع تعديلات الموقع الخارجي بنجاح.');
+      } else if (result.ok) {
+        notify('err', 'تم تحديث العرض العام، لكن تعذر تثبيت مسودة الإعدادات في السحابة.');
+      } else {
+        notify('err', result.error || 'تعذر حفظ ونشر تعديلات الموقع الخارجي.');
+      }
     } catch {
-      notify('err', 'تم الحفظ محلياً، وتعذر إرسال التحديث اللحظي للخادم.');
+      notify('err', 'تعذر إرسال التحديث حالياً.');
     } finally {
       setIsPublishing(false);
     }
@@ -998,6 +1006,12 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
           </button>
         </div>
       </div>
+
+      {settingsSyncError && (
+        <div className="p-3.5 rounded-xl border bg-red-500/15 border-red-500/40 text-red-300 text-xs sm:text-sm font-bold">
+          تعذر مزامنة إعدادات الموقع الخارجي: {settingsSyncError}
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -1754,10 +1768,10 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
               <div>
                 <h3 className="text-base font-black text-white flex items-center gap-2">
                   <MapPin className="w-4 h-4 text-amber-400" />
-                  <span>مكاتب الشركة ومراكز الخدمة (تظهر في الواجهة والتواصل)</span>
+                  <span>مكاتب الشركة ومراكز الخدمة (تظهر في قسم تواصل معنا فقط)</span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  تظهر المكاتب المعتمدة (مثل مكتب السموع ومكتب دورا) بدون أي أسماء شخصية.
+                  تظهر المكاتب المعتمدة حصراً في خانة «تواصل معنا» عبر أزرار واتساب دون إظهار أرقام الهاتف أو أي أسماء شخصية.
                 </p>
               </div>
               <button

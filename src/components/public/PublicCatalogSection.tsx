@@ -116,7 +116,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
         {/* Section Heading + Inquiry Drawer Trigger */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="space-y-2 max-w-2xl">
-            <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+            <div className="text-xs font-bold text-[#06294e] dark:text-[#ff944d]">
               {sectionTag || 'الكتالوج المباشر للمستودع'}
             </div>
             <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
@@ -131,18 +131,18 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
           <button
             type="button"
             onClick={onOpenInquiryDrawer}
-            className="self-start lg:self-auto px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0 shadow-sm dark:shadow-none"
+            className="self-start lg:self-auto px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-[#06294e]/25 dark:border-[#f37021]/40 text-[#06294e] dark:text-[#ff944d] text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0 shadow-sm dark:shadow-none"
           >
             <ShoppingBag className="w-4 h-4 shrink-0" />
             <span>قائمة الاستفسار وطلب عرض السعر</span>
-            <span className="font-mono tabular-nums text-amber-950 dark:text-white bg-amber-500/20 px-2 py-0.5 rounded-md">
+            <span className="font-mono tabular-nums text-white bg-[#06294e] dark:bg-[#f37021] px-2 py-0.5 rounded-md">
               {inquiryCount}
             </span>
           </button>
         </div>
 
         {/* Search + Availability Filter Toolbar */}
-        <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-4 shadow-sm dark:shadow-none">
+        <div className="bg-white dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 space-y-4 shadow-[0_4px_20px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
           <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -152,7 +152,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="ابحث باسم المنتج، الماركة (Deye, Jinko)، الموديل أو السعة..."
                 aria-label="بحث في المنتجات"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pr-10 pl-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl pr-10 pl-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
               />
             </div>
 
@@ -162,8 +162,8 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                 onClick={() => setOnlyAvailable((v) => !v)}
                 className={`px-4 py-2.5 rounded-xl text-xs font-bold border transition whitespace-nowrap shrink-0 ${
                   onlyAvailable
-                    ? 'bg-amber-500 text-slate-950 border-amber-500'
-                    : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]'
+                    : 'bg-[#f4f7fb] dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-[#d5e0ec] dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-700'
                 }`}
               >
                 {onlyAvailable ? 'عرض المتوفر بالمستودع فقط' : 'تصفية: المتوفر حالياً'}
@@ -196,14 +196,14 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                     onClick={() => setSelectedCategory(cat)}
                     className={`px-3.5 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                       isActive
-                        ? 'bg-amber-500 text-slate-950 shadow-sm'
-                        : 'bg-slate-100 dark:bg-slate-950/90 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        ? 'bg-[#06294e] text-white dark:bg-[#f37021] shadow-sm'
+                        : 'bg-[#f4f7fb] dark:bg-slate-950/90 text-slate-700 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white border border-[#d5e0ec] dark:border-slate-800 hover:border-[#06294e]/35 dark:hover:border-slate-700'
                     }`}
                   >
                     <span>{CATEGORY_LABELS[cat]}</span>
                     <span
                       className={`text-[11px] font-mono tabular-nums ${
-                        isActive ? 'text-slate-900' : 'text-slate-500'
+                        isActive ? 'text-white/90' : 'text-slate-500'
                       }`}
                     >
                       ({categoryCounts[cat] || 0})
@@ -217,7 +217,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
 
         {/* Empty Search State */}
         {filteredProducts.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3 shadow-sm dark:shadow-none">
+          <div className="bg-white dark:bg-slate-900/60 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-10 text-center space-y-3 shadow-sm dark:shadow-none">
             <Package className="w-10 h-10 text-slate-400 dark:text-slate-500 mx-auto" />
             <div className="text-base font-bold text-slate-900 dark:text-white">
               لا توجد منتجات مطابقة لخيارات البحث الحالية
@@ -232,7 +232,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                 setSelectedCategory('all');
                 setOnlyAvailable(false);
               }}
-              className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold hover:bg-amber-400 transition"
+              className="px-4 py-2 rounded-xl bg-[#f37021] text-white text-xs font-bold hover:bg-[#d95d14] transition"
             >
               عرض جميع المنتجات
             </button>
@@ -260,10 +260,10 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                 return (
                   <article
                     key={product.id}
-                    className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-amber-500/50 hover:-translate-y-0.5 transition-all shadow-sm dark:shadow-none"
+                    className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#06294e]/45 dark:hover:border-[#f37021]/60 hover:-translate-y-0.5 transition-all shadow-[0_4px_18px_-6px_rgba(6,41,78,0.08)] dark:shadow-none"
                   >
                     {/* Visual Backdrop */}
-                    <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800/80 relative overflow-hidden flex items-center justify-center p-4">
+                    <div className="aspect-[4/3] bg-[#f4f7fb] dark:bg-slate-950 border-b border-[#e1eaf3] dark:border-slate-800/80 relative overflow-hidden flex items-center justify-center p-4">
                       <img
                         src={cardImageSrc}
                         alt={product.name}
@@ -276,10 +276,10 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                             target.src = fallbackThumb;
                           }
                         }}
-                        className="w-full h-full object-contain"
+                        className="w-full h-full object-contain rounded-lg"
                       />
                       {distinctGallery.length > 1 && (
-                        <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-slate-900/80 text-white text-[10px] font-bold backdrop-blur-sm">
+                        <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-[#06294e]/85 text-white text-[10px] font-bold backdrop-blur-sm">
                           {distinctGallery.length} صور
                         </span>
                       )}
@@ -289,7 +289,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                     <div className="p-5 flex-1 flex flex-col justify-between gap-4">
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="text-amber-600 dark:text-amber-400 font-semibold truncate">
+                          <span className="text-[#d95d14] dark:text-[#ff944d] font-bold truncate">
                             {CATEGORY_LABELS[product.category]} · {product.brand || 'معتمد'}
                           </span>
                           <span className={`font-semibold whitespace-nowrap shrink-0 ${stockMeta.tone}`}>
@@ -328,7 +328,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                             className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
                               isAdded
                                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40'
-                                : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                : 'bg-[#f37021] hover:bg-[#d95d14] text-white'
                             }`}
                           >
                             {isAdded ? (
@@ -387,7 +387,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
         >
           <div className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xl">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-              <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+              <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
                 {CATEGORY_LABELS[activeProduct.category]} · {activeProduct.brand || 'معتمد'}
               </div>
               <button
@@ -418,7 +418,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
 
                 return (
                   <div className="space-y-2.5">
-                    <div className="aspect-[16/9] bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-center p-4">
+                    <div className="aspect-[16/9] bg-[#f4f7fb] dark:bg-slate-950 rounded-xl border border-[#d5e0ec] dark:border-slate-800 flex items-center justify-center p-4">
                       <img
                         src={currentImg}
                         alt={activeProduct.name}
@@ -429,7 +429,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                             target.src = modalFallback;
                           }
                         }}
-                        className="max-h-full max-w-full object-contain"
+                        className="max-h-full max-w-full object-contain rounded-lg"
                       />
                     </div>
                     {modalGallery.length > 1 && (
@@ -441,10 +441,10 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                               key={`${activeProduct.id}-gal-${idx}`}
                               type="button"
                               onClick={() => setSelectedModalImg(imgUrl)}
-                              className={`w-16 h-12 rounded-lg border p-1 bg-slate-100 dark:bg-slate-950 shrink-0 transition overflow-hidden ${
+                              className={`w-16 h-12 rounded-lg border p-1 bg-[#f4f7fb] dark:bg-slate-950 shrink-0 transition overflow-hidden ${
                                 active
-                                  ? 'border-amber-500 ring-2 ring-amber-500/30'
-                                  : 'border-slate-200 dark:border-slate-800 hover:border-amber-500/50'
+                                  ? 'border-[#f37021] ring-2 ring-[#f37021]/30'
+                                  : 'border-[#d5e0ec] dark:border-slate-800 hover:border-[#06294e]/45'
                               }`}
                               aria-label={`صورة ${idx + 1}`}
                             >
@@ -480,7 +480,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-[#f4f7fb] dark:bg-slate-950/70 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-3.5 text-xs">
                 <div>
                   <span className="text-slate-500 dark:text-slate-400 block">الموديل</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white">
@@ -495,7 +495,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                 </div>
                 <div>
                   <span className="text-slate-500 dark:text-slate-400 block">وحدة التوريد</span>
-                  <span className="font-bold text-amber-600 dark:text-amber-400">
+                  <span className="font-bold text-[#06294e] dark:text-[#ff944d]">
                     {activeProduct.unit}
                   </span>
                 </div>
@@ -508,7 +508,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                     onAddToInquiry(activeProduct);
                     setActiveProduct(null);
                   }}
-                  className="flex-1 py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
+                  className="flex-1 py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
                 >
                   <Plus className="w-4 h-4" />
                   <span>إضافة لقائمة الاستفسار وطلب عرض السعر</span>

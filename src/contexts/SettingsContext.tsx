@@ -25,6 +25,7 @@ import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './AuthConte
 interface SettingsContextValue {
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
+  flushSettingsSave: () => Promise<boolean>;
   resetSettings: () => void;
   currencySymbol: string;
   formatMoney: (amountInIls: number) => string;
@@ -41,6 +42,8 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [settingsSyncError, setSettingsSyncError] = useState<string | null>(null);
   const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
+  const saveTimerRef = useRef<number | null>(null);
+  const lastLocalEditAtRef = useRef<number>(0);
 
   const canSyncCloud = Boolean(
     isCloudActive &&
@@ -54,6 +57,15 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [settings]);
 
   useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!canSyncCloud || !profile?.workspaceId) {
       if (authReady && !isCloudActive) {
         settingsRef.current = DEFAULT_APP_SETTINGS;
@@ -65,6 +77,13 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const unsub = subscribeWorkspaceSettings(
       profile.workspaceId,
       (remote) => {
+        // Ignore stale snapshot echoes while user has an active or very recent local edit
+        if (
+          saveTimerRef.current !== null ||
+          Date.now() - lastLocalEditAtRef.current < 1600
+        ) {
+          return;
+        }
         const merged: AppSettings = {
           ...DEFAULT_APP_SETTINGS,
           ...remote,
@@ -84,6 +103,24 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => unsub();
   }, [canSyncCloud, profile?.workspaceId, authReady, isCloudActive]);
 
+  const flushSettingsSave = useCallback(async (): Promise<boolean> => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!canSyncCloud || !profile?.workspaceId) {
+      return true;
+    }
+    try {
+      await saveWorkspaceSettings(profile.workspaceId, settingsRef.current);
+      setSettingsSyncError(null);
+      return true;
+    } catch (err) {
+      setSettingsSyncError(formatFirestoreErrorAr(err));
+      return false;
+    }
+  }, [canSyncCloud, profile?.workspaceId]);
+
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
       const next: AppSettings = {
@@ -91,24 +128,41 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...patch,
       };
       settingsRef.current = next;
+      lastLocalEditAtRef.current = Date.now();
       setSettings(next);
 
       if (canSyncCloud && profile?.workspaceId) {
-        void saveWorkspaceSettings(profile.workspaceId, next).catch((err) => {
-          setSettingsSyncError(formatFirestoreErrorAr(err));
-        });
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+        }
+        const targetWsId = profile.workspaceId;
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null;
+          void saveWorkspaceSettings(targetWsId, settingsRef.current)
+            .then(() => setSettingsSyncError(null))
+            .catch((err) => {
+              setSettingsSyncError(formatFirestoreErrorAr(err));
+            });
+        }, 450);
       }
     },
     [canSyncCloud, profile?.workspaceId]
   );
 
   const resetSettings = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    lastLocalEditAtRef.current = Date.now();
     settingsRef.current = DEFAULT_APP_SETTINGS;
     setSettings(DEFAULT_APP_SETTINGS);
     if (canSyncCloud && profile?.workspaceId) {
-      void saveWorkspaceSettings(profile.workspaceId, DEFAULT_APP_SETTINGS).catch((err) => {
-        setSettingsSyncError(formatFirestoreErrorAr(err));
-      });
+      void saveWorkspaceSettings(profile.workspaceId, DEFAULT_APP_SETTINGS)
+        .then(() => setSettingsSyncError(null))
+        .catch((err) => {
+          setSettingsSyncError(formatFirestoreErrorAr(err));
+        });
     }
   }, [canSyncCloud, profile?.workspaceId]);
 
@@ -136,6 +190,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       value={{
         settings,
         updateSettings,
+        flushSettingsSave,
         resetSettings,
         currencySymbol,
         formatMoney,
@@ -156,6 +211,7 @@ export function useAppSettings(): SettingsContextValue {
     return {
       settings: DEFAULT_APP_SETTINGS,
       updateSettings: () => {},
+      flushSettingsSave: async () => true,
       resetSettings: () => {},
       currencySymbol: getCurrencySymbol(DEFAULT_APP_SETTINGS),
       formatMoney: (amountInIls: number) => formatMoneyUtil(amountInIls, DEFAULT_APP_SETTINGS),

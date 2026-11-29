@@ -98,9 +98,9 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
     >
       <div className="w-full max-w-md bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 h-full flex flex-col shadow-2xl">
         {/* Drawer Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-slate-900 dark:text-white font-black text-base">
-            <ShoppingBag className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+        <div className="px-5 py-4 border-b border-[#d5e0ec] dark:border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-[#06294e] dark:text-white font-black text-base">
+            <ShoppingBag className="w-5 h-5 text-[#f37021] dark:text-[#ff944d]" />
             <span>قائمة الاستفسار وطلب عرض السعر</span>
           </div>
           <button
@@ -116,7 +116,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
         {/* Items List */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {items.length === 0 ? (
-            <div className="bg-slate-50 dark:bg-slate-950/60 border border-dashed border-slate-300 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
+            <div className="bg-[#f4f7fb] dark:bg-slate-950/60 border border-dashed border-[#c7d5e5] dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
               <ShoppingBag className="w-9 h-9 text-slate-400 dark:text-slate-500 mx-auto" />
               <div className="text-sm font-bold text-slate-800 dark:text-slate-200">
                 قائمة الاستفسار فارغة حالياً
@@ -130,7 +130,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
               {items.map((item) => (
                 <div
                   key={item.id}
-                  className="bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2.5"
+                  className="bg-[#f4f7fb] dark:bg-slate-950/80 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-3.5 space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -176,7 +176,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
                       </button>
                     </div>
 
-                    <span className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
+                    <span className="text-[11px] text-[#d95d14] dark:text-[#ff944d] font-semibold">
                       عرض سعر حسب الطلب
                     </span>
                   </div>
@@ -188,9 +188,9 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
           {/* Customer Contact Fields */}
           <form
             onSubmit={handleSubmitServerInquiry}
-            className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800"
+            className="space-y-3 pt-2 border-t border-[#d5e0ec] dark:border-slate-800"
           >
-            <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+            <div className="text-xs font-bold text-[#06294e] dark:text-[#ff944d]">
               بيانات التواصل لإرسال التسعيرة
             </div>
             <input
@@ -199,7 +199,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="الاسم الكامل *"
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
             />
             <div className="grid grid-cols-2 gap-2">
               <input
@@ -209,14 +209,14 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="059xxxxxxx *"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white font-mono focus:outline-none focus:border-amber-500"
+                className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white font-mono focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
               />
               <input
                 type="text"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
                 placeholder="المدينة / المنطقة"
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
               />
             </div>
             <textarea
@@ -224,7 +224,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="ملاحظات إضافية (نوع السطح، استهلاك الكهرباء...)"
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
             />
 
             {feedback && (
@@ -245,7 +245,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
                 type="button"
                 disabled={items.length === 0}
                 onClick={() => onSendWhatsApp({ name, phone, city, notes })}
-                className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-2 transition"
+                className="w-full py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-2 transition"
               >
                 <MessageCircle className="w-4 h-4" />
                 <span>إرسال القائمة مباشرة عبر واتساب</span>
@@ -253,7 +253,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
               <button
                 type="submit"
                 disabled={submitting || items.length === 0}
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#06294e] dark:bg-slate-800 hover:bg-[#0b3a6c] dark:hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>تسجيل طلب عرض السعر لدى فريقنا</span>

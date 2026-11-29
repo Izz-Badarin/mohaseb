@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -52,10 +53,15 @@ export const DEFAULT_INQUIRY_RECIPIENT_EMAILS = [
 
 const resolveOfficeDeptLabel = (phone: string, idx: number) => {
   const digits = phone.replace(/[^\d]/g, '');
-  if (digits.includes('0599973304')) return 'قسم المشاريع والخدمة — مكتب دورا';
-  if (digits.includes('0594345464')) return 'قسم الهندسة والمبيعات — مكتب السموع';
+  if (digits.includes('0599973304')) return 'قسم المشاريع والخدمة الهندسية';
+  if (digits.includes('0594345464')) return 'قسم الهندسة والمبيعات';
   return `قسم الاستشارات والمشاريع ${idx + 1}`;
 };
+
+const hasLegacyPhoneOrOfficeMention = (text: string) =>
+  /0599973304|0594345464|مكتب دورا|مكتب السموع|مكتبا دورا|السموع ودورا|دورا والسموع/i.test(
+    text
+  );
 
 const LEGACY_HERO_TITLE = 'حلول الطاقة الشمسية والتخزين الذكي بمعايير هندسية موثوقة';
 const LEGACY_HERO_SUBTITLE_PREFIX = 'نصمّم ونورّد وننفّذ أنظمة الطاقة الشمسية الهجينة';
@@ -303,13 +309,22 @@ function sanitizeCompanyForPublic(settings: AppSettings): PublicCompanyInfo {
     };
   });
 
+  const rawLocAr = String(settings.locationAr || COMPANY_INFO.locationAr).trim();
+  const safeLocAr = /مكتب السموع|مكتب دورا/i.test(rawLocAr)
+    ? COMPANY_INFO.locationAr
+    : rawLocAr.slice(0, 160);
+  const rawLocEn = String(settings.locationEn || COMPANY_INFO.locationEn).trim();
+  const safeLocEn = /Al-Samou|Dura Office/i.test(rawLocEn)
+    ? COMPANY_INFO.locationEn
+    : rawLocEn.slice(0, 160);
+
   return {
     companyNameAr: String(settings.companyNameAr || COMPANY_INFO.nameAr).slice(0, 140),
     companyNameEn: String(settings.companyNameEn || COMPANY_INFO.nameEn).slice(0, 140),
     taglineAr: String(settings.taglineAr || COMPANY_INFO.taglineAr).slice(0, 220),
     taglineEn: String(settings.taglineEn || COMPANY_INFO.taglineEn).slice(0, 220),
-    locationAr: String(settings.locationAr || COMPANY_INFO.locationAr).slice(0, 160),
-    locationEn: String(settings.locationEn || COMPANY_INFO.locationEn).slice(0, 160),
+    locationAr: safeLocAr,
+    locationEn: safeLocEn,
     agentsAr: String(settings.agentsAr || COMPANY_INFO.agentsAr).slice(0, 180),
     agentsEn: String(settings.agentsEn || COMPANY_INFO.agentsEn).slice(0, 180),
     managers: safeOfficesChannels,
@@ -384,7 +399,7 @@ export const DEFAULT_PUBLIC_STATS: PublicStatConfig[] = [
   { id: 'st-1', value: '+500', label: 'منظومة ومشروع مُنفَّذ', note: 'سكني · تجاري · زراعي' },
   { id: 'st-2', value: '25 سنة', label: 'ضمان أداء ألواح Jinko', note: 'ألواح N-Type أصلية' },
   { id: 'st-3', value: '6000', label: 'دورة شحن LiFePO4', note: 'بطاريات Deye عالية الأمان' },
-  { id: 'st-4', value: '24/7', label: 'متابعة ودعم هندسي', note: 'مكتبا دورا والسموع' },
+  { id: 'st-4', value: '24/7', label: 'متابعة ودعم هندسي', note: 'فريق هندسي وميداني متكامل' },
 ];
 
 export const DEFAULT_PUBLIC_CERTIFICATIONS: PublicCertificationConfig[] = [
@@ -417,14 +432,14 @@ export const DEFAULT_PUBLIC_CERTIFICATIONS: PublicCertificationConfig[] = [
 export const DEFAULT_PUBLIC_TESTIMONIALS: PublicTestimonialConfig[] = [
   {
     id: 'test-1',
-    author: 'منزل عائلي — دورا',
+    author: 'منزل عائلي — محافظة الخليل',
     sector: 'سكني (منظومة هجينة 8kW + 16kWh)',
     quote:
       'منذ تركيب المنظومة اختفت انقطاعات الكهرباء تماماً عن المنزل، والالتزام في المواعيد وجودة التمديدات والتأريض كانت على مستوى هندسي ممتاز.',
   },
   {
     id: 'test-2',
-    author: 'منشأة تجارية وتبريد — السموع',
+    author: 'منشأة تجارية وتبريد — الخليل',
     sector: 'تجاري (محطة ثلاثية الطور 30kW)',
     quote:
       'انخفضت فاتورة الكهرباء الشهرية بأكثر من 70% خلال الأشهر الأولى، مع متابعة فنية مستمرة وتقارير إنتاج واضحة عبر تطبيق المراقبة.',
@@ -461,13 +476,13 @@ export const DEFAULT_PUBLIC_FAQS: PublicFaqConfig[] = [
     id: 'faq-4',
     question: 'كيف أحصل على تسعيرة دقيقة لمنزلي أو مصنعي أو مزرعتي؟',
     answer:
-      'لا نعتمد تسعيراً عشوائياً؛ يتواصل معك مهندسنا عبر الهاتف أو يزور الموقع للمعاينة المجانية ودراسة الأحمال ومساحة السطح أو البئر، ثم نعد عرض سعر هندسي مفصل بدون التزام.',
+      'لا نعتمد تسعيراً عشوائياً؛ يتواصل معك مهندسنا عبر واتساب أو يزور الموقع للمعاينة المجانية ودراسة الأحمال ومساحة السطح أو البئر، ثم نعد عرض سعر هندسي مفصل بدون التزام.',
   },
   {
     id: 'faq-5',
     question: 'هل تقدّمون خدمات الصيانة للمنظومات القائمة أو التي تم تركيبها مسبقاً؟',
     answer:
-      'نعم، يوفر فريق الصيانة في مكتبي دورا والسموع فحصاً شاملاً للعواكس والبطاريات وتنظيف الألواح وإعادة ضبط الحماية الكهربائية ضمن عقود صيانة دورية أو زيارات فورية.',
+      'نعم، يوفر فريق الصيانة الهندسي في شركة الروافد فحصاً شاملاً للعواكس والبطاريات وتنظيف الألواح وإعادة ضبط الحماية الكهربائية ضمن عقود صيانة دورية أو زيارات فورية.',
   },
 ];
 
@@ -475,15 +490,15 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   promoEnabled: false,
   promoBadge: 'معاينة هندسية مجانية',
   promoText:
-    'احجز معاينة هندسية مجانية وتصميم مخصص لمنظومتك الشمسية عبر مكاتبنا في السموع ودورا وكافة محافظات الوطن.',
+    'احجز معاينة هندسية مجانية وتصميم مخصص لمنظومتك الشمسية في كافة محافظات الوطن عبر فريقنا الهندسي.',
   promoCtaLabel: 'اطلب معاينة الآن',
 
-  heroEyebrow: 'الخليل (مكتب السموع · مكتب دورا) · وكلاء Deye & Jinko المعتمدون',
+  heroEyebrow: 'الخليل · فلسطين · وكلاء Deye & Jinko المعتمدون',
   heroTitle: 'شريككم الموثوق في حلول الطاقة المتجددة والبنية التحتية الذكية',
   heroSubtitle:
     'نعمل على تطوير وتنفيذ حلول طاقة متقدمة تسهم في تعزيز الاعتماد على المصادر النظيفة وتقليل تكاليف التشغيل وتحقيق الاستقلالية الطاقية. من أنظمة الطاقة الشمسية الهجينة وأنظمة التخزين الحديثة إلى حلول إدارة الطاقة والتوسعات المستقبلية، نقدم خدمات متكاملة مبنية على معايير هندسية معتمدة ورؤية طويلة المدى تركز على الاستدامة والموثوقية والقيمة الاستثمارية.',
   heroImageUrl: '',
-  heroImageCaption: 'تصميم وتنفيذ هندسي معتمد · مكتب السموع ومكتب دورا',
+  heroImageCaption: 'تصميم وتنفيذ هندسي معتمد · أنظمة طاقة شمسية وتخزين حديثة',
   heroPrimaryCta: 'اطلب معاينة وعرض سعر',
   heroSecondaryCta: 'تصفح المنتجات والمخزون',
 
@@ -492,7 +507,7 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   aboutText:
     'نحن شركة متخصصة في تصميم وتوريد وتنفيذ أنظمة الطاقة الشمسية، وأنظمة تخزين الطاقة المتقدمة، وحلول إدارة الطاقة الذكية للمشاريع السكنية والتجارية والصناعية والزراعية، مع الالتزام بأعلى المعايير الهندسية والوكالات العالمية المعتمدة.',
   aboutSecondaryText:
-    'نواكب عملاءنا من مرحلة دراسة الأحمال والتخطيط الهندسي وحتى التركيب والتشغيل والصيانة الدورية عبر طواقمنا الفنية ومكاتبنا في السموع ودورا.',
+    'نواكب عملاءنا من مرحلة دراسة الأحمال والتخطيط الهندسي وحتى التركيب والتشغيل والصيانة الدورية عبر طواقمنا الفنية المؤهلة.',
 
   visionTitle: 'رؤيتنا',
   visionText:
@@ -614,9 +629,9 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
     },
     {
       index: '04',
-      title: 'مكاتب خدمة ومخزون فعلي',
+      title: 'مخزون فعلي وتجهيز فوري',
       description:
-        'توافر القطع والبطاريات وقواطع الحماية في مخازننا وخدمة مباشرة عبر مكتب السموع ومكتب دورا.',
+        'توافر القطع والبطاريات وقواطع الحماية في مخازننا مع تجهيز وإشراف ميداني مباشر لمختلف المشاريع.',
     },
   ],
 
@@ -633,21 +648,31 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   contactTag: 'التواصل والاستشارات الهندسية',
   contactTitle: 'تواصل مباشر مع فريق شركة الروافد ومكاتبنا',
   contactSubtitle:
-    'احجز موعد معاينة ميدانية لموقعك أو استشر فريقنا الهندسي عبر الرقم الرئيسي 0599973304 (مكتب دورا) أو مكتب السموع لاختيار السعة والبطاريات الأنسب لاستهلاكك الفعلي.',
+    'احجز موعد معاينة ميدانية لموقعك أو راسل فريقنا الهندسي مباشرة عبر واتساب لاختيار السعة والبطاريات الأنسب لاستهلاكك الفعلي.',
   officesTitle: 'مكاتبنا ومراكز الخدمة',
   offices: DEFAULT_PUBLIC_OFFICES,
   inquiryEmails: DEFAULT_INQUIRY_RECIPIENT_EMAILS,
-  footerNote: 'مكتب دورا (0599973304) · مكتب السموع (0594345464) · الخليل — وكلاء Deye & Jinko المعتمدون',
+  footerNote: 'الخليل — فلسطين · وكلاء Deye & Jinko المعتمدون',
 };
 
 export function sanitizePublicSiteConfig(
   raw?: PublicSiteConfig,
   allowInlineImages = true,
-  includePrivate = false
+  includePrivate = false,
+  preserveEmpty = false
 ): PublicSiteConfig {
   const cfg = raw || {};
-  const str = (val: unknown, fallback: string, max: number) =>
-    typeof val === 'string' && val.trim().length > 0 ? val.trim().slice(0, max) : fallback;
+  const str = (val: unknown, fallback: string, max: number) => {
+    if (typeof val !== 'string') return fallback;
+    if (preserveEmpty) return val.slice(0, max);
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed.slice(0, max) : fallback;
+  };
+  const cleanCopyStr = (val: unknown, fallback: string, max: number) => {
+    if (typeof val !== 'string') return fallback;
+    if (hasLegacyPhoneOrOfficeMention(val)) return fallback;
+    return str(val, fallback, max);
+  };
   const imgStr = (val: unknown) => {
     if (!allowInlineImages || typeof val !== 'string') return '';
     return sanitizeImageUrl(val, 140_000);
@@ -657,24 +682,36 @@ export function sanitizePublicSiteConfig(
       ? arr.slice(0, 120).map((x) => String(x || '').slice(0, 80)).filter(Boolean)
       : [];
 
-  // Seamlessly migrate legacy defaults to updated copy while keeping custom admin edits
-  const rawHeroTitle = typeof cfg.heroTitle === 'string' ? cfg.heroTitle.trim() : '';
+  const rawHeroTitle = typeof cfg.heroTitle === 'string' ? cfg.heroTitle : undefined;
   const resolvedHeroTitle =
-    !rawHeroTitle || rawHeroTitle === LEGACY_HERO_TITLE
+    rawHeroTitle === undefined
       ? DEFAULT_PUBLIC_SITE_CONFIG.heroTitle || ''
-      : rawHeroTitle.slice(0, 240);
+      : !preserveEmpty && (!rawHeroTitle.trim() || rawHeroTitle.trim() === LEGACY_HERO_TITLE)
+        ? DEFAULT_PUBLIC_SITE_CONFIG.heroTitle || ''
+        : preserveEmpty
+          ? rawHeroTitle.slice(0, 240)
+          : rawHeroTitle.trim().slice(0, 240);
 
-  const rawHeroSubtitle = typeof cfg.heroSubtitle === 'string' ? cfg.heroSubtitle.trim() : '';
+  const rawHeroSubtitle = typeof cfg.heroSubtitle === 'string' ? cfg.heroSubtitle : undefined;
   const resolvedHeroSubtitle =
-    !rawHeroSubtitle || rawHeroSubtitle.startsWith(LEGACY_HERO_SUBTITLE_PREFIX)
+    rawHeroSubtitle === undefined
       ? DEFAULT_PUBLIC_SITE_CONFIG.heroSubtitle || ''
-      : rawHeroSubtitle.slice(0, 900);
+      : !preserveEmpty &&
+          (!rawHeroSubtitle.trim() || rawHeroSubtitle.trim().startsWith(LEGACY_HERO_SUBTITLE_PREFIX))
+        ? DEFAULT_PUBLIC_SITE_CONFIG.heroSubtitle || ''
+        : preserveEmpty
+          ? rawHeroSubtitle.slice(0, 900)
+          : rawHeroSubtitle.trim().slice(0, 900);
 
-  const rawContactTitle = typeof cfg.contactTitle === 'string' ? cfg.contactTitle.trim() : '';
+  const rawContactTitle = typeof cfg.contactTitle === 'string' ? cfg.contactTitle : undefined;
   const resolvedContactTitle =
-    !rawContactTitle || rawContactTitle === LEGACY_CONTACT_TITLE
+    rawContactTitle === undefined
       ? DEFAULT_PUBLIC_SITE_CONFIG.contactTitle || ''
-      : rawContactTitle.slice(0, 220);
+      : !preserveEmpty && (!rawContactTitle.trim() || rawContactTitle.trim() === LEGACY_CONTACT_TITLE)
+        ? DEFAULT_PUBLIC_SITE_CONFIG.contactTitle || ''
+        : preserveEmpty
+          ? rawContactTitle.slice(0, 220)
+          : rawContactTitle.trim().slice(0, 220);
 
   const defaultServices = DEFAULT_PUBLIC_SITE_CONFIG.servicesCards || [];
   const hasLegacyServices =
@@ -683,49 +720,49 @@ export function sanitizePublicSiteConfig(
     cfg.servicesCards[0]?.title === LEGACY_SVC1_TITLE;
 
   const rawServices =
-    Array.isArray(cfg.servicesCards) && cfg.servicesCards.length > 0 && !hasLegacyServices
+    Array.isArray(cfg.servicesCards) && (preserveEmpty || cfg.servicesCards.length > 0) && !hasLegacyServices
       ? cfg.servicesCards.slice(0, 8)
       : defaultServices;
 
   const defaultAgencies = DEFAULT_PUBLIC_SITE_CONFIG.agencies || [];
   const rawAgencies =
-    Array.isArray(cfg.agencies) && cfg.agencies.length > 0
+    Array.isArray(cfg.agencies) && (preserveEmpty || cfg.agencies.length > 0)
       ? cfg.agencies.slice(0, 8)
       : defaultAgencies;
 
   const defaultAdvantages = DEFAULT_PUBLIC_SITE_CONFIG.advantages || [];
   const rawAdvantages =
-    Array.isArray(cfg.advantages) && cfg.advantages.length > 0
+    Array.isArray(cfg.advantages) && (preserveEmpty || cfg.advantages.length > 0)
       ? cfg.advantages.slice(0, 6)
       : defaultAdvantages;
 
   const rawValues =
-    Array.isArray(cfg.values) && cfg.values.length > 0
+    Array.isArray(cfg.values) && (preserveEmpty || cfg.values.length > 0)
       ? cfg.values.slice(0, 8)
       : DEFAULT_PUBLIC_VALUES;
 
   const rawOffices =
-    Array.isArray(cfg.offices) && cfg.offices.length > 0
+    Array.isArray(cfg.offices) && (preserveEmpty || cfg.offices.length > 0)
       ? cfg.offices.slice(0, 6)
       : DEFAULT_PUBLIC_OFFICES;
 
   const rawStats =
-    Array.isArray(cfg.stats) && cfg.stats.length > 0
+    Array.isArray(cfg.stats) && (preserveEmpty || cfg.stats.length > 0)
       ? cfg.stats.slice(0, 6)
       : DEFAULT_PUBLIC_STATS;
 
   const rawCerts =
-    Array.isArray(cfg.certifications) && cfg.certifications.length > 0
+    Array.isArray(cfg.certifications) && (preserveEmpty || cfg.certifications.length > 0)
       ? cfg.certifications.slice(0, 8)
       : DEFAULT_PUBLIC_CERTIFICATIONS;
 
   const rawTestimonials =
-    Array.isArray(cfg.testimonials) && cfg.testimonials.length > 0
+    Array.isArray(cfg.testimonials) && (preserveEmpty || cfg.testimonials.length > 0)
       ? cfg.testimonials.slice(0, 8)
       : DEFAULT_PUBLIC_TESTIMONIALS;
 
   const rawFaqs =
-    Array.isArray(cfg.faqs) && cfg.faqs.length > 0
+    Array.isArray(cfg.faqs) && (preserveEmpty || cfg.faqs.length > 0)
       ? cfg.faqs.slice(0, 12)
       : DEFAULT_PUBLIC_FAQS;
 
@@ -751,21 +788,36 @@ export function sanitizePublicSiteConfig(
   const out: PublicSiteConfig = {
     promoEnabled: Boolean(cfg.promoEnabled),
     promoBadge: str(cfg.promoBadge, DEFAULT_PUBLIC_SITE_CONFIG.promoBadge || 'معاينة هندسية مجانية', 60),
-    promoText: str(cfg.promoText, DEFAULT_PUBLIC_SITE_CONFIG.promoText || '', 320),
+    promoText: cleanCopyStr(cfg.promoText, DEFAULT_PUBLIC_SITE_CONFIG.promoText || '', 320),
     promoCtaLabel: str(cfg.promoCtaLabel, DEFAULT_PUBLIC_SITE_CONFIG.promoCtaLabel || 'اطلب معاينة الآن', 60),
 
-    heroEyebrow: typeof cfg.heroEyebrow === 'string' ? cfg.heroEyebrow.trim().slice(0, 220) : '',
+    heroEyebrow:
+      typeof cfg.heroEyebrow === 'string'
+        ? hasLegacyPhoneOrOfficeMention(cfg.heroEyebrow)
+          ? DEFAULT_PUBLIC_SITE_CONFIG.heroEyebrow || ''
+          : preserveEmpty
+            ? cfg.heroEyebrow.slice(0, 220)
+            : cfg.heroEyebrow.trim().slice(0, 220)
+        : DEFAULT_PUBLIC_SITE_CONFIG.heroEyebrow || '',
     heroTitle: resolvedHeroTitle,
     heroSubtitle: resolvedHeroSubtitle,
     heroImageUrl: imgStr(cfg.heroImageUrl),
-    heroImageCaption: str(cfg.heroImageCaption, DEFAULT_PUBLIC_SITE_CONFIG.heroImageCaption || '', 160),
+    heroImageCaption: cleanCopyStr(
+      cfg.heroImageCaption,
+      DEFAULT_PUBLIC_SITE_CONFIG.heroImageCaption || '',
+      160
+    ),
     heroPrimaryCta: str(cfg.heroPrimaryCta, DEFAULT_PUBLIC_SITE_CONFIG.heroPrimaryCta || '', 80),
     heroSecondaryCta: str(cfg.heroSecondaryCta, DEFAULT_PUBLIC_SITE_CONFIG.heroSecondaryCta || '', 80),
 
     aboutTag: str(cfg.aboutTag, DEFAULT_PUBLIC_SITE_CONFIG.aboutTag || 'من نحن', 80),
     aboutTitle: str(cfg.aboutTitle, DEFAULT_PUBLIC_SITE_CONFIG.aboutTitle || '', 220),
     aboutText: str(cfg.aboutText, DEFAULT_PUBLIC_SITE_CONFIG.aboutText || '', 800),
-    aboutSecondaryText: str(cfg.aboutSecondaryText, DEFAULT_PUBLIC_SITE_CONFIG.aboutSecondaryText || '', 700),
+    aboutSecondaryText: cleanCopyStr(
+      cfg.aboutSecondaryText,
+      DEFAULT_PUBLIC_SITE_CONFIG.aboutSecondaryText || '',
+      700
+    ),
 
     visionTitle: str(cfg.visionTitle, DEFAULT_PUBLIC_SITE_CONFIG.visionTitle || 'رؤيتنا', 80),
     visionText: str(cfg.visionText, DEFAULT_PUBLIC_SITE_CONFIG.visionText || '', 800),
@@ -816,8 +868,8 @@ export function sanitizePublicSiteConfig(
     advantagesTitle: str(cfg.advantagesTitle, DEFAULT_PUBLIC_SITE_CONFIG.advantagesTitle || '', 180),
     advantages: rawAdvantages.map((adv, idx) => ({
       index: str(adv?.index, `0${idx + 1}`, 12),
-      title: str(adv?.title, defaultAdvantages[idx]?.title || '', 120),
-      description: str(adv?.description, defaultAdvantages[idx]?.description || '', 300),
+      title: cleanCopyStr(adv?.title, defaultAdvantages[idx]?.title || '', 120),
+      description: cleanCopyStr(adv?.description, defaultAdvantages[idx]?.description || '', 300),
     })),
 
     calculatorTitle: str(cfg.calculatorTitle, DEFAULT_PUBLIC_SITE_CONFIG.calculatorTitle || '', 220),
@@ -827,7 +879,7 @@ export function sanitizePublicSiteConfig(
       id: String(st?.id || `st-${idx + 1}`).slice(0, 40),
       value: str(st?.value, DEFAULT_PUBLIC_STATS[idx]?.value || '', 40),
       label: str(st?.label, DEFAULT_PUBLIC_STATS[idx]?.label || '', 120),
-      note: typeof st?.note === 'string' ? st.note.trim().slice(0, 120) : DEFAULT_PUBLIC_STATS[idx]?.note || '',
+      note: cleanCopyStr(st?.note, DEFAULT_PUBLIC_STATS[idx]?.note || '', 120),
     })),
     certificationsTitle: str(cfg.certificationsTitle, DEFAULT_PUBLIC_SITE_CONFIG.certificationsTitle || '', 180),
     certifications: rawCerts.map((c, idx) => ({
@@ -839,32 +891,40 @@ export function sanitizePublicSiteConfig(
     testimonialsTitle: str(cfg.testimonialsTitle, DEFAULT_PUBLIC_SITE_CONFIG.testimonialsTitle || '', 180),
     testimonials: rawTestimonials.map((t, idx) => ({
       id: String(t?.id || `test-${idx + 1}`).slice(0, 40),
-      author: str(t?.author, DEFAULT_PUBLIC_TESTIMONIALS[idx]?.author || '', 120),
+      author:
+        typeof t?.author === 'string' && /دورا|السموع/.test(t.author)
+          ? DEFAULT_PUBLIC_TESTIMONIALS[idx]?.author || 'عميل شركة الروافد'
+          : str(t?.author, DEFAULT_PUBLIC_TESTIMONIALS[idx]?.author || '', 120),
       sector: str(t?.sector, DEFAULT_PUBLIC_TESTIMONIALS[idx]?.sector || '', 120),
-      quote: str(t?.quote, DEFAULT_PUBLIC_TESTIMONIALS[idx]?.quote || '', 420),
+      quote: cleanCopyStr(t?.quote, DEFAULT_PUBLIC_TESTIMONIALS[idx]?.quote || '', 420),
     })),
     faqTitle: str(cfg.faqTitle, DEFAULT_PUBLIC_SITE_CONFIG.faqTitle || '', 180),
     faqs: rawFaqs.map((f, idx) => ({
       id: String(f?.id || `faq-${idx + 1}`).slice(0, 40),
       question: str(f?.question, DEFAULT_PUBLIC_FAQS[idx]?.question || '', 240),
-      answer: str(f?.answer, DEFAULT_PUBLIC_FAQS[idx]?.answer || '', 600),
+      answer: cleanCopyStr(f?.answer, DEFAULT_PUBLIC_FAQS[idx]?.answer || '', 600),
     })),
 
     contactTag: str(cfg.contactTag, DEFAULT_PUBLIC_SITE_CONFIG.contactTag || '', 120),
     contactTitle: resolvedContactTitle,
-    contactSubtitle: str(cfg.contactSubtitle, DEFAULT_PUBLIC_SITE_CONFIG.contactSubtitle || '', 400),
+    contactSubtitle: cleanCopyStr(
+      cfg.contactSubtitle,
+      DEFAULT_PUBLIC_SITE_CONFIG.contactSubtitle || '',
+      400
+    ),
     officesTitle: str(cfg.officesTitle, DEFAULT_PUBLIC_SITE_CONFIG.officesTitle || 'مكاتبنا ومراكز الخدمة', 120),
     offices: rawOffices.map((off, idx) => ({
       id: String(off?.id || `off-${idx + 1}`).slice(0, 40),
       name: str(off?.name, DEFAULT_PUBLIC_OFFICES[idx]?.name || `مكتب ${idx + 1}`, 80),
       address: str(off?.address, DEFAULT_PUBLIC_OFFICES[idx]?.address || 'الخليل - فلسطين', 180),
-      phone: typeof off?.phone === 'string' ? off.phone.trim().slice(0, 32) : DEFAULT_PUBLIC_OFFICES[idx]?.phone || '',
-      hours: typeof off?.hours === 'string' ? off.hours.trim().slice(0, 120) : DEFAULT_PUBLIC_OFFICES[idx]?.hours || '',
+      phone: typeof off?.phone === 'string' ? (preserveEmpty ? off.phone : off.phone.trim()).slice(0, 32) : DEFAULT_PUBLIC_OFFICES[idx]?.phone || '',
+      hours: typeof off?.hours === 'string' ? (preserveEmpty ? off.hours : off.hours.trim()).slice(0, 120) : DEFAULT_PUBLIC_OFFICES[idx]?.hours || '',
     })),
-    footerNote:
-      typeof cfg.footerNote === 'string' && cfg.footerNote.trim()
-        ? cfg.footerNote.trim().slice(0, 220)
-        : DEFAULT_PUBLIC_SITE_CONFIG.footerNote || '',
+    footerNote: cleanCopyStr(
+      cfg.footerNote,
+      DEFAULT_PUBLIC_SITE_CONFIG.footerNote || '',
+      220
+    ),
   };
 
   if (includePrivate) {
@@ -948,8 +1008,28 @@ export function getDefaultPublicShowcaseSnapshot(): PublicShowcaseSnapshot {
 
 async function writePublicCatalogFirestore(snapshot: PublicShowcaseSnapshot): Promise<void> {
   const uid = auth.currentUser?.uid;
-  if (!uid) return;
+  if (!uid) {
+    throw new Error('AUTH_REQUIRED');
+  }
   const ref = doc(db, 'publicCatalog', snapshot.workspaceId);
+
+  if (!cachedPublicMeta) {
+    try {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Record<string, any>;
+        if (existingData.ownerId && existingData.createdAt instanceof Timestamp) {
+          cachedPublicMeta = {
+            ownerId: existingData.ownerId,
+            createdAt: existingData.createdAt,
+          };
+        }
+      }
+    } catch {
+      // Proceed to write attempt cleanly
+    }
+  }
+
   const payload: Record<string, unknown> = {
     workspaceId: snapshot.workspaceId,
     ownerId: cachedPublicMeta?.ownerId || uid,
@@ -969,12 +1049,26 @@ async function writePublicCatalogFirestore(snapshot: PublicShowcaseSnapshot): Pr
   }
 }
 
+export interface PublishPublicShowcaseResult {
+  ok: boolean;
+  firestoreSaved: boolean;
+  apiSaved: boolean;
+  error?: string;
+}
+
 export async function publishPublicShowcase(
   snapshot: PublicShowcaseSnapshot,
   privateInquiryEmails?: string[]
-): Promise<void> {
+): Promise<PublishPublicShowcaseResult> {
   const currentUser = auth.currentUser;
-  if (!currentUser) return;
+  if (!currentUser) {
+    return {
+      ok: false,
+      firestoreSaved: false,
+      apiSaved: false,
+      error: 'يجب تسجيل الدخول بحساب فريق العمل لنشر التعديلات.',
+    };
+  }
 
   const cleanPrivateEmails = Array.isArray(privateInquiryEmails)
     ? privateInquiryEmails
@@ -983,11 +1077,14 @@ export async function publishPublicShowcase(
         .slice(0, 6)
     : undefined;
 
+  let apiSaved = false;
+  let firestoreSaved = false;
+  let lastError = '';
+
   // Channel 1: Publish to Node/Express public showcase cache with verified Firebase ID token
-  // Note: privateInquiryEmails are stored privately in server .cache/inquiry-recipients.json, NEVER inside snapshot.siteConfig
   try {
     const idToken = await currentUser.getIdToken();
-    await fetch('/api/public-showcase', {
+    const resp = await fetch('/api/public-showcase', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1000,16 +1097,29 @@ export async function publishPublicShowcase(
           : {}),
       }),
     });
+    if (resp.ok) {
+      apiSaved = true;
+    } else {
+      lastError = `تعذر التحديث المؤقت على الخادم (${resp.status}).`;
+    }
   } catch {
-    // Non-blocking fallback
+    // Non-blocking on static hosting
   }
 
   // Channel 2: Publish sanitized public snapshot to Firestore publicCatalog/{workspaceId}
   try {
     await writePublicCatalogFirestore(snapshot);
-  } catch {
-    // Silent fallback when rules deployment is pending; server cache stays live
+    firestoreSaved = true;
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : 'تعذر الحفظ في قاعدة البيانات السحابية.';
   }
+
+  return {
+    ok: firestoreSaved || apiSaved,
+    firestoreSaved,
+    apiSaved,
+    ...(firestoreSaved || apiSaved ? {} : { error: lastError }),
+  };
 }
 
 export function subscribePublicShowcase(
@@ -1261,7 +1371,7 @@ export async function submitPublicInquiry(
 
   return {
     ok: false,
-    error: apiError || 'تعذر تسجيل الطلب حالياً، يمكنك الإرسال مباشرة عبر واتساب على 0599973304.',
+    error: apiError || 'تعذر تسجيل الطلب حالياً، يمكنك الإرسال مباشرة عبر زر واتساب.',
   };
 }
 

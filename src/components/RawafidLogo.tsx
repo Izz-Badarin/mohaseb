@@ -25,7 +25,7 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
   if (variant === 'header') {
     return (
       <div
-        className={`rounded-xl bg-white px-1.5 py-1 shadow-md ring-1 ring-amber-400/40 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+        className={`rounded-xl bg-white px-2 py-1 shadow-sm ring-1 ring-[#06294e]/15 dark:ring-white/15 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
         style={{
           width: width ? `${width}px` : undefined,
           height: height ? `${height}px` : undefined,
@@ -44,7 +44,7 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
   if (variant === 'hero') {
     return (
       <div
-        className={`rounded-2xl bg-white p-2 shadow-xl ring-1 ring-amber-400/35 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+        className={`rounded-2xl bg-white p-2 shadow-lg ring-1 ring-[#06294e]/15 dark:ring-white/15 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
         style={{
           width: width ? `${width}px` : undefined,
           height: height ? `${height}px` : undefined,
@@ -63,10 +63,10 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
   if (variant === 'icon') {
     return (
       <div
-        className={`rounded-xl bg-white px-1.5 py-1 shadow-sm ring-1 ring-black/10 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+        className={`rounded-xl bg-white px-1.5 py-1 shadow-sm ring-1 ring-[#06294e]/15 dark:ring-white/15 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
         style={{
-          width: width ? `${width}px` : '68px',
-          height: height ? `${height}px` : '46px',
+          width: width ? `${width}px` : '72px',
+          height: height ? `${height}px` : '48px',
         }}
       >
         <img

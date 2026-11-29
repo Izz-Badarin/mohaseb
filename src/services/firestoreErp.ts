@@ -319,8 +319,23 @@ export async function upsertErpDoc(
   const sanitized = sanitizeEntityForRules(collectionName, item);
   const docId = sanitized.id;
   const cacheKey = `${collectionName}/${docId}`;
-  const meta = docMetaCache.get(cacheKey);
+  let meta = docMetaCache.get(cacheKey);
   const docRef = doc(db, collectionName, docId);
+
+  if (!meta) {
+    try {
+      const existingSnap = await getDoc(docRef);
+      if (existingSnap.exists()) {
+        const d = existingSnap.data() as Record<string, any>;
+        if (d.ownerId && d.createdAt instanceof Timestamp) {
+          meta = { ownerId: d.ownerId, createdAt: d.createdAt };
+          docMetaCache.set(cacheKey, meta);
+        }
+      }
+    } catch {
+      // Fall through to normal write path if read check fails
+    }
+  }
 
   const payload = {
     ...sanitized,
@@ -395,7 +410,23 @@ export async function saveWorkspaceSettings(
   const uid = auth.currentUser?.uid;
   if (!uid) return;
   const cacheKey = `appSettings/${workspaceId}`;
-  const meta = docMetaCache.get(cacheKey);
+  const settingsRef = doc(db, 'appSettings', workspaceId);
+  let meta = docMetaCache.get(cacheKey);
+  if (!meta) {
+    try {
+      const existingSnap = await getDoc(settingsRef);
+      if (existingSnap.exists()) {
+        const d = existingSnap.data() as Record<string, any>;
+        if (d.ownerId && d.createdAt instanceof Timestamp) {
+          meta = { ownerId: d.ownerId, createdAt: d.createdAt };
+          docMetaCache.set(cacheKey, meta);
+        }
+      }
+    } catch {
+      // Fall through to normal write path
+    }
+  }
+
   const clean: Record<string, any> = {};
   for (const k of SETTINGS_FIELDS) {
     const val = (settings as unknown as Record<string, any>)[k];
@@ -424,31 +455,14 @@ export async function saveWorkspaceSettings(
   }
 
   try {
-    await setDoc(doc(db, 'appSettings', workspaceId), {
+    await setDoc(settingsRef, {
       ...clean,
       workspaceId,
       ownerId: meta?.ownerId || uid,
       createdAt: meta?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-  } catch (error: any) {
-    const code = String(error?.code || error?.message || '').toLowerCase();
-    if ('publicSiteConfig' in clean && code.includes('permission')) {
-      const withoutPublic = { ...clean };
-      delete withoutPublic.publicSiteConfig;
-      try {
-        await setDoc(doc(db, 'appSettings', workspaceId), {
-          ...withoutPublic,
-          workspaceId,
-          ownerId: meta?.ownerId || uid,
-          createdAt: meta?.createdAt || serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        return;
-      } catch (retryErr) {
-        handleFirestoreError(retryErr, OperationType.WRITE, `appSettings/${workspaceId}`);
-      }
-    }
+  } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `appSettings/${workspaceId}`);
   }
 }

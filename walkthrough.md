@@ -20,6 +20,7 @@
 
 ## 3. Vercel & Firestore Durability
 - Updated `publicCatalogSync.ts` so customer inquiries (`submitPublicInquiry`, `fetchAdminInquiries`, `updatePublicInquiryStatus`, `deletePublicInquiry`) persist directly in Firestore (`/publicInquiries/{inquiryId}`) in addition to optional `/api/public-inquiries` email notifications, guaranteeing zero inquiry or catalog loss across Vercel redeployments.
+- Added native Vercel Serverless Functions (`/api/health.ts`, `/api/products/search-image.ts`, `/api/ai/generate-product-image.ts`, `/api/public-showcase.ts`, `/api/public-inquiries.ts`, `/api/public-inquiries/[id].ts`) plus direct client-side Wikimedia CORS fallback and `imageUrl || dataUrl` normalization in `ProductImageManager.tsx` so all product image tools, AI generation, and email env vars (`SMTP_*`, `RESEND_API_KEY`, `GEMINI_API_KEY`) work identically on Vercel and local Express.
 - Added `'izzeldden2@gmail.com'` alongside existing bootstrap admins in `AuthContext.tsx`, `server.ts`, `firestore.rules`, and `security_spec.md`.
 
 ## # Security Summary

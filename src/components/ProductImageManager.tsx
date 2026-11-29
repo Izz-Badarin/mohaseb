@@ -38,6 +38,56 @@ export interface ProductImagePayload {
   galleryImages: string[];
 }
 
+const CLIENT_FALLBACK_KEYWORDS: Record<string, string[]> = {
+  panels: ['photovoltaic solar panel', 'monocrystalline solar panel'],
+  inverters: ['solar power inverter', 'hybrid solar inverter'],
+  batteries: ['lithium battery energy storage', 'LiFePO4 battery pack'],
+  wind: ['wind turbine generator', 'wind power turbine'],
+  breakers: ['circuit breaker electrical', 'surge protection electrical'],
+  cables: ['solar power cable wire', 'electrical copper cable'],
+  mounting: ['solar panel mounting bracket', 'aluminum solar rail'],
+  accessories: ['MC4 solar connector', 'solar electrical tool'],
+};
+
+async function searchWikimediaDirectClient(queryText: string): Promise<ProductImageCandidate[]> {
+  try {
+    const endpoint =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6` +
+      `&gsrsearch=${encodeURIComponent(queryText)}&gsrlimit=6&prop=imageinfo&iiprop=url|mime|size` +
+      `&iiurlwidth=640&format=json&origin=*`;
+    const resp = await fetch(endpoint);
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            title?: string;
+            imageinfo?: Array<{ url?: string; thumburl?: string; mime?: string; width?: number }>;
+          }
+        >;
+      };
+    };
+    const pages = Object.values(data.query?.pages || {});
+    const out: ProductImageCandidate[] = [];
+    for (const p of pages) {
+      const info = p.imageinfo?.[0];
+      if (!info?.url || !info.url.startsWith('https://')) continue;
+      if (info.mime && !/^image\/(jpeg|jpg|png|webp)$/i.test(info.mime)) continue;
+      if (info.width && info.width < 200) continue;
+      out.push({
+        url: info.thumburl || info.url,
+        thumbnailUrl: info.thumburl || info.url,
+        title: String(p.title || queryText).replace(/^File:/i, '').slice(0, 120),
+        source: 'wikimedia',
+      });
+    }
+    return out.slice(0, 6);
+  } catch {
+    return [];
+  }
+}
+
 export async function searchProductImagesOnline(params: {
   name?: string;
   brand?: string;
@@ -55,14 +105,26 @@ export async function searchProductImagesOnline(params: {
         category: params.category || 'accessories',
       }),
     });
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as { candidates?: ProductImageCandidate[] };
-    return Array.isArray(data.candidates)
-      ? data.candidates.filter((c) => c && isSafeImageUrl(c.url))
-      : [];
+    if (resp.ok) {
+      const data = (await resp.json()) as { candidates?: ProductImageCandidate[] };
+      const list = Array.isArray(data.candidates)
+        ? data.candidates.filter((c) => c && isSafeImageUrl(c.url))
+        : [];
+      if (list.length > 0) return list;
+    }
   } catch {
-    return [];
+    // Fallback to direct Wikimedia CORS query below
   }
+
+  const catKey = String(params.category || 'accessories').toLowerCase();
+  const terms = CLIENT_FALLBACK_KEYWORDS[catKey] || CLIENT_FALLBACK_KEYWORDS.accessories;
+  const english = [params.brand, params.model, terms[0]]
+    .filter((s): s is string => Boolean(s && /[a-zA-Z0-9]/.test(s)))
+    .join(' ')
+    .trim();
+  const primary = await searchWikimediaDirectClient(english || terms[0]);
+  if (primary.length > 0) return primary;
+  return searchWikimediaDirectClient(terms[1] || terms[0]);
 }
 
 export async function autoFetchBestProductImage(params: {
@@ -225,7 +287,13 @@ export const ProductImageManager: React.FC<ProductImageManagerProps> = ({
         }),
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.dataUrl) {
+      const rawGeneratedUrl =
+        typeof data?.imageUrl === 'string'
+          ? data.imageUrl
+          : typeof data?.dataUrl === 'string'
+            ? data.dataUrl
+            : '';
+      if (!resp.ok || !rawGeneratedUrl) {
         setStatusMsg({
           type: 'err',
           text: typeof data?.error === 'string' ? data.error : 'تعذر توليد الصورة حالياً.',
@@ -233,7 +301,7 @@ export const ProductImageManager: React.FC<ProductImageManagerProps> = ({
         return;
       }
 
-      let finalMain = String(data.dataUrl);
+      let finalMain = rawGeneratedUrl;
       let finalThumb: string | undefined;
       try {
         const compressed = await processImageWithThumbnail(finalMain);
