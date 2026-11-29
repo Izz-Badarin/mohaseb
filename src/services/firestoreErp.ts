@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { AppSettings } from '../types';
+import { recordFirebaseRead, recordFirebaseWrite } from './firebaseTelemetry';
 
 export type ErpCollectionName =
   | 'projects'
@@ -271,6 +272,7 @@ export function subscribeWorkspaceCollection<T>(
   return onSnapshot(
     q,
     (snapshot) => {
+      recordFirebaseRead(collectionName);
       const items: T[] = [];
       snapshot.docs.forEach((d) => {
         const data = d.data() as Record<string, any>;
@@ -350,6 +352,7 @@ export async function upsertErpDoc(
 
   try {
     await setDoc(docRef, payload);
+    recordFirebaseWrite(`${collectionName}/${docId}`);
   } catch (error) {
     handleFirestoreError(
       error,
@@ -364,6 +367,7 @@ export async function deleteErpDoc(collectionName: ErpCollectionName, id: string
   const docRef = doc(db, collectionName, docId);
   try {
     await deleteDoc(docRef);
+    recordFirebaseWrite(`${collectionName}/${docId}`);
     docMetaCache.delete(`${collectionName}/${docId}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${docId}`);
@@ -379,6 +383,7 @@ export function subscribeWorkspaceSettings(
   return onSnapshot(
     ref,
     (snap) => {
+      recordFirebaseRead(`appSettings/${workspaceId}`);
       if (!snap.exists()) return;
       const data = snap.data() as Record<string, any>;
       if (data.ownerId && data.createdAt instanceof Timestamp) {
@@ -484,6 +489,7 @@ export async function saveWorkspaceSettings(
         updatedAt: serverTimestamp(),
       });
     }
+    recordFirebaseWrite(`appSettings/${workspaceId}`);
   } catch (error) {
     handleFirestoreError(
       error,
@@ -496,6 +502,7 @@ export async function saveWorkspaceSettings(
 export async function checkWorkspaceInitialized(workspaceId: string): Promise<boolean> {
   try {
     const snap = await getDoc(doc(db, 'appSettings', workspaceId));
+    recordFirebaseRead(`appSettings/${workspaceId}`);
     return snap.exists();
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `appSettings/${workspaceId}`);
@@ -506,6 +513,7 @@ export async function checkWorkspaceHasData(workspaceId: string): Promise<boolea
   try {
     const q = query(collection(db, 'products'), where('workspaceId', '==', workspaceId));
     const snap = await getDocs(q);
+    recordFirebaseRead('products');
     return !snap.empty;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'products');

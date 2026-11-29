@@ -44,6 +44,18 @@ export default async function handler(req: any, res: any) {
         annualSavingsIls: Math.max(0, Math.min(50000000, Number(rawCalc.annualSavingsIls) || 0)),
         paybackYears: Math.max(0, Math.min(30, Number(rawCalc.paybackYears) || 0)),
         phase: (rawCalc.phase === '1p' ? '1p' : '3p') as '1p' | '3p',
+        dayKwh: Math.max(0, Math.min(2000, Number(rawCalc.dayKwh) || 0)),
+        nightKwh: Math.max(0, Math.min(2000, Number(rawCalc.nightKwh) || 0)),
+        backupHours: [4, 8, 12, 24].includes(Number(rawCalc.backupHours)) ? Number(rawCalc.backupHours) : 8,
+        batteryCount: Math.max(0, Math.min(500, Math.floor(Number(rawCalc.batteryCount) || 0))),
+        batteryRuntimeHours: Math.max(0, Math.min(240, Number(rawCalc.batteryRuntimeHours) || 0)),
+        autonomyDays: Math.max(0, Math.min(30, Number(rawCalc.autonomyDays) || 0)),
+        expectedDailyProductionKwh: Math.max(0, Math.min(50000, Number(rawCalc.expectedDailyProductionKwh) || 0)),
+        panelRecommendation: typeof rawCalc.panelRecommendation === 'string' ? rawCalc.panelRecommendation.slice(0, 160) : '',
+        batteryRecommendation: typeof rawCalc.batteryRecommendation === 'string' ? rawCalc.batteryRecommendation.slice(0, 200) : '',
+        batteryReason: typeof rawCalc.batteryReason === 'string' ? rawCalc.batteryReason.slice(0, 400) : '',
+        solarSizingReason: typeof rawCalc.solarSizingReason === 'string' ? rawCalc.solarSizingReason.slice(0, 400) : '',
+        inverterReason: typeof rawCalc.inverterReason === 'string' ? rawCalc.inverterReason.slice(0, 400) : '',
       }
     : null;
 

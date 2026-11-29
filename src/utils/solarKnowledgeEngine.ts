@@ -13,6 +13,18 @@ export interface CalculatorContextPayload {
   annualSavingsIls: number;
   paybackYears: number;
   phase?: '1p' | '3p';
+  dayKwh?: number;
+  nightKwh?: number;
+  backupHours?: number;
+  batteryCount?: number;
+  batteryRuntimeHours?: number;
+  autonomyDays?: number;
+  expectedDailyProductionKwh?: number;
+  panelRecommendation?: string;
+  batteryRecommendation?: string;
+  batteryReason?: string;
+  solarSizingReason?: string;
+  inverterReason?: string;
 }
 
 export interface ConsultantMatchedItem {
@@ -625,18 +637,22 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
       : intent.panelWatts || 720;
 
   const minPanelsExact = Math.ceil((estimatedKw * 1000) / panelWatts);
-  const recommendedPanelsOversized = Math.ceil((estimatedKw * 1080) / panelWatts);
+  const recommendedPanelsOversized = Math.max(
+    Math.ceil((estimatedKw * 1080) / panelWatts),
+    Number(calcCtx?.panelsCount) || 0
+  );
 
   const nightBackupRatio = preferOffGrid ? 0.85 : 0.6;
   const dodEfficiency = 0.85;
-  const targetBatteryKwh =
-    preferOnGrid && !intent.asksBattery
+  const targetBatteryKwh = calcCtx
+    ? Math.max(0, Number(calcCtx.batteryKwh) || 0)
+    : preferOnGrid && !intent.asksBattery
       ? 0
       : Number(((dailyKwh * nightBackupRatio) / dodEfficiency).toFixed(1));
 
-  let recommendedBatteryModulesLabel = '';
-  let snappedBatteryKwh = 0;
-  if (targetBatteryKwh > 0) {
+  let recommendedBatteryModulesLabel = calcCtx?.batteryRecommendation || '';
+  let snappedBatteryKwh = calcCtx ? targetBatteryKwh : 0;
+  if (targetBatteryKwh > 0 && !recommendedBatteryModulesLabel) {
     if (targetBatteryKwh <= 7) {
       snappedBatteryKwh = 6.14;
       recommendedBatteryModulesLabel =
@@ -665,7 +681,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
     }
   }
 
-  const inverterRec = chooseRecommendedInverter(
+  const inverterRec = calcCtx?.recommendedInverter || chooseRecommendedInverter(
     estimatedKw,
     preferHybrid || preferOffGrid,
     intent.asksPump || calcCtx?.systemType === 'pumping',
@@ -694,7 +710,10 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
 
   const pvKwExact = ((minPanelsExact * panelWatts) / 1000).toFixed(2);
   const pvKwRecommended = ((recommendedPanelsOversized * panelWatts) / 1000).toFixed(2);
-  const estDailyGen = Math.round(Number(pvKwRecommended) * PSH * PR);
+  const expectedDailyProduction = Number(calcCtx?.expectedDailyProductionKwh ?? 0);
+  const estDailyGen = expectedDailyProduction > 0
+    ? Math.round(expectedDailyProduction)
+    : Math.round(Number(pvKwRecommended) * PSH * PR);
 
   // Economic ROI metrics (Palestine standard residential/commercial electricity tariff ~ 0.62 ILS/kWh)
   const annualYieldKwh = estDailyGen * 340;
@@ -731,7 +750,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         : '';
 
     const calcPrefix = usingCalcBaseline && calcCtx
-      ? `Based on your Smart Calculator results (${calcCtx.dailyKwh} kWh/day load, ~${calcCtx.estimatedKw} kW array, ~${annualSavingsIls.toLocaleString()} ILS annual savings): `
+      ? `Based on your Smart Calculator results (day ${calcCtx.dayKwh ?? '-'} kWh, night ${calcCtx.nightKwh ?? '-'} kWh, ${calcCtx.dailyKwh} kWh/day total, ${calcCtx.backupHours ?? '-'} h backup, ~${calcCtx.estimatedKw} kWp array, ~${annualSavingsIls.toLocaleString()} ILS annual savings): `
       : '';
 
     const summary = intent.targetKw
@@ -756,6 +775,8 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `Minimum Jinko ${panelWatts}W Panels (1.0 DC/AC ratio): ${minPanelsExact} panels = ${pvKwExact} kWp.`,
             `Recommended Optimal Array (~1.08 DC/AC ratio for thermal & cable losses): ${recommendedPanelsOversized} panels = ${pvKwRecommended} kWp.`,
             `Estimated Daily Solar Yield (${PSH} Peak Sun Hours × 82% PR): ~${estDailyGen} kWh/day.`,
+            ...(calcCtx?.dayKwh !== undefined ? [`Day load ${calcCtx.dayKwh} kWh/day; night load ${calcCtx.nightKwh ?? 0} kWh/day; total ${calcCtx.dailyKwh} kWh/day.`] : []),
+            ...(calcCtx?.solarSizingReason ? [calcCtx.solarSizingReason] : []),
           ],
         },
         {
@@ -763,8 +784,10 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
           bullets: [
             `Recommended Inverter: ${inverterRec}.`,
             snappedBatteryKwh > 0
-              ? `Recommended Storage Bank: ${recommendedBatteryModulesLabel} (calculated for ${dailyKwh} kWh/day load @ 85% DoD LiFePO4).`
+              ? `Recommended Storage Bank: ${recommendedBatteryModulesLabel} (calculated for ${calcCtx?.nightKwh ?? dailyKwh} kWh/day night load, ${calcCtx?.backupHours ?? 'standard'} backup hours; ${calcCtx?.batteryRuntimeHours ?? '-'} estimated runtime hours).`
               : 'Operation Mode: Grid-Tied (On-Grid) without batteries for maximum daytime bill reduction and fastest ROI.',
+            ...(calcCtx?.batteryReason ? [calcCtx.batteryReason] : []),
+            ...(calcCtx?.inverterReason ? [calcCtx.inverterReason] : []),
             catalogHighlight,
             ...(stockNote ? [stockNote] : []),
           ],
@@ -816,7 +839,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         : '';
 
     const calcPrefixAr = usingCalcBaseline && calcCtx
-      ? `بناءً على بيانات الحاسبة الذكية المُدخلة (استهلاك يومي ${calcCtx.dailyKwh} kWh، قدرة ${estimatedKw} kW، ونظام ${targetConnectionAr}): `
+      ? `بناءً على نتائج الحاسبة (نهاري ${calcCtx.dayKwh ?? '-'} kWh، ليلي ${calcCtx.nightKwh ?? '-'} kWh، الإجمالي ${calcCtx.dailyKwh} kWh/يوم، احتياطي ${calcCtx.backupHours ?? '-'} ساعة، قدرة ${estimatedKw} kWp، ونظام ${targetConnectionAr}): `
       : '';
 
     const summary = intent.targetKw
@@ -841,6 +864,8 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `العدد الأدنى لألواح Jinko ${panelWatts}W (نسبة DC/AC = 1.0): ${minPanelsExact} لوح شمسي بقدرة إجمالية ${pvKwExact} kWp.`,
             `العدد المُوصى به عملياً (نسبة تحميل ~1.08 لتعويض الحرارة والغبار): ${recommendedPanelsOversized} لوح شمسي بقدرة ${pvKwRecommended} kWp.`,
             `الإنتاج اليومي المتوقع (${PSH} ساعة ذروة × كفاءة 82%): قرابة ${estDailyGen} كيلوواط ساعة/يوم.`,
+            ...(calcCtx?.dayKwh !== undefined ? [`الاستهلاك النهاري ${calcCtx.dayKwh} kWh، والاستهلاك الليلي ${calcCtx.nightKwh ?? 0} kWh، بإجمالي ${calcCtx.dailyKwh} kWh/يوم.`] : []),
+            ...(calcCtx?.solarSizingReason ? [calcCtx.solarSizingReason] : []),
           ],
         },
         {
@@ -848,8 +873,10 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
           bullets: [
             `الانفرتر المقترح: ${inverterRec}.`,
             snappedBatteryKwh > 0
-              ? `سعة البطاريات المقترحة: ${recommendedBatteryModulesLabel} (محسوبة لتغطية الاستهلاك الليلي والانقطاعات عند عمق تفريغ آمن 85% لليثيوم LiFePO4).`
+              ? `سعة البطاريات المقترحة: ${recommendedBatteryModulesLabel} (للاستهلاك الليلي ${calcCtx?.nightKwh ?? dailyKwh} kWh/يوم واحتياطي ${calcCtx?.backupHours ?? 'مناسب'} ساعة؛ زمن التشغيل المتوقع ${calcCtx?.batteryRuntimeHours ?? '-'} ساعة).`
               : 'نمط التشغيل المقترح: منظومة On-Grid متصلة بالشبكة بدون بطاريات لتحقيق أعلى وفر مالي وأسرع استرداد لرأس المال نهاراً.',
+            ...(calcCtx?.batteryReason ? [calcCtx.batteryReason] : []),
+            ...(calcCtx?.inverterReason ? [calcCtx.inverterReason] : []),
             catalogHighlight,
             ...(stockNote ? [stockNote] : []),
           ],

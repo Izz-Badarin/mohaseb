@@ -21,7 +21,11 @@ import {
   FirebaseDiagnosticReport,
   runFirebaseReadDiagnostics,
   runFirebaseWriteTests,
+  runFirebasePermissionTests,
+  FirebasePermissionTestOperation,
+  FirebasePermissionTestReport,
 } from '../services/firebaseDiagnostics';
+import { getFirebaseTelemetry, subscribeFirebaseTelemetry, FirebaseTelemetrySnapshot } from '../services/firebaseTelemetry';
 import { Product, Project, SolarSystemPackage } from '../types';
 
 interface FirebaseDebugPanelProps {
@@ -87,6 +91,9 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
   const [repairing, setRepairing] = useState(false);
   const [repairLogs, setRepairLogs] = useState<string[] | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [permissionTests, setPermissionTests] = useState<FirebasePermissionTestReport | null>(null);
+  const [testingOperation, setTestingOperation] = useState<FirebasePermissionTestOperation | null>(null);
+  const [telemetry, setTelemetry] = useState<FirebaseTelemetrySnapshot>(() => getFirebaseTelemetry());
 
   const runReadChecks = useCallback(async () => {
     setLoadingRead(true);
@@ -158,6 +165,21 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
     }
   };
 
+  const handlePermissionTest = async (operation: FirebasePermissionTestOperation) => {
+    setTestingOperation(operation);
+    try {
+      const result = await runFirebasePermissionTests(
+        operation,
+        profile?.workspaceId || report?.workspace.expectedWorkspaceId
+      );
+      setPermissionTests(result);
+    } catch (error) {
+      console.error('Firebase permission test failed unexpectedly:', error);
+    } finally {
+      setTestingOperation(null);
+    }
+  };
+
   const handleCopyReport = async () => {
     if (!report) return;
     try {
@@ -169,6 +191,8 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
     }
   };
 
+  useEffect(() => subscribeFirebaseTelemetry(setTelemetry), []);
+
   useEffect(() => {
     void runReadChecks();
   }, [runReadChecks]);
@@ -176,6 +200,21 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
   const rulesConsoleUrl = report
     ? `https://console.firebase.google.com/project/${report.projectId}/firestore/databases/${report.databaseId}/rules`
     : '#';
+  const telemetryPermissionError = telemetry.errorLog.find((entry) => entry.category === 'permission');
+  const lastPermissionError = [
+    report?.lastPermissionError,
+    telemetryPermissionError
+      ? {
+          timestampIso: telemetryPermissionError.timestampIso,
+          operation: telemetryPermissionError.operation,
+          path: telemetryPermissionError.path,
+          code: telemetryPermissionError.code,
+          message: telemetryPermissionError.message,
+        }
+      : null,
+  ]
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+    .sort((a, b) => b.timestampIso.localeCompare(a.timestampIso))[0] || null;
 
   return (
     <div className="space-y-5">
@@ -290,6 +329,62 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
             </div>
           )}
 
+          {/* Requested rule and missing-data diagnostics */}
+          <section className="bg-slate-900/80 border border-amber-500/25 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-black text-white">تفاصيل تشخيص Firestore Rules</h4>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Project ID: <code className="text-amber-300">{report.projectId}</code>
+                  {' · '}المسار المستهدف: <code className="text-slate-200">appSettings/rawafid-main</code>
+                </p>
+              </div>
+              <a
+                href={rulesConsoleUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black"
+              >
+                <span>Rules Simulator / Console</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {[
+                { title: 'Rule Check Result', result: report.rulesCheckResult },
+                { title: 'Missing Collection Check', result: report.missingCollectionCheck },
+                { title: 'Missing Document Check', result: report.missingDocumentCheck },
+              ].map(({ title, result }) => (
+                <div key={title} className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-200">{title}</span>
+                    <StatusBadge status={result.status} />
+                  </div>
+                  <div className="text-xs text-white">{result.label}</div>
+                  <div className="text-[11px] leading-relaxed text-slate-400 break-words">{result.detail}</div>
+                </div>
+              ))}
+            </div>
+            <div className={`rounded-xl border p-3 ${report.lastPermissionError ? 'border-red-500/35 bg-red-500/10' : 'border-slate-700 bg-slate-950/60'}`}>
+              <div className="text-xs font-bold text-slate-200">Last Permission Error</div>
+              {lastPermissionError ? (
+                <div className="mt-1 space-y-1 text-[11px] text-red-200">
+                  <div>
+                    <code>{lastPermissionError.operation} · {lastPermissionError.path}</code>
+                    {' · '}<code>{lastPermissionError.code}</code>
+                    {' · '}{new Date(lastPermissionError.timestampIso).toLocaleString()}
+                  </div>
+                  <div className="break-words text-red-100">{lastPermissionError.message}</div>
+                </div>
+              ) : (
+                <div className="mt-1 text-[11px] text-slate-400">لا يوجد permission-denied مسجل في الفحص الحالي أو سجل أخطاء التطبيق.</div>
+              )}
+            </div>
+            <div className="rounded-xl border border-sky-500/20 bg-sky-500/5 p-3 text-[11px] leading-relaxed text-sky-100">
+              <strong>التحقق من النشر:</strong> لا تستطيع واجهة التطبيق معرفة إصدار القواعد المنشور أو تأكيد الضغط على Publish. افتح Console لنفس المشروع وقاعدة البيانات، ثم Rules Simulator واختر عملية <code>get</code> على <code>appSettings/rawafid-main</code> مع هوية المستخدم الحالية؛ سجّل نتيجة المحاكاة واسم/سطر التعبير المرفوض. بعد مراجعة محتوى <code>firestore.rules</code> اضغط Publish يدوياً، ثم أعد هذا الفحص. قراءة SDK تعرض النتيجة الفعلية فقط ولا تكشف رقم السطر.
+            </div>
+          </section>
+
           {/* Core Identity & Workspace Summary Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 space-y-2">
@@ -397,6 +492,72 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
             </div>
           </div>
 
+          <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3">
+            <h4 className="text-sm font-black text-white">مراقبة المزامنة والاتصال (Firebase Telemetry)</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px]">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-1">
+                <div className="text-slate-400">Firestore Connectivity</div>
+                <div className="font-bold text-white">{telemetry.connectivityStatus} · {telemetry.connectivityDetail}</div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-1">
+                <div className="text-slate-400">Last Sync Status</div>
+                <div className="font-bold text-white">{telemetry.lastSyncStatus} · {telemetry.lastSyncDetail}</div>
+                <div className="text-slate-500">{telemetry.lastSyncAtIso ? new Date(telemetry.lastSyncAtIso).toLocaleString() : 'لم تسجل مزامنة بعد'}</div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-1">
+                <div className="text-slate-400">آخر قراءة / كتابة</div>
+                <div className="text-slate-200">Read: {telemetry.lastReadPath || '-'} · {telemetry.lastReadAtIso ? new Date(telemetry.lastReadAtIso).toLocaleString() : '-'}</div>
+                <div className="text-slate-200">Write: {telemetry.lastWritePath || '-'} · {telemetry.lastWriteAtIso ? new Date(telemetry.lastWriteAtIso).toLocaleString() : '-'}</div>
+              </div>
+            </div>
+          </section>
+
+          <section className="bg-slate-900/80 border border-emerald-500/25 rounded-2xl p-5 space-y-4">
+            <div>
+              <h4 className="text-sm font-black text-white">اختبارات الصلاحيات الحية</h4>
+              <p className="mt-1 text-[11px] text-slate-400">اختبارات الكتابة تنشئ مستنداً مؤقتاً داخل workspaces/{report.workspace.expectedWorkspaceId}/diagnostics ثم تحاول حذفه؛ لا تعدّل إعدادات الموقع أو بيانات العملاء.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {([
+                { id: 'read', label: 'Test Read' },
+                { id: 'write', label: 'Test Write' },
+                { id: 'update', label: 'Test Update' },
+                { id: 'delete', label: 'Test Delete' },
+                { id: 'full', label: 'Full Permissions Test' },
+              ] as const).map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={testingOperation !== null || loadingRead || loadingWrite}
+                  onClick={() => void handlePermissionTest(id)}
+                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-black transition"
+                >
+                  {testingOperation === id ? 'جارٍ الفحص…' : label}
+                </button>
+              ))}
+            </div>
+            {permissionTests && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {([
+                  ['Read', permissionTests.read],
+                  ['Write', permissionTests.write],
+                  ['Update', permissionTests.update],
+                  ['Delete', permissionTests.delete],
+                  ['Full test', permissionTests.full],
+                ] as const).map(([title, result]) => (
+                  <div key={title} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-white">
+                      <span>{title}</span><StatusBadge status={result.status} />
+                    </div>
+                    <div className="text-[11px] text-slate-300">{result.label}</div>
+                    <div className="text-[10px] leading-relaxed text-slate-400 break-words">{result.detail}</div>
+                    {result.errorCode && <code className="text-[10px] text-red-300">{result.errorCode}</code>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Detailed Collection & Read/Write Checks */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3">
@@ -408,6 +569,7 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
                 { title: '1. users/{uid}', res: report.userDocCheck },
                 { title: '2. workspaces/rawafid-main', res: report.workspaceDocCheck },
                 { title: '3. workspaces/rawafid-main/members/{uid}', res: report.membershipDocCheck },
+                { title: '4. workspaceInvites/{inviteId} (شرطي)', res: report.inviteDocCheck },
               ].map((row) => (
                 <div
                   key={row.title}
