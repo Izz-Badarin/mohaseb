@@ -94,6 +94,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPartner, setEditingPartner] = useState<Partner | null>(null);
   const [confirmDeletePartnerId, setConfirmDeletePartnerId] = useState<string | null>(null);
+  const [confirmZeroCapital, setConfirmZeroCapital] = useState(false);
 
   const [isMovementModalOpen, setIsMovementModalOpen] = useState(false);
   const [filterPartnerId, setFilterPartnerId] = useState<string>('all');
@@ -103,7 +104,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     name: '',
     role: 'شريك وإدارة',
     sharePercentage: 25,
-    investedCapitalDisplay: 50000,
+    investedCapitalDisplay: 0,
     phone: '',
     notes: '',
   });
@@ -190,7 +191,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       name: '',
       role: 'شريك ومستثمر',
       sharePercentage: 25,
-      investedCapitalDisplay: convertFromIls(50000),
+      investedCapitalDisplay: 0,
       phone: '',
       notes: '',
     });
@@ -286,6 +287,41 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {totalCapital > 0 &&
+            (confirmZeroCapital ? (
+              <div className="flex items-center gap-1.5 bg-red-500/15 border border-red-500/40 rounded-xl px-3 py-1.5 text-xs">
+                <span className="text-red-300 font-bold">تصفير رأس مال جميع الشركاء؟</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    partners.forEach((p) => {
+                      if (p.investedCapital !== 0) {
+                        onUpdatePartner({ ...p, investedCapital: 0 });
+                      }
+                    });
+                    setConfirmZeroCapital(false);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-bold"
+                >
+                  تأكيد
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmZeroCapital(false)}
+                  className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300"
+                >
+                  إلغاء
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmZeroCapital(true)}
+                className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-red-400 border border-red-500/30 font-bold text-xs transition"
+              >
+                تصفير رأس المال
+              </button>
+            ))}
           {onAddPartnerMovement && (
             <button
               type="button"

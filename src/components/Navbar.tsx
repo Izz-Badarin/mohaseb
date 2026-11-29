@@ -11,12 +11,17 @@ import {
   FileText,
   ArrowLeft,
   Settings,
+  Cloud,
+  LogIn,
+  LogOut,
+  Loader2,
 } from 'lucide-react';
 import { RawafidLogo } from './RawafidLogo';
-import { Product, Client, Project, Invoice, MaintenanceTicket } from '../types';
+import { Product, Client, Project, Invoice, MaintenanceTicket, CheckRecord, UserRole } from '../types';
 import { ActiveTab } from './Sidebar';
 import { NotificationCenter } from './NotificationCenter';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { useAuth } from '../contexts/AuthContext';
 
 export interface ThemeOption {
   id: string;
@@ -51,8 +56,17 @@ interface NavbarProps {
   projects: Project[];
   invoices: Invoice[];
   tickets: MaintenanceTicket[];
+  checks?: CheckRecord[];
   onNavigateTab: (tab: ActiveTab) => void;
 }
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'مدير النظام',
+  partner: 'شريك',
+  engineer: 'مهندس',
+  accountant: 'محاسب',
+  pending: 'بانتظار الموافقة',
+};
 
 export const Navbar: React.FC<NavbarProps> = ({
   currentTheme,
@@ -62,9 +76,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   projects,
   invoices,
   tickets,
+  checks = [],
   onNavigateTab,
 }) => {
   const { settings, currencySymbol, formatMoney } = useAppSettings();
+  const { profile, isCloudActive, isSigningIn, authError, signInWithGoogle, logout, clearAuthError } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -423,8 +439,58 @@ export const Navbar: React.FC<NavbarProps> = ({
             projects={projects}
             products={products}
             tickets={tickets}
+            checks={checks}
             onNavigateTab={onNavigateTab}
           />
+
+          {/* Cloud Auth & Sync Status */}
+          {isCloudActive && profile ? (
+            <div className="flex items-center gap-1.5 bg-slate-800/90 border border-slate-700 rounded-xl px-2.5 py-1 text-xs">
+              {profile.photoURL ? (
+                <img
+                  src={profile.photoURL}
+                  alt={profile.displayName}
+                  className="w-6 h-6 rounded-full border border-amber-400/60 object-cover shrink-0"
+                />
+              ) : (
+                <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <div className="hidden lg:flex flex-col leading-tight max-w-[120px] truncate">
+                <span className="text-[11px] font-bold text-white truncate">{profile.displayName}</span>
+                <span
+                  className={`text-[10px] font-semibold truncate ${
+                    profile.role === 'pending' ? 'text-amber-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {ROLE_LABELS[profile.role] || profile.role}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                title="تسجيل الخروج من الحساب السحابي"
+                aria-label="تسجيل الخروج"
+                className="p-1 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-700/70 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isSigningIn}
+              onClick={() => void signInWithGoogle()}
+              title="تسجيل الدخول بحساب Google للمزامنة السحابية"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30 disabled:opacity-60 text-xs font-bold transition"
+            >
+              {isSigningIn ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <LogIn className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">دخول سحابي</span>
+            </button>
+          )}
 
           {/* Quick Settings Shortcut */}
           <button
@@ -473,7 +539,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               value={currentTheme}
               onChange={(e) => onThemeChange(e.target.value)}
               aria-label="تغيير لون وثيم النظام"
-              className="bg-slate-900 text-amber-300 text-xs font-semibold rounded-lg px-2 py-1 border border-slate-700 focus:outline-none cursor-pointer"
+              className="xl:hidden bg-slate-900 text-amber-300 text-xs font-semibold rounded-lg px-2 py-1 border border-slate-700 focus:outline-none cursor-pointer"
             >
               {THEME_OPTIONS.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -509,6 +575,22 @@ export const Navbar: React.FC<NavbarProps> = ({
           />
         </div>
       </div>
+
+      {authError && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-2">
+          <div className="bg-red-500/15 border border-red-500/40 text-red-300 rounded-xl px-3 py-1.5 text-xs flex items-center justify-between gap-2">
+            <span>{authError}</span>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              className="text-red-200 hover:text-white p-0.5"
+              aria-label="إغلاق رسالة الخطأ"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </header>
   );
 };

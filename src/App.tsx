@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   initialProducts,
   initialProjects,
@@ -22,7 +22,9 @@ import {
   Invoice,
   JournalEntry,
   ProjectStatus,
+  ProjectMaterial,
   Supplier,
+  SupplierOperationPayload,
   SupplierTransaction,
   ExpenseRecord,
   Client,
@@ -42,7 +44,7 @@ import { ProjectsView } from './components/ProjectsView';
 import { InventoryView } from './components/InventoryView';
 import { ClientsView } from './components/ClientsView';
 import { MaintenanceView } from './components/MaintenanceView';
-import { ContractsView, ContractsSubTab } from './components/ContractsView';
+import { ContractsView, ContractsSubTab, ContractPipelinePayload } from './components/ContractsView';
 import { SalesHubView, SalesSubTab } from './components/SalesHubView';
 import { AccountingHubView, AccountingSubTab } from './components/AccountingHubView';
 import { SolarHubView, SolarSubTab } from './components/SolarHubView';
@@ -50,7 +52,41 @@ import { ReportsPartnersHubView, ReportsSubTab } from './components/ReportsPartn
 import { SettingsView } from './components/SettingsView';
 import { QuickActionsMenu } from './components/QuickActionsMenu';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
+import { useAuth } from './contexts/AuthContext';
+import {
+  ErpCollectionName,
+  checkWorkspaceHasData,
+  deleteErpDoc,
+  pushCollectionDataset,
+  saveWorkspaceSettings,
+  subscribeWorkspaceCollection,
+  upsertErpDoc,
+} from './services/firestoreErp';
 import { getCategoryFallbackImage } from './utils/productThumbnails';
+
+function findMatchingClient(list: Client[], clientId?: string, clientName?: string): Client | undefined {
+  if (clientId) {
+    const byId = list.find((c) => c.id === clientId);
+    if (byId) return byId;
+  }
+  const normalized = (clientName || '').trim().toLowerCase();
+  if (!normalized) return undefined;
+  return list.find((c) => c.name.trim().toLowerCase() === normalized);
+}
+
+function findMatchingSupplier(list: Supplier[], supplierId?: string, supplierName?: string): Supplier | undefined {
+  if (supplierId) {
+    const byId = list.find((s) => s.id === supplierId);
+    if (byId) return byId;
+  }
+  const normalized = (supplierName || '').trim().toLowerCase();
+  if (!normalized) return undefined;
+  return list.find(
+    (s) =>
+      s.name.trim().toLowerCase() === normalized ||
+      (s.companyName || '').trim().toLowerCase() === normalized
+  );
+}
 
 function migrateInitialProducts(savedProducts: Product[]): Product[] {
   const byId = new Map(initialProducts.map((p) => [p.id, p]));
@@ -70,6 +106,13 @@ function migrateInitialProducts(savedProducts: Product[]): Product[] {
 
 function AppContent() {
   const { settings } = useAppSettings();
+  const { profile, isCloudActive } = useAuth();
+  const canSyncCloud = Boolean(
+    isCloudActive &&
+      profile?.workspaceId &&
+      (profile.role !== 'pending' || profile.workspaceId === `ws-${profile.uid}`)
+  );
+  const seededWorkspaceRef = useRef<string | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [contractsSubTab, setContractsSubTab] = useState<ContractsSubTab>('editor');
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('daily-sales');
@@ -174,7 +217,25 @@ function AppContent() {
 
   const [partners, setPartners] = useState<Partner[]>(() => {
     const saved = localStorage.getItem('rawafid_partners');
-    return saved ? JSON.parse(saved) : initialPartners;
+    if (!saved) {
+      localStorage.setItem('rawafid_partners_zero_capital_v1', 'true');
+      return initialPartners;
+    }
+    const parsed: Partner[] = JSON.parse(saved);
+    if (!localStorage.getItem('rawafid_partners_zero_capital_v1')) {
+      localStorage.setItem('rawafid_partners_zero_capital_v1', 'true');
+      const savedMovsRaw = localStorage.getItem('rawafid_partner_movements_v1');
+      const savedMovs: PartnerMovement[] = savedMovsRaw ? JSON.parse(savedMovsRaw) : [];
+      const hasCapitalDeposit = savedMovs.some((m) => m.type === 'capital_deposit');
+      if (!hasCapitalDeposit) {
+        return parsed.map((p) =>
+          (p.id === 'part-1' || p.id === 'part-2') && p.investedCapital === 120000
+            ? { ...p, investedCapital: 0 }
+            : p
+        );
+      }
+    }
+    return parsed;
   });
 
   const [partnerMovements, setPartnerMovements] = useState<PartnerMovement[]>(() => {
@@ -287,13 +348,294 @@ function AppContent() {
     localStorage.setItem('rawafid_journal', JSON.stringify(journalEntries));
   }, [journalEntries]);
 
+  const syncUpsert = (col: ErpCollectionName, item: Record<string, any>) => {
+    if (canSyncCloud && profile?.workspaceId) {
+      void upsertErpDoc(col, profile.workspaceId, item);
+    }
+  };
+
+  const syncDelete = (col: ErpCollectionName, id: string) => {
+    if (canSyncCloud && profile?.workspaceId) {
+      void deleteErpDoc(col, id);
+    }
+  };
+
+  const migrateLocalToCloud = async (): Promise<{ uploadedCount: number }> => {
+    if (!canSyncCloud || !profile?.workspaceId) {
+      return { uploadedCount: 0 };
+    }
+    const wsId = profile.workspaceId;
+    let uploadedCount = 0;
+
+    uploadedCount += await pushCollectionDataset('projects', wsId, projects);
+    uploadedCount += await pushCollectionDataset('products', wsId, products);
+    uploadedCount += await pushCollectionDataset('clients', wsId, clients);
+    uploadedCount += await pushCollectionDataset('suppliers', wsId, suppliers);
+    uploadedCount += await pushCollectionDataset('invoices', wsId, invoices);
+    uploadedCount += await pushCollectionDataset('dailySales', wsId, dailySales);
+    uploadedCount += await pushCollectionDataset('expenses', wsId, expenses);
+    uploadedCount += await pushCollectionDataset('checks', wsId, checks);
+    uploadedCount += await pushCollectionDataset('payrolls', wsId, payrolls);
+    uploadedCount += await pushCollectionDataset('tickets', wsId, tickets);
+    uploadedCount += await pushCollectionDataset('solarSystems', wsId, solarSystems);
+    uploadedCount += await pushCollectionDataset(
+      'currencies',
+      wsId,
+      currencies.map((c) => ({ ...c, id: c.code }))
+    );
+    uploadedCount += await pushCollectionDataset('partners', wsId, partners);
+    uploadedCount += await pushCollectionDataset('partnerMovements', wsId, partnerMovements);
+    uploadedCount += await pushCollectionDataset('journalEntries', wsId, journalEntries);
+    await saveWorkspaceSettings(wsId, settings);
+
+    return { uploadedCount };
+  };
+
+  // Phase 1: Real-Time Firestore Workspace Subscriptions + Auto-Seeding on Empty Workspace
+  useEffect(() => {
+    if (!canSyncCloud || !profile?.workspaceId) return;
+    const wsId = profile.workspaceId;
+    let active = true;
+    let initialSyncSettled = false;
+
+    const bootstrapWorkspace = async () => {
+      try {
+        const hasData = await checkWorkspaceHasData(wsId);
+        if (!active) return;
+        const seedKey = `${profile.uid}:${wsId}`;
+        if (!hasData && seededWorkspaceRef.current !== seedKey) {
+          seededWorkspaceRef.current = seedKey;
+          await migrateLocalToCloud();
+        }
+      } catch {
+        // Error handler already logs/raises if Firestore permissions disallow
+      } finally {
+        if (active) {
+          initialSyncSettled = true;
+        }
+      }
+    };
+    void bootstrapWorkspace();
+
+    const unsubscribers = [
+      subscribeWorkspaceCollection<Project>('projects', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setProjects(items);
+      }),
+      subscribeWorkspaceCollection<Product>('products', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) {
+          setProducts(
+            items.map((p) => ({
+              ...p,
+              imageUrl: p.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name),
+            }))
+          );
+        }
+      }),
+      subscribeWorkspaceCollection<Client>('clients', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setClients(items);
+      }),
+      subscribeWorkspaceCollection<Supplier>('suppliers', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setSuppliers(items);
+      }),
+      subscribeWorkspaceCollection<Invoice>('invoices', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setInvoices(items);
+      }),
+      subscribeWorkspaceCollection<DailySale>('dailySales', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setDailySales(items);
+      }),
+      subscribeWorkspaceCollection<ExpenseRecord>('expenses', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setExpenses(items);
+      }),
+      subscribeWorkspaceCollection<CheckRecord>('checks', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setChecks(items);
+      }),
+      subscribeWorkspaceCollection<TechnicianPayroll>('payrolls', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setPayrolls(items);
+      }),
+      subscribeWorkspaceCollection<MaintenanceTicket>('tickets', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setTickets(items);
+      }),
+      subscribeWorkspaceCollection<SolarSystemPackage>('solarSystems', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setSolarSystems(items);
+      }),
+      subscribeWorkspaceCollection<Currency>('currencies', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setCurrencies(items);
+      }),
+      subscribeWorkspaceCollection<Partner>('partners', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setPartners(items);
+      }),
+      subscribeWorkspaceCollection<PartnerMovement>('partnerMovements', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setPartnerMovements(items);
+      }),
+      subscribeWorkspaceCollection<JournalEntry>('journalEntries', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setJournalEntries(items);
+      }),
+    ];
+
+    return () => {
+      active = false;
+      unsubscribers.forEach((unsub) => unsub());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canSyncCloud, profile?.workspaceId, profile?.uid]);
+
+  // Helper: Deduct project BOM materials from warehouse stock & post COGS journal entry
+  const applyProjectStockDeduction = (
+    currentProducts: Product[],
+    materials: ProjectMaterial[],
+    projectName: string,
+    date: string
+  ): {
+    nextProducts: Product[];
+    changedProducts: Product[];
+    cogsJournal: JournalEntry | null;
+  } => {
+    if (!materials || materials.length === 0) {
+      return { nextProducts: currentProducts, changedProducts: [], cogsJournal: null };
+    }
+    const qtyByProductId = new Map<string, number>();
+    let totalCost = 0;
+
+    for (const mat of materials) {
+      const prod = currentProducts.find((p) => p.id === mat.productId);
+      const unitCost = prod?.costPrice ?? mat.unitCost ?? 0;
+      totalCost += unitCost * mat.quantity;
+      if (prod) {
+        qtyByProductId.set(prod.id, (qtyByProductId.get(prod.id) || 0) + mat.quantity);
+      }
+    }
+
+    const changedProducts: Product[] = [];
+    const nextProducts = currentProducts.map((p) => {
+      const deductQty = qtyByProductId.get(p.id);
+      if (!deductQty) return p;
+      const updated = { ...p, stockQty: Math.max(0, p.stockQty - deductQty) };
+      changedProducts.push(updated);
+      return updated;
+    });
+
+    const roundedCost = Number(totalCost.toFixed(2));
+    const cogsJournal: JournalEntry | null =
+      roundedCost > 0
+        ? {
+            id: `je-cogs-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            date,
+            description: `صرف مواد من المستودع وتكلفة مشروع: ${projectName}`,
+            debitAccount: 'تكلفة المشاريع والبضاعة المباعة (5200)',
+            creditAccount: 'مخزون المستودع (1310)',
+            amount: roundedCost,
+          }
+        : null;
+
+    return { nextProducts, changedProducts, cogsJournal };
+  };
+
   // Handlers
   const handleAddProject = (newProj: Project) => {
-    setProjects([newProj, ...projects]);
+    let finalProj = newProj;
+    if ((newProj.status === 'active' || newProj.status === 'installed') && !newProj.stockDeducted && newProj.materials.length > 0) {
+      const { nextProducts, changedProducts, cogsJournal } = applyProjectStockDeduction(
+        products,
+        newProj.materials,
+        newProj.projectName,
+        newProj.startDate
+      );
+      if (changedProducts.length > 0) {
+        setProducts(nextProducts);
+        changedProducts.forEach((p) => syncUpsert('products', p));
+      }
+      if (cogsJournal) {
+        setJournalEntries((prev) => [cogsJournal, ...prev]);
+        syncUpsert('journalEntries', cogsJournal);
+      }
+      finalProj = {
+        ...newProj,
+        stockDeducted: true,
+        ...(cogsJournal ? { cogsJournalId: cogsJournal.id } : {}),
+      };
+    }
+
+    setProjects((prev) => [finalProj, ...prev]);
+    syncUpsert('projects', finalProj);
   };
 
   const handleUpdateProjectStatus = (projId: string, status: ProjectStatus) => {
-    setProjects(projects.map((p) => (p.id === projId ? { ...p, status } : p)));
+    const proj = projects.find((p) => p.id === projId);
+    if (!proj) return;
+
+    let updatedProj: Project = { ...proj, status };
+    if ((status === 'active' || status === 'installed') && !proj.stockDeducted && proj.materials.length > 0) {
+      const todayIso = new Date().toISOString().split('T')[0];
+      const { nextProducts, changedProducts, cogsJournal } = applyProjectStockDeduction(
+        products,
+        proj.materials,
+        proj.projectName,
+        todayIso
+      );
+      if (changedProducts.length > 0) {
+        setProducts(nextProducts);
+        changedProducts.forEach((p) => syncUpsert('products', p));
+      }
+      if (cogsJournal) {
+        setJournalEntries((prev) => [cogsJournal, ...prev]);
+        syncUpsert('journalEntries', cogsJournal);
+      }
+      updatedProj = {
+        ...updatedProj,
+        stockDeducted: true,
+        ...(cogsJournal ? { cogsJournalId: cogsJournal.id } : {}),
+      };
+    }
+
+    setProjects((prev) => prev.map((p) => (p.id === projId ? updatedProj : p)));
+    syncUpsert('projects', updatedProj);
+  };
+
+  const handleToggleMilestoneStatus = (projId: string, milestoneId: string) => {
+    const proj = projects.find((p) => p.id === projId);
+    const ms = proj?.milestones.find((m) => m.id === milestoneId);
+    if (!proj || !ms) return;
+
+    const nextStatus: 'paid' | 'pending' = ms.status === 'paid' ? 'pending' : 'paid';
+    const updatedProj: Project = {
+      ...proj,
+      milestones: proj.milestones.map((m) => (m.id === milestoneId ? { ...m, status: nextStatus } : m)),
+    };
+    setProjects((prev) => prev.map((p) => (p.id === projId ? updatedProj : p)));
+    syncUpsert('projects', updatedProj);
+
+    const matchedClient = findMatchingClient(clients, proj.clientId, proj.clientName);
+    if (matchedClient) {
+      const delta = nextStatus === 'paid' ? -ms.amount : ms.amount;
+      const updatedClient = {
+        ...matchedClient,
+        balance: Number((matchedClient.balance + delta).toFixed(2)),
+      };
+      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+      syncUpsert('clients', updatedClient);
+    }
+
+    const accountLabel =
+      ms.paymentMethod === 'bank_transfer'
+        ? 'الحساب البنكي (1120)'
+        : ms.paymentMethod === 'check'
+          ? 'أوراق القبض - شيكات واردة (1130)'
+          : 'الصندوق الرئيسي (1110)';
+    const todayIso = new Date().toISOString().split('T')[0];
+
+    const je: JournalEntry = {
+      id: `je-ms-${Date.now()}`,
+      date: todayIso,
+      description:
+        nextStatus === 'paid'
+          ? `تحصيل دفعة مشروع "${proj.projectName}" (${ms.title}) من ${proj.clientName}`
+          : `عكس تحصيل دفعة مشروع "${proj.projectName}" (${ms.title}) للعميل ${proj.clientName}`,
+      debitAccount: nextStatus === 'paid' ? accountLabel : 'حساب العملاء - ذمم مدينة (1210)',
+      creditAccount: nextStatus === 'paid' ? 'حساب العملاء - ذمم مدينة (1210)' : accountLabel,
+      amount: ms.amount,
+    };
+    setJournalEntries((prev) => [je, ...prev]);
+    syncUpsert('journalEntries', je);
   };
 
   const handleAddProduct = (newProd: Product) => {
@@ -301,73 +643,98 @@ function AppContent() {
       ...newProd,
       imageUrl: newProd.imageUrl || getCategoryFallbackImage(newProd.category, newProd.brand || newProd.name),
     };
-    setProducts([withImage, ...products]);
+    setProducts((prev) => [withImage, ...prev]);
+    syncUpsert('products', withImage);
   };
 
   const handleUpdateProduct = (updatedProd: Product) => {
-    setProducts(products.map((p) => (p.id === updatedProd.id ? updatedProd : p)));
+    setProducts((prev) => prev.map((p) => (p.id === updatedProd.id ? updatedProd : p)));
+    syncUpsert('products', updatedProd);
   };
 
   const handleDeleteProduct = (productId: string) => {
-    setProducts(products.filter((p) => p.id !== productId));
+    setProducts((prev) => prev.filter((p) => p.id !== productId));
+    syncDelete('products', productId);
   };
 
   const handleUpdateStock = (productId: string, newQty: number) => {
-    setProducts(products.map((p) => (p.id === productId ? { ...p, stockQty: newQty } : p)));
+    const target = products.find((p) => p.id === productId);
+    if (!target) return;
+    const updated = { ...target, stockQty: newQty };
+    setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
+    syncUpsert('products', updated);
   };
 
   const handleUpdateSerials = (productId: string, serialNumbers: string[]) => {
-    setProducts(products.map((p) => (p.id === productId ? { ...p, serialNumbers } : p)));
+    const target = products.find((p) => p.id === productId);
+    if (!target) return;
+    const updated = { ...target, serialNumbers };
+    setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
+    syncUpsert('products', updated);
   };
 
   const handleReseedMissingProducts = (): number => {
     const existingIds = new Set(products.map((p) => p.id));
     const missing = initialProducts.filter((p) => !existingIds.has(p.id));
-    setProducts(migrateInitialProducts(products));
+    const migrated = migrateInitialProducts(products);
+    setProducts(migrated);
+    missing.forEach((p) => syncUpsert('products', p));
     return missing.length;
   };
 
   const handleAddSolarSystem = (sys: SolarSystemPackage) => {
-    setSolarSystems([...solarSystems, sys]);
+    setSolarSystems((prev) => [...prev, sys]);
+    syncUpsert('solarSystems', sys);
   };
 
   const handleUpdateSolarSystem = (sys: SolarSystemPackage) => {
-    setSolarSystems(solarSystems.map((s) => (s.id === sys.id ? sys : s)));
+    setSolarSystems((prev) => prev.map((s) => (s.id === sys.id ? sys : s)));
+    syncUpsert('solarSystems', sys);
   };
 
   const handleAddCurrency = (cur: Currency) => {
-    setCurrencies([...currencies, cur]);
+    setCurrencies((prev) => [...prev, cur]);
+    syncUpsert('currencies', { ...cur, id: cur.code });
   };
 
   const handleUpdateCurrency = (cur: Currency) => {
-    setCurrencies(currencies.map((c) => (c.code === cur.code ? cur : c)));
+    setCurrencies((prev) => prev.map((c) => (c.code === cur.code ? cur : c)));
+    syncUpsert('currencies', { ...cur, id: cur.code });
   };
 
   const handleSyncCurrencyRates = (ilsPerUsd: number, ilsPerJod: number) => {
     const jodPerUsd = ilsPerJod > 0 ? Number((ilsPerUsd / ilsPerJod).toFixed(4)) : 0.71;
-    setCurrencies((prev) =>
-      prev.map((c) => {
-        if (c.code === 'ILS') return { ...c, rateToUSD: ilsPerUsd };
-        if (c.code === 'JOD') return { ...c, rateToUSD: jodPerUsd };
-        return c;
-      })
-    );
+    const next = currencies.map((c) => {
+      if (c.code === 'ILS') return { ...c, rateToUSD: ilsPerUsd };
+      if (c.code === 'JOD') return { ...c, rateToUSD: jodPerUsd };
+      return c;
+    });
+    setCurrencies(next);
+    next.forEach((c) => {
+      if (c.code === 'ILS' || c.code === 'JOD') {
+        syncUpsert('currencies', { ...c, id: c.code });
+      }
+    });
   };
 
   const handleAddPartner = (partner: Partner) => {
-    setPartners([...partners, partner]);
+    setPartners((prev) => [...prev, partner]);
+    syncUpsert('partners', partner);
   };
 
   const handleUpdatePartner = (partner: Partner) => {
-    setPartners(partners.map((p) => (p.id === partner.id ? partner : p)));
+    setPartners((prev) => prev.map((p) => (p.id === partner.id ? partner : p)));
+    syncUpsert('partners', partner);
   };
 
   const handleDeletePartner = (partnerId: string) => {
-    setPartners(partners.filter((p) => p.id !== partnerId));
+    setPartners((prev) => prev.filter((p) => p.id !== partnerId));
+    syncDelete('partners', partnerId);
   };
 
   const handleAddPartnerMovement = (mov: PartnerMovement) => {
     setPartnerMovements((prev) => [mov, ...prev]);
+    syncUpsert('partnerMovements', mov);
 
     const accountLabel =
       mov.fundAccount === 'cashbox'
@@ -399,88 +766,431 @@ function AppContent() {
       amount: mov.amount,
     };
     setJournalEntries((prev) => [je, ...prev]);
+    syncUpsert('journalEntries', je);
   };
 
   const handleDeletePartnerMovement = (movId: string) => {
     setPartnerMovements((prev) => prev.filter((m) => m.id !== movId));
+    syncDelete('partnerMovements', movId);
   };
 
   const handleAddCheck = (chk: CheckRecord) => {
-    setChecks([chk, ...checks]);
+    const matchedClient =
+      chk.type === 'incoming' ? findMatchingClient(clients, chk.clientId, chk.drawerName) : undefined;
+    const matchedSupplier =
+      chk.type === 'outgoing' ? findMatchingSupplier(suppliers, chk.supplierId, chk.drawerName) : undefined;
+
+    const enrichedChk: CheckRecord = {
+      ...chk,
+      ...(matchedClient ? { clientId: matchedClient.id } : {}),
+      ...(matchedSupplier ? { supplierId: matchedSupplier.id } : {}),
+    };
+
+    setChecks((prev) => [enrichedChk, ...prev]);
+    syncUpsert('checks', enrichedChk);
   };
 
   const handleUpdateCheckStatus = (id: string, status: CheckRecord['status']) => {
-    setChecks(checks.map((c) => (c.id === id ? { ...c, status } : c)));
+    const chk = checks.find((c) => c.id === id);
+    if (!chk || chk.status === status) return;
+
+    const matchedClient =
+      chk.type === 'incoming' ? findMatchingClient(clients, chk.clientId, chk.drawerName) : undefined;
+    const matchedSupplier =
+      chk.type === 'outgoing' ? findMatchingSupplier(suppliers, chk.supplierId, chk.drawerName) : undefined;
+    const todayIso = new Date().toISOString().split('T')[0];
+
+    let updatedChk: CheckRecord = { ...chk, status };
+
+    if (status === 'cleared' && !chk.settledJournalId) {
+      const jeId = `je-chk-${Date.now()}`;
+      const je: JournalEntry =
+        chk.type === 'incoming'
+          ? {
+              id: jeId,
+              date: todayIso,
+              description: `تحصيل شيك وارد رقم ${chk.checkNumber} (${chk.drawerName} - ${chk.bankName})`,
+              debitAccount: 'الحساب البنكي - بنك فلسطين (1120)',
+              creditAccount: 'أوراق القبض - شيكات واردة (1130)',
+              amount: chk.amount,
+            }
+          : {
+              id: jeId,
+              date: todayIso,
+              description: `صرف شيك صادر رقم ${chk.checkNumber} (${chk.drawerName} - ${chk.bankName})`,
+              debitAccount: 'أوراق الدفع - الموردين (2110)',
+              creditAccount: 'الحساب البنكي - بنك فلسطين (1120)',
+              amount: chk.amount,
+            };
+
+      setJournalEntries((prev) => [je, ...prev]);
+      syncUpsert('journalEntries', je);
+
+      if (chk.type === 'incoming' && matchedClient) {
+        const updatedClient: Client = {
+          ...matchedClient,
+          balance: Number((matchedClient.balance - chk.amount).toFixed(2)),
+        };
+        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+        syncUpsert('clients', updatedClient);
+      }
+
+      if (chk.type === 'outgoing' && matchedSupplier) {
+        const tx: SupplierTransaction = {
+          id: `stx-chk-${Date.now()}`,
+          supplierId: matchedSupplier.id,
+          date: todayIso,
+          type: 'payment',
+          description: `صرف شيك بنكي رقم ${chk.checkNumber}`,
+          amount: chk.amount,
+          referenceNumber: chk.checkNumber,
+        };
+        const updatedSupplier: Supplier = {
+          ...matchedSupplier,
+          balance: Number((matchedSupplier.balance - chk.amount).toFixed(2)),
+          transactions: [...(matchedSupplier.transactions || []), tx],
+        };
+        setSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
+        syncUpsert('suppliers', updatedSupplier);
+      }
+
+      updatedChk = { ...updatedChk, settledJournalId: jeId };
+    } else if (status === 'bounced') {
+      if (chk.settledJournalId) {
+        const revJe: JournalEntry = {
+          id: `je-chk-rev-${Date.now()}`,
+          date: todayIso,
+          description: `ارتجاع/إلغاء شيك رقم ${chk.checkNumber} (${chk.drawerName})`,
+          debitAccount:
+            chk.type === 'incoming'
+              ? 'أوراق القبض - شيكات واردة (1130)'
+              : 'الحساب البنكي - بنك فلسطين (1120)',
+          creditAccount:
+            chk.type === 'incoming'
+              ? 'الحساب البنكي - بنك فلسطين (1120)'
+              : 'أوراق الدفع - الموردين (2110)',
+          amount: chk.amount,
+        };
+        setJournalEntries((prev) => [revJe, ...prev]);
+        syncUpsert('journalEntries', revJe);
+
+        if (chk.type === 'incoming' && matchedClient) {
+          const updatedClient: Client = {
+            ...matchedClient,
+            balance: Number((matchedClient.balance + chk.amount).toFixed(2)),
+          };
+          setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+          syncUpsert('clients', updatedClient);
+        }
+
+        if (chk.type === 'outgoing' && matchedSupplier) {
+          const updatedSupplier: Supplier = {
+            ...matchedSupplier,
+            balance: Number((matchedSupplier.balance + chk.amount).toFixed(2)),
+          };
+          setSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
+          syncUpsert('suppliers', updatedSupplier);
+        }
+      } else {
+        const bounceJe: JournalEntry = {
+          id: `je-chk-bnc-${Date.now()}`,
+          date: todayIso,
+          description: `شيك مرتجع رقم ${chk.checkNumber} (${chk.drawerName})`,
+          debitAccount:
+            chk.type === 'incoming'
+              ? 'حساب العملاء - ذمم مدينة (1210)'
+              : 'أوراق الدفع - الموردين (2110)',
+          creditAccount:
+            chk.type === 'incoming'
+              ? 'أوراق القبض - شيكات واردة (1130)'
+              : 'ذمم الموردين - شيكات مرتجعة (2120)',
+          amount: chk.amount,
+        };
+        setJournalEntries((prev) => [bounceJe, ...prev]);
+        syncUpsert('journalEntries', bounceJe);
+      }
+
+      updatedChk = { ...updatedChk, settledJournalId: undefined };
+    } else if (status === 'pending' && chk.settledJournalId) {
+      const revJe: JournalEntry = {
+        id: `je-chk-pnd-${Date.now()}`,
+        date: todayIso,
+        description: `إعادة شيك رقم ${chk.checkNumber} إلى قيد التحصيل (${chk.drawerName})`,
+        debitAccount:
+          chk.type === 'incoming'
+            ? 'أوراق القبض - شيكات واردة (1130)'
+            : 'الحساب البنكي - بنك فلسطين (1120)',
+        creditAccount:
+          chk.type === 'incoming'
+            ? 'الحساب البنكي - بنك فلسطين (1120)'
+            : 'أوراق الدفع - الموردين (2110)',
+        amount: chk.amount,
+      };
+      setJournalEntries((prev) => [revJe, ...prev]);
+      syncUpsert('journalEntries', revJe);
+
+      if (chk.type === 'incoming' && matchedClient) {
+        const updatedClient: Client = {
+          ...matchedClient,
+          balance: Number((matchedClient.balance + chk.amount).toFixed(2)),
+        };
+        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+        syncUpsert('clients', updatedClient);
+      }
+      if (chk.type === 'outgoing' && matchedSupplier) {
+        const updatedSupplier: Supplier = {
+          ...matchedSupplier,
+          balance: Number((matchedSupplier.balance + chk.amount).toFixed(2)),
+        };
+        setSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
+        syncUpsert('suppliers', updatedSupplier);
+      }
+      updatedChk = { ...updatedChk, settledJournalId: undefined };
+    }
+
+    setChecks((prev) => prev.map((c) => (c.id === id ? updatedChk : c)));
+    syncUpsert('checks', updatedChk);
   };
 
   const handleAddTicket = (tkt: MaintenanceTicket) => {
-    setTickets([tkt, ...tickets]);
+    setTickets((prev) => [tkt, ...prev]);
+    syncUpsert('tickets', tkt);
   };
 
   const handleUpdateTicketStatus = (ticketId: string, status: MaintenanceTicket['status']) => {
-    setTickets(tickets.map((t) => (t.id === ticketId ? { ...t, status } : t)));
+    const target = tickets.find((t) => t.id === ticketId);
+    if (!target) return;
+    const updated = { ...target, status };
+    setTickets((prev) => prev.map((t) => (t.id === ticketId ? updated : t)));
+    syncUpsert('tickets', updated);
   };
 
   const handleAddPayroll = (pay: TechnicianPayroll) => {
-    setPayrolls([pay, ...payrolls]);
+    setPayrolls((prev) => [pay, ...prev]);
+    syncUpsert('payrolls', pay);
   };
 
   const handleTogglePayrollStatus = (id: string) => {
-    setPayrolls(payrolls.map((p) => (p.id === id ? { ...p, status: p.status === 'paid' ? 'pending' : 'paid' } : p)));
+    const target = payrolls.find((p) => p.id === id);
+    if (!target) return;
+    const updated: TechnicianPayroll = {
+      ...target,
+      status: target.status === 'paid' ? 'pending' : 'paid',
+    };
+    setPayrolls((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    syncUpsert('payrolls', updated);
   };
 
   const handleAddSupplier = (newSup: Supplier) => {
-    setSuppliers([...suppliers, newSup]);
+    setSuppliers((prev) => [...prev, newSup]);
+    syncUpsert('suppliers', newSup);
   };
 
   const handleUpdateSupplier = (updatedSup: Supplier) => {
-    setSuppliers(suppliers.map((s) => (s.id === updatedSup.id ? updatedSup : s)));
+    setSuppliers((prev) => prev.map((s) => (s.id === updatedSup.id ? updatedSup : s)));
+    syncUpsert('suppliers', updatedSup);
+  };
+
+  const handleDeleteSupplier = (supplierId: string) => {
+    setSuppliers((prev) => prev.filter((s) => s.id !== supplierId));
+    syncDelete('suppliers', supplierId);
   };
 
   const handleAddSupplierTransaction = (supplierId: string, tx: SupplierTransaction) => {
-    setSuppliers(
-      suppliers.map((sup) => {
-        if (sup.id === supplierId) {
-          const newBalance = tx.type === 'payment' ? sup.balance - tx.amount : sup.balance + tx.amount;
-          return {
-            ...sup,
-            balance: newBalance,
-            transactions: [...(sup.transactions || []), tx],
-          };
-        }
-        return sup;
-      })
-    );
+    const sup = suppliers.find((s) => s.id === supplierId);
+    if (!sup) return;
+    const newBalance = tx.type === 'payment' || tx.type === 'return' ? sup.balance - tx.amount : sup.balance + tx.amount;
+    const updatedSup: Supplier = {
+      ...sup,
+      balance: Number(newBalance.toFixed(2)),
+      transactions: [...(sup.transactions || []), tx],
+    };
+    setSuppliers((prev) => prev.map((s) => (s.id === supplierId ? updatedSup : s)));
+    syncUpsert('suppliers', updatedSup);
+  };
+
+  const handleSupplierOperation = (op: SupplierOperationPayload) => {
+    const sup = suppliers.find((s) => s.id === op.supplierId);
+    if (!sup) return;
+
+    const txId = `stx-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const supplierDisplayName = sup.companyName || sup.name;
+    const tx: SupplierTransaction = {
+      id: txId,
+      supplierId: sup.id,
+      date: op.date,
+      type: op.type,
+      description: op.description,
+      amount: op.amountIls,
+      referenceNumber: op.referenceNumber,
+      paymentMethod: op.paymentMethod,
+      ...(op.checkNumber ? { checkNumber: op.checkNumber } : {}),
+      ...(op.dueDate ? { dueDate: op.dueDate } : {}),
+      ...(op.bankName ? { bankName: op.bankName } : {}),
+      ...(op.items && op.items.length > 0 ? { items: op.items } : {}),
+      stockUpdated: Boolean(op.updateWarehouseStock && op.items && op.items.length > 0),
+    };
+
+    // Balance effect:
+    // - purchase (cash/bank_transfer): settled immediately -> balance delta = 0
+    // - purchase (credit/cheque): creates payable on supplier -> balance + amount (cheque deducts when cleared)
+    // - payment (cash/bank_transfer/credit): reduces payable -> balance - amount
+    // - payment (cheque): pending check issued -> balance deducts when check clears
+    // - return: reduces payable -> balance - amount
+    let balanceDelta = 0;
+    if (op.type === 'purchase') {
+      if (op.paymentMethod === 'credit' || op.paymentMethod === 'cheque') {
+        balanceDelta = op.amountIls;
+      }
+    } else if (op.type === 'return') {
+      balanceDelta = -op.amountIls;
+    } else if (op.type === 'payment') {
+      if (op.paymentMethod !== 'cheque') {
+        balanceDelta = -op.amountIls;
+      }
+    }
+
+    const updatedSup: Supplier = {
+      ...sup,
+      balance: Number((sup.balance + balanceDelta).toFixed(2)),
+      transactions: [...(sup.transactions || []), tx],
+    };
+    setSuppliers((prev) => prev.map((s) => (s.id === sup.id ? updatedSup : s)));
+    syncUpsert('suppliers', updatedSup);
+
+    // Update warehouse stock if requested and items exist
+    if (op.updateWarehouseStock && op.items && op.items.length > 0 && (op.type === 'purchase' || op.type === 'return')) {
+      const changedProducts: Product[] = [];
+      const nextProducts = products.map((prod) => {
+        const matchedItems = op.items!.filter(
+          (it) =>
+            (it.productId && it.productId === prod.id) ||
+            it.name.trim().toLowerCase() === prod.name.trim().toLowerCase()
+        );
+        if (matchedItems.length === 0) return prod;
+        const totalDeltaQty = matchedItems.reduce((sum, it) => sum + Math.max(0, it.qty), 0);
+        const latestUnitCost = matchedItems[matchedItems.length - 1]?.unitCost;
+        const nextStock =
+          op.type === 'purchase'
+            ? prod.stockQty + totalDeltaQty
+            : Math.max(0, prod.stockQty - totalDeltaQty);
+        const updatedProd: Product = {
+          ...prod,
+          stockQty: nextStock,
+          ...(op.type === 'purchase' && latestUnitCost > 0 ? { supplierPrice: latestUnitCost } : {}),
+        };
+        changedProducts.push(updatedProd);
+        return updatedProd;
+      });
+      if (changedProducts.length > 0) {
+        setProducts(nextProducts);
+        changedProducts.forEach((p) => syncUpsert('products', p));
+      }
+    }
+
+    // Create outgoing pending CheckRecord if paymentMethod is cheque
+    if (op.paymentMethod === 'cheque' && (op.type === 'purchase' || op.type === 'payment')) {
+      const chk: CheckRecord = {
+        id: `chk-sup-${Date.now()}`,
+        checkNumber: op.checkNumber || op.referenceNumber || `CHK-${Date.now().toString().slice(-4)}`,
+        bankName: op.bankName || 'بنك فلسطين',
+        amount: op.amountIls,
+        dueDate: op.dueDate || op.date,
+        drawerName: supplierDisplayName,
+        supplierId: sup.id,
+        type: 'outgoing',
+        status: 'pending',
+        notes: `${op.type === 'purchase' ? 'شيك مشتريات' : 'دفعة شيك'} للمورد (${op.referenceNumber})`,
+      };
+      setChecks((prev) => [chk, ...prev]);
+      syncUpsert('checks', chk);
+    }
+
+    // Double-entry Journal Entry
+    const cashOrBankCredit =
+      op.paymentMethod === 'bank_transfer'
+        ? 'الحساب البنكي - بنك فلسطين (1120)'
+        : op.paymentMethod === 'cash'
+          ? 'الصندوق الرئيسي (1110)'
+          : `حساب المورد - ${supplierDisplayName} (2110)`;
+
+    let debitAccount = 'مخزون المستودع والمشتريات (1310)';
+    let creditAccount = cashOrBankCredit;
+    if (op.type === 'payment') {
+      debitAccount = `حساب المورد - ${supplierDisplayName} (2110)`;
+      creditAccount =
+        op.paymentMethod === 'cheque'
+          ? 'أوراق الدفع - شيكات صادرة (2120)'
+          : op.paymentMethod === 'bank_transfer'
+            ? 'الحساب البنكي - بنك فلسطين (1120)'
+            : 'الصندوق الرئيسي (1110)';
+    } else if (op.type === 'return') {
+      debitAccount = `حساب المورد - ${supplierDisplayName} (2110)`;
+      creditAccount = 'مخزون المستودع والمشتريات (1310)';
+    }
+
+    const je: JournalEntry = {
+      id: `je-sup-${Date.now()}`,
+      date: op.date,
+      description: `${
+        op.type === 'purchase' ? 'فاتورة شراء من المورد' : op.type === 'return' ? 'مرتجع مشتريات للمورد' : 'سداد دفعة للمورد'
+      } ${supplierDisplayName} (${op.referenceNumber}): ${op.description}`,
+      debitAccount,
+      creditAccount,
+      amount: op.amountIls,
+    };
+    setJournalEntries((prev) => [je, ...prev]);
+    syncUpsert('journalEntries', je);
   };
 
   const handleAddClient = (newCli: Client) => {
-    setClients([...clients, newCli]);
+    setClients((prev) => [...prev, newCli]);
+    syncUpsert('clients', newCli);
   };
 
   const handleUpdateClient = (updatedCli: Client) => {
-    setClients(clients.map((c) => (c.id === updatedCli.id ? updatedCli : c)));
+    setClients((prev) => prev.map((c) => (c.id === updatedCli.id ? updatedCli : c)));
+    syncUpsert('clients', updatedCli);
   };
 
   const handleAddDailySale = (newSale: DailySale) => {
-    setDailySales([newSale, ...dailySales]);
+    const matchedClient = findMatchingClient(clients, newSale.clientId, newSale.clientName);
+    const enrichedSale: DailySale = {
+      ...newSale,
+      ...(matchedClient ? { clientId: matchedClient.id } : {}),
+    };
+    setDailySales((prev) => [enrichedSale, ...prev]);
+    syncUpsert('dailySales', enrichedSale);
+
+    if ((enrichedSale.paymentMethod === 'credit' || enrichedSale.status === 'unpaid') && matchedClient) {
+      const updatedClient: Client = {
+        ...matchedClient,
+        balance: Number((matchedClient.balance + enrichedSale.amount).toFixed(2)),
+      };
+      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+      syncUpsert('clients', updatedClient);
+    }
+
     const je: JournalEntry = {
       id: `je-${Date.now()}`,
-      date: newSale.date,
-      description: `مبيعات يومية - فاتورة ${newSale.invoiceNumber} للعميل ${newSale.clientName}`,
+      date: enrichedSale.date,
+      description: `مبيعات يومية - فاتورة ${enrichedSale.invoiceNumber} للعميل ${enrichedSale.clientName}`,
       debitAccount:
-        newSale.paymentMethod === 'cash'
+        enrichedSale.paymentMethod === 'cash'
           ? 'الصندوق الرئيسي (1110)'
-          : newSale.paymentMethod === 'bank_transfer'
+          : enrichedSale.paymentMethod === 'bank_transfer'
             ? 'الحساب البنكي - بنك فلسطين (1120)'
             : 'حساب العملاء - ذمم مدينة (1210)',
       creditAccount: 'إيرادات عقود التركيب والبيع (4110)',
-      amount: newSale.amount,
+      amount: enrichedSale.amount,
     };
-    setJournalEntries([je, ...journalEntries]);
+    setJournalEntries((prev) => [je, ...prev]);
+    syncUpsert('journalEntries', je);
   };
 
   const handleAddExpense = (newExp: ExpenseRecord) => {
-    setExpenses([newExp, ...expenses]);
+    setExpenses((prev) => [newExp, ...prev]);
+    syncUpsert('expenses', newExp);
 
     const paidByPartner =
       newExp.paidSource === 'partner' && newExp.paidByPartnerId
@@ -503,7 +1213,8 @@ function AppContent() {
       creditAccount,
       amount: newExp.amount,
     };
-    setJournalEntries([newJe, ...journalEntries]);
+    setJournalEntries((prev) => [newJe, ...prev]);
+    syncUpsert('journalEntries', newJe);
 
     if (newExp.paidSource === 'partner' && newExp.paidByPartnerId) {
       const mov: PartnerMovement = {
@@ -519,24 +1230,198 @@ function AppContent() {
         recordedBy: newExp.recordedBy,
       };
       setPartnerMovements((prev) => [mov, ...prev]);
+      syncUpsert('partnerMovements', mov);
     }
   };
 
   const handleAddInvoice = (newInv: Invoice) => {
-    setInvoices([newInv, ...invoices]);
-    const je: JournalEntry = {
-      id: `je-${Date.now()}`,
-      date: newInv.issueDate,
-      description: `إصدار فاتورة مبيعات ${newInv.invoiceNumber} للعميل ${newInv.clientName}`,
-      debitAccount: 'حساب العملاء - ذمم مدينة (1210)',
-      creditAccount: 'إيرادات عقود التركيب والبيع (4110)',
-      amount: newInv.totalAmount,
+    const matchedClient = findMatchingClient(clients, newInv.clientId, newInv.clientName);
+    const enrichedInv: Invoice = {
+      ...newInv,
+      ...(matchedClient ? { clientId: matchedClient.id } : {}),
     };
-    setJournalEntries([je, ...journalEntries]);
+
+    const jeId = `je-inv-${Date.now()}`;
+    const isImmediatePaid = enrichedInv.status === 'paid';
+    const storedInv: Invoice = isImmediatePaid
+      ? { ...enrichedInv, paidJournalId: enrichedInv.paidJournalId || jeId }
+      : enrichedInv;
+
+    setInvoices((prev) => [storedInv, ...prev]);
+    syncUpsert('invoices', storedInv);
+
+    if (!isImmediatePaid && matchedClient) {
+      const updatedClient: Client = {
+        ...matchedClient,
+        balance: Number((matchedClient.balance + storedInv.totalAmount).toFixed(2)),
+      };
+      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+      syncUpsert('clients', updatedClient);
+    }
+
+    const je: JournalEntry = {
+      id: jeId,
+      date: storedInv.issueDate,
+      description: `إصدار فاتورة مبيعات ${storedInv.invoiceNumber} للعميل ${storedInv.clientName}`,
+      debitAccount: isImmediatePaid ? 'الحساب البنكي (1120)' : 'حساب العملاء - ذمم مدينة (1210)',
+      creditAccount: 'إيرادات عقود التركيب والبيع (4110)',
+      amount: storedInv.totalAmount,
+    };
+    setJournalEntries((prev) => [je, ...prev]);
+    syncUpsert('journalEntries', je);
+  };
+
+  const handleUpdateInvoiceStatus = (invoiceId: string, status: Invoice['status']) => {
+    const inv = invoices.find((i) => i.id === invoiceId);
+    if (!inv || inv.status === status) return;
+
+    const matchedClient = findMatchingClient(clients, inv.clientId, inv.clientName);
+    const todayIso = new Date().toISOString().split('T')[0];
+
+    let updatedInv: Invoice = { ...inv, status };
+
+    if (status === 'paid' && !inv.paidJournalId) {
+      const payJeId = `je-inv-pay-${Date.now()}`;
+      const je: JournalEntry = {
+        id: payJeId,
+        date: todayIso,
+        description: `تحصيل فاتورة مبيعات ${inv.invoiceNumber} من العميل ${inv.clientName}`,
+        debitAccount: 'الحساب البنكي (1120)',
+        creditAccount: 'حساب العملاء - ذمم مدينة (1210)',
+        amount: inv.totalAmount,
+      };
+      setJournalEntries((prev) => [je, ...prev]);
+      syncUpsert('journalEntries', je);
+
+      if (matchedClient) {
+        const updatedClient: Client = {
+          ...matchedClient,
+          balance: Number((matchedClient.balance - inv.totalAmount).toFixed(2)),
+        };
+        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+        syncUpsert('clients', updatedClient);
+      }
+
+      updatedInv = { ...updatedInv, paidJournalId: payJeId };
+    } else if (inv.status === 'paid' && status !== 'paid' && inv.paidJournalId) {
+      const revJe: JournalEntry = {
+        id: `je-inv-rev-${Date.now()}`,
+        date: todayIso,
+        description: `عكس تحصيل فاتورة مبيعات ${inv.invoiceNumber} (${inv.clientName})`,
+        debitAccount: 'حساب العملاء - ذمم مدينة (1210)',
+        creditAccount: 'الحساب البنكي (1120)',
+        amount: inv.totalAmount,
+      };
+      setJournalEntries((prev) => [revJe, ...prev]);
+      syncUpsert('journalEntries', revJe);
+
+      if (matchedClient) {
+        const updatedClient: Client = {
+          ...matchedClient,
+          balance: Number((matchedClient.balance + inv.totalAmount).toFixed(2)),
+        };
+        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
+        syncUpsert('clients', updatedClient);
+      }
+
+      updatedInv = { ...updatedInv, paidJournalId: undefined };
+    }
+
+    setInvoices((prev) => prev.map((item) => (item.id === invoiceId ? updatedInv : item)));
+    syncUpsert('invoices', updatedInv);
   };
 
   const handleAddJournalEntry = (entry: JournalEntry) => {
-    setJournalEntries([entry, ...journalEntries]);
+    setJournalEntries((prev) => [entry, ...prev]);
+    syncUpsert('journalEntries', entry);
+  };
+
+  // Phase 3: End-to-End Contract Conversion Pipeline (Client + Project + Stock/COGS + VAT Invoice + Installment Checks)
+  const handleConvertContractToPipeline = (payload: ContractPipelinePayload) => {
+    const existingClient = findMatchingClient(
+      clients,
+      payload.clientPayload.existingClientId,
+      payload.clientPayload.name
+    );
+
+    const targetClient: Client = existingClient
+      ? {
+          ...existingClient,
+          phone: payload.clientPayload.phone || existingClient.phone,
+          address: payload.clientPayload.address || existingClient.address,
+          balance: Number((existingClient.balance + payload.invoice.totalAmount).toFixed(2)),
+        }
+      : {
+          id: payload.project.clientId || `cli-${Date.now()}`,
+          name: payload.clientPayload.name,
+          phone: payload.clientPayload.phone || '',
+          email: '',
+          address: payload.clientPayload.address || '',
+          balance: Number(payload.invoice.totalAmount.toFixed(2)),
+          clientType: 'commercial',
+        };
+
+    if (existingClient) {
+      setClients((prev) => prev.map((c) => (c.id === targetClient.id ? targetClient : c)));
+    } else {
+      setClients((prev) => [...prev, targetClient]);
+    }
+    syncUpsert('clients', targetClient);
+
+    let finalProj: Project = { ...payload.project, clientId: targetClient.id };
+    const createdJournals: JournalEntry[] = [];
+
+    if ((finalProj.status === 'active' || finalProj.status === 'installed') && finalProj.materials.length > 0) {
+      const { nextProducts, changedProducts, cogsJournal } = applyProjectStockDeduction(
+        products,
+        finalProj.materials,
+        finalProj.projectName,
+        finalProj.startDate
+      );
+      if (changedProducts.length > 0) {
+        setProducts(nextProducts);
+        changedProducts.forEach((p) => syncUpsert('products', p));
+      }
+      if (cogsJournal) {
+        createdJournals.push(cogsJournal);
+        finalProj = {
+          ...finalProj,
+          stockDeducted: true,
+          cogsJournalId: cogsJournal.id,
+        };
+      } else {
+        finalProj = { ...finalProj, stockDeducted: true };
+      }
+    }
+
+    setProjects((prev) => [finalProj, ...prev]);
+    syncUpsert('projects', finalProj);
+
+    const finalInvoice: Invoice = { ...payload.invoice, clientId: targetClient.id };
+    setInvoices((prev) => [finalInvoice, ...prev]);
+    syncUpsert('invoices', finalInvoice);
+
+    const arJe: JournalEntry = {
+      id: `je-ct-ar-${Date.now()}`,
+      date: finalInvoice.issueDate,
+      description: `عقد وفاتورة ${finalInvoice.invoiceNumber} للعميل ${finalInvoice.clientName}`,
+      debitAccount: 'حساب العملاء - ذمم مدينة (1210)',
+      creditAccount: 'إيرادات عقود التركيب والبيع (4110)',
+      amount: finalInvoice.totalAmount,
+    };
+    createdJournals.unshift(arJe);
+
+    setJournalEntries((prev) => [...createdJournals, ...prev]);
+    createdJournals.forEach((je) => syncUpsert('journalEntries', je));
+
+    if (payload.checks.length > 0) {
+      const finalChecks = payload.checks.map((chk) => ({
+        ...chk,
+        clientId: targetClient.id,
+      }));
+      setChecks((prev) => [...finalChecks, ...prev]);
+      finalChecks.forEach((chk) => syncUpsert('checks', chk));
+    }
   };
 
   const lowStockCount = products.filter((p) => p.stockQty <= p.minLimit).length;
@@ -558,13 +1443,19 @@ function AppContent() {
         projects={projects}
         invoices={invoices}
         tickets={tickets}
+        checks={checks}
         onNavigateTab={navigateToTab}
       />
 
       {/* Main Body Layout */}
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
         {/* Sidebar */}
-        <Sidebar activeTab={activeTab} setActiveTab={navigateToTab} lowStockCount={lowStockCount} />
+        <Sidebar
+          activeTab={activeTab}
+          contractsSubTab={contractsSubTab}
+          setActiveTab={navigateToTab}
+          lowStockCount={lowStockCount}
+        />
 
         {/* Content Area */}
         <main
@@ -578,6 +1469,11 @@ function AppContent() {
                 projects={projects}
                 products={products}
                 invoices={invoices}
+                clients={clients}
+                suppliers={suppliers}
+                checks={checks}
+                tickets={tickets}
+                payrolls={payrolls}
                 partners={partners}
                 partnerMovements={partnerMovements}
                 expenses={expenses}
@@ -595,23 +1491,30 @@ function AppContent() {
                 onRegisterProjectFromContract={(newProj) => {
                   handleAddProject(newProj);
                 }}
+                onConvertContractToPipeline={handleConvertContractToPipeline}
                 onAddSupplierToErp={handleAddSupplier}
                 onUpdateSupplierInErp={handleUpdateSupplier}
+                onDeleteSupplierInErp={handleDeleteSupplier}
                 onAddSupplierTransaction={handleAddSupplierTransaction}
+                onSupplierOperation={handleSupplierOperation}
               />
             )}
             {activeTab === 'projects' && (
               <ProjectsView
                 projects={projects}
                 products={products}
+                clients={clients}
                 onAddProject={handleAddProject}
                 onUpdateProjectStatus={handleUpdateProjectStatus}
+                onToggleMilestoneStatus={handleToggleMilestoneStatus}
               />
             )}
             {activeTab === 'inventory' && (
               <InventoryView
                 products={products}
                 suppliers={suppliers}
+                projects={projects}
+                tickets={tickets}
                 onAddProduct={handleAddProduct}
                 onUpdateProduct={handleUpdateProduct}
                 onDeleteProduct={handleDeleteProduct}
@@ -623,6 +1526,7 @@ function AppContent() {
               <ClientsView
                 clients={clients}
                 invoices={invoices}
+                dailySales={dailySales}
                 onAddClient={handleAddClient}
                 onUpdateClient={handleUpdateClient}
               />
@@ -632,11 +1536,15 @@ function AppContent() {
                 dailySales={dailySales}
                 invoices={invoices}
                 checks={checks}
+                clients={clients}
+                suppliers={suppliers}
                 onAddDailySale={handleAddDailySale}
                 onAddInvoice={handleAddInvoice}
                 onAddCheck={handleAddCheck}
                 onUpdateCheckStatus={handleUpdateCheckStatus}
+                onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
                 initialSubTab={salesSubTab}
+                navNonce={navNonce}
               />
             )}
             {activeTab === 'financials' && (
@@ -646,6 +1554,13 @@ function AppContent() {
                 payrolls={payrolls}
                 currencies={currencies}
                 partners={partners}
+                clients={clients}
+                suppliers={suppliers}
+                products={products}
+                dailySales={dailySales}
+                invoices={invoices}
+                checks={checks}
+                partnerMovements={partnerMovements}
                 onAddJournalEntry={handleAddJournalEntry}
                 onAddExpense={handleAddExpense}
                 onAddPayroll={handleAddPayroll}
@@ -653,6 +1568,7 @@ function AppContent() {
                 onAddCurrency={handleAddCurrency}
                 onUpdateCurrency={handleUpdateCurrency}
                 initialSubTab={accountingSubTab}
+                navNonce={navNonce}
               />
             )}
             {activeTab === 'solar-systems' && (
@@ -663,11 +1579,14 @@ function AppContent() {
                 onUpdateSystem={handleUpdateSolarSystem}
                 onAddProject={handleAddProject}
                 initialSubTab={solarSubTab}
+                navNonce={navNonce}
               />
             )}
             {activeTab === 'maintenance' && (
               <MaintenanceView
                 tickets={tickets}
+                projects={projects}
+                products={products}
                 onAddTicket={handleAddTicket}
                 onUpdateStatus={handleUpdateTicketStatus}
               />
@@ -687,6 +1606,7 @@ function AppContent() {
                 onAddPartnerMovement={handleAddPartnerMovement}
                 onDeletePartnerMovement={handleDeletePartnerMovement}
                 initialSubTab={reportsSubTab}
+                navNonce={navNonce}
               />
             )}
             {activeTab === 'settings' && (
@@ -695,6 +1615,7 @@ function AppContent() {
                 onThemeChange={setCurrentTheme}
                 onSyncCurrencyRates={handleSyncCurrencyRates}
                 onReseedMissingProducts={handleReseedMissingProducts}
+                onMigrateLocalToCloud={migrateLocalToCloud}
               />
             )}
           </div>

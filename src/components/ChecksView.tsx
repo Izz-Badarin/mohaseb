@@ -1,18 +1,28 @@
-import React, { useState } from 'react';
-import { CheckRecord } from '../types';
-import { CreditCard, Plus, Calendar, Building2, AlertTriangle } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CheckRecord, Client, Supplier } from '../types';
+import { CreditCard, Plus, Calendar, Building2, AlertTriangle, Search } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 
 interface ChecksViewProps {
   checks: CheckRecord[];
+  clients?: Client[];
+  suppliers?: Supplier[];
   onAddCheck: (chk: CheckRecord) => void;
   onUpdateStatus: (id: string, status: CheckRecord['status']) => void;
 }
 
-export const ChecksView: React.FC<ChecksViewProps> = ({ checks, onAddCheck, onUpdateStatus }) => {
+export const ChecksView: React.FC<ChecksViewProps> = ({
+  checks,
+  clients = [],
+  suppliers = [],
+  onAddCheck,
+  onUpdateStatus,
+}) => {
   const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [filterType, setFilterType] = useState<'all' | 'incoming' | 'outgoing'>('all');
+  const [filterStatus, setFilterStatus] = useState<'all' | CheckRecord['status']>('all');
+  const [searchTerm, setSearchTerm] = useState('');
 
   const [newChk, setNewChk] = useState({
     checkNumber: 'CHK-',
@@ -20,12 +30,29 @@ export const ChecksView: React.FC<ChecksViewProps> = ({ checks, onAddCheck, onUp
     amount: 5000,
     dueDate: new Date().toISOString().split('T')[0],
     drawerName: '',
+    clientId: '',
+    supplierId: '',
     type: 'incoming' as 'incoming' | 'outgoing',
     notes: ''
   });
 
-  const filteredChecks = checks.filter(c => filterType === 'all' || c.type === filterType);
+  const filteredChecks = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return checks.filter((c) => {
+      const matchType = filterType === 'all' || c.type === filterType;
+      const matchStatus = filterStatus === 'all' || c.status === filterStatus;
+      const matchQuery =
+        !q ||
+        c.checkNumber.toLowerCase().includes(q) ||
+        c.drawerName.toLowerCase().includes(q) ||
+        c.bankName.toLowerCase().includes(q) ||
+        (c.notes || '').toLowerCase().includes(q);
+      return matchType && matchStatus && matchQuery;
+    });
+  }, [checks, filterType, filterStatus, searchTerm]);
+
   const totalIncomingPending = checks.filter(c => c.type === 'incoming' && c.status === 'pending').reduce((sum, c) => sum + c.amount, 0);
+  const totalOutgoingPending = checks.filter(c => c.type === 'outgoing' && c.status === 'pending').reduce((sum, c) => sum + c.amount, 0);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -36,6 +63,8 @@ export const ChecksView: React.FC<ChecksViewProps> = ({ checks, onAddCheck, onUp
       amount: convertToIls(Number(newChk.amount) || 0),
       dueDate: newChk.dueDate,
       drawerName: newChk.drawerName,
+      ...(newChk.type === 'incoming' && newChk.clientId ? { clientId: newChk.clientId } : {}),
+      ...(newChk.type === 'outgoing' && newChk.supplierId ? { supplierId: newChk.supplierId } : {}),
       type: newChk.type,
       status: 'pending',
       notes: newChk.notes
@@ -48,6 +77,8 @@ export const ChecksView: React.FC<ChecksViewProps> = ({ checks, onAddCheck, onUp
       amount: 5000,
       dueDate: new Date().toISOString().split('T')[0],
       drawerName: '',
+      clientId: '',
+      supplierId: '',
       type: 'incoming',
       notes: ''
     });
@@ -75,36 +106,71 @@ export const ChecksView: React.FC<ChecksViewProps> = ({ checks, onAddCheck, onUp
       </div>
 
       {/* Summary & Filters */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
           <div>
-            <span className="text-xs text-slate-400">إجمالي الشيكات الواردة المعلقة</span>
-            <h3 className="text-2xl font-black text-amber-400 font-mono mt-1">{formatMoney(totalIncomingPending)}</h3>
+            <span className="text-xs text-slate-400">شيكات واردة برسم التحصيل (من العملاء)</span>
+            <h3 className="text-2xl font-black text-amber-400 font-mono mt-1 tabular-nums">{formatMoney(totalIncomingPending)}</h3>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
-            <CreditCard className="w-6 h-6" />
+          <div className="w-11 h-11 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+            <CreditCard className="w-5 h-5" />
           </div>
         </div>
 
-        <div className="bg-slate-900/80 rounded-2xl p-4 border border-slate-800 col-span-2 flex gap-3 items-center">
+        <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
+          <div>
+            <span className="text-xs text-slate-400">شيكات صادرة معلقة (للموردين)</span>
+            <h3 className="text-2xl font-black text-purple-400 font-mono mt-1 tabular-nums">{formatMoney(totalOutgoingPending)}</h3>
+          </div>
+          <div className="w-11 h-11 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
+            <CreditCard className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-slate-900/80 rounded-2xl p-3.5 border border-slate-800 flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
+        <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setFilterType('all')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition ${filterType === 'all' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition ${filterType === 'all' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
           >
-            جميع الشيكات ({checks.length})
+            الكل ({checks.length})
           </button>
           <button
             onClick={() => setFilterType('incoming')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition ${filterType === 'incoming' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition ${filterType === 'incoming' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
           >
-            الشيكات الواردة من العملاء
+            واردة من العملاء
           </button>
           <button
             onClick={() => setFilterType('outgoing')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition ${filterType === 'outgoing' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition ${filterType === 'outgoing' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
           >
-            الشيكات الصادرة للموردين
+            صادرة للموردين
           </button>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2.5 flex-1 lg:max-w-md">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="بحث برقم الشيك، البنك، أو الساحب..."
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+            />
+          </div>
+          <select
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value as any)}
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+          >
+            <option value="all">كل الحالات</option>
+            <option value="pending">معلق</option>
+            <option value="cleared">تم التحصيل</option>
+            <option value="bounced">مرتد</option>
+          </select>
         </div>
       </div>
 
@@ -190,7 +256,14 @@ export const ChecksView: React.FC<ChecksViewProps> = ({ checks, onAddCheck, onUp
                   <label className="block text-slate-300 font-medium mb-1">نوع الشيك</label>
                   <select
                     value={newChk.type}
-                    onChange={(e) => setNewChk({ ...newChk, type: e.target.value as any })}
+                    onChange={(e) =>
+                      setNewChk({
+                        ...newChk,
+                        type: e.target.value as any,
+                        clientId: '',
+                        supplierId: '',
+                      })
+                    }
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
                   >
                     <option value="incoming">شيك وارد من عميل</option>
@@ -238,13 +311,63 @@ export const ChecksView: React.FC<ChecksViewProps> = ({ checks, onAddCheck, onUp
                 </div>
               </div>
 
+              {newChk.type === 'incoming' && clients.length > 0 && (
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">ربط بعميل مسجل (اختياري)</label>
+                  <select
+                    value={newChk.clientId}
+                    onChange={(e) => {
+                      const c = clients.find((cl) => cl.id === e.target.value);
+                      setNewChk({
+                        ...newChk,
+                        clientId: e.target.value,
+                        drawerName: c ? c.name : newChk.drawerName,
+                      });
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="">-- إدخال يدوي --</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {newChk.type === 'outgoing' && suppliers.length > 0 && (
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">ربط بمورد مسجل (اختياري)</label>
+                  <select
+                    value={newChk.supplierId}
+                    onChange={(e) => {
+                      const s = suppliers.find((sup) => sup.id === e.target.value);
+                      setNewChk({
+                        ...newChk,
+                        supplierId: e.target.value,
+                        drawerName: s ? s.name : newChk.drawerName,
+                      });
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="">-- إدخال يدوي --</option>
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-slate-300 font-medium mb-1">اسم الساحب / المستفيد</label>
                 <input
                   type="text"
                   required
                   value={newChk.drawerName}
-                  onChange={(e) => setNewChk({ ...newChk, drawerName: e.target.value })}
+                  onChange={(e) => setNewChk({ ...newChk, drawerName: e.target.value, clientId: '', supplierId: '' })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
                   placeholder="اسم الشخص أو الشركة"
                 />

@@ -1,26 +1,66 @@
 import React, { useState } from 'react';
-import { Invoice } from '../types';
-import { FileText, Plus, Printer, Share2, X, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Client, Invoice } from '../types';
+import { FileText, Plus, Printer, Share2, X, CheckCircle2, AlertTriangle, Copy, ExternalLink } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { buildWhatsAppUrl } from '../utils/whatsapp';
 
 interface SalesViewProps {
   invoices: Invoice[];
+  clients?: Client[];
   onAddInvoice: (inv: Invoice) => void;
+  onUpdateInvoiceStatus?: (id: string, status: Invoice['status']) => void;
 }
 
-export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) => {
+export const SalesView: React.FC<SalesViewProps> = ({
+  invoices,
+  clients = [],
+  onAddInvoice,
+  onUpdateInvoiceStatus,
+}) => {
   const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
+  const [waPanelOpen, setWaPanelOpen] = useState(false);
+  const [waPhone, setWaPhone] = useState('');
 
   // New invoice form
   const [newInv, setNewInv] = useState({
+    clientId: '',
     clientName: '',
     projectName: '',
     amount: 12000,
     dueDate: new Date().toISOString().split('T')[0]
   });
+
+  const openInvoicePreview = (inv: Invoice) => {
+    const matchedClient =
+      clients.find((c) => inv.clientId && c.id === inv.clientId) ||
+      clients.find((c) => c.name.trim().toLowerCase() === inv.clientName.trim().toLowerCase());
+    setSelectedInvoice(inv);
+    setWaPhone(matchedClient?.phone || '');
+    setWaPanelOpen(false);
+    setShareToast(null);
+  };
+
+  const buildInvoiceWaText = (inv: Invoice) => {
+    const itemsSummary = inv.items
+      .map((it, idx) => `${idx + 1}. ${it.description} (${it.qty} × ${formatMoney(it.price)})`)
+      .join('\n');
+    return [
+      `*${settings.companyNameAr}*`,
+      `فاتورة ضريبية رقم: ${inv.invoiceNumber}`,
+      `العميل: ${inv.clientName}`,
+      `تاريخ الإصدار: ${inv.issueDate} | الاستحقاق: ${inv.dueDate}`,
+      `---`,
+      itemsSummary,
+      `---`,
+      `الصافي قبل الضريبة: ${formatMoney(inv.subTotal)}`,
+      `ضريبة القيمة المضافة (${settings.vatRate}%): ${formatMoney(inv.taxAmount)}`,
+      `*الإجمالي المستحق: ${formatMoney(inv.totalAmount)}*`,
+      `الحالة: ${inv.status === 'paid' ? 'مدفوعة بالكامل' : inv.status === 'partial' ? 'مدفوعة جزئياً' : 'غير مدفوعة'}`,
+    ].join('\n');
+  };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,9 +69,14 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
     const subTotal = vatFactor > 0 ? totalInIls / vatFactor : totalInIls;
     const taxAmount = totalInIls - subTotal;
 
+    const matchedClient =
+      clients.find((c) => c.id === newInv.clientId) ||
+      clients.find((c) => c.name.trim().toLowerCase() === newInv.clientName.trim().toLowerCase());
+
     const invoice: Invoice = {
       id: `inv-${Date.now()}`,
       invoiceNumber: `INV-2026-00${invoices.length + 1}`,
+      clientId: matchedClient?.id || undefined,
       clientName: newInv.clientName,
       issueDate: new Date().toISOString().split('T')[0],
       dueDate: newInv.dueDate,
@@ -47,6 +92,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
     onAddInvoice(invoice);
     setIsModalOpen(false);
     setNewInv({
+      clientId: '',
       clientName: '',
       projectName: '',
       amount: 12000,
@@ -109,13 +155,26 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
                     <td className="px-5 py-4 text-xs text-slate-300">{inv.dueDate}</td>
                     <td className="px-5 py-4 font-bold text-white font-mono">{formatMoney(inv.totalAmount)}</td>
                     <td className="px-5 py-4">
-                      <span className={`text-xs px-2.5 py-1 rounded-full border ${statusBadge}`}>
-                        {statusLabel}
-                      </span>
+                      {onUpdateInvoiceStatus ? (
+                        <select
+                          value={inv.status}
+                          onChange={(e) => onUpdateInvoiceStatus(inv.id, e.target.value as Invoice['status'])}
+                          aria-label={`تغيير حالة الفاتورة ${inv.invoiceNumber}`}
+                          className={`text-xs px-2.5 py-1 rounded-full border font-semibold bg-slate-950 focus:outline-none cursor-pointer ${statusBadge}`}
+                        >
+                          <option value="paid">مدفوعة بالكامل</option>
+                          <option value="partial">مدفوعة جزئياً</option>
+                          <option value="unpaid">غير مدفوعة</option>
+                        </select>
+                      ) : (
+                        <span className={`text-xs px-2.5 py-1 rounded-full border ${statusBadge}`}>
+                          {statusLabel}
+                        </span>
+                      )}
                     </td>
                     <td className="px-5 py-4 text-center">
                       <button
-                        onClick={() => setSelectedInvoice(inv)}
+                        onClick={() => openInvoicePreview(inv)}
                         className="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-xs font-medium transition inline-flex items-center gap-1.5"
                       >
                         <FileText className="w-3.5 h-3.5" /> معاينة الفاتورة
@@ -199,13 +258,71 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
               </div>
             )}
 
+            {waPanelOpen && (
+              <div className="no-print bg-emerald-950/30 border border-emerald-500/35 rounded-xl p-4 space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                    <Share2 className="w-4 h-4" /> إرسال تفاصيل الفاتورة عبر واتساب
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setWaPanelOpen(false)}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={waPhone}
+                    onChange={(e) => setWaPhone(e.target.value)}
+                    placeholder="رقم هاتف العميل (مثال: 0599123456)"
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                  />
+                  <a
+                    href={buildWhatsAppUrl(waPhone, buildInvoiceWaText(selectedInvoice))}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1.5 transition"
+                  >
+                    <ExternalLink className="w-4 h-4" /> فتح في واتساب
+                  </a>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(buildInvoiceWaText(selectedInvoice));
+                        setShareToast('تم نسخ ملخص الفاتورة إلى الحافظة بنجاح.');
+                      } catch {
+                        setShareToast('تعذر النسخ التلقائي — يمكنك استخدام زر فتح واتساب مباشرة.');
+                      }
+                      setTimeout(() => setShareToast(null), 3500);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> نسخ النص
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Actions */}
-            <div className="flex items-center justify-end gap-3 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+              {onUpdateInvoiceStatus && selectedInvoice.status !== 'paid' && (
+                <button
+                  onClick={() => {
+                    onUpdateInvoiceStatus(selectedInvoice.id, 'paid');
+                    setSelectedInvoice({ ...selectedInvoice, status: 'paid' });
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 hover:bg-amber-400 font-bold text-xs flex items-center gap-1.5 transition"
+                >
+                  <CheckCircle2 className="w-4 h-4" /> تحصيل وتحديد كمدفوعة
+                </button>
+              )}
               <button
-                onClick={() => {
-                  setShareToast(`تم تجهيز ملخص الفاتورة ${selectedInvoice.invoiceNumber} لإرساله عبر واتساب للعميل!`);
-                  setTimeout(() => setShareToast(null), 4000);
-                }}
+                type="button"
+                onClick={() => setWaPanelOpen((prev) => !prev)}
                 className="px-4 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 font-medium text-xs flex items-center gap-1.5 transition"
               >
                 <Share2 className="w-4 h-4" /> إرسال عبر واتساب
@@ -240,13 +357,38 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
             </div>
 
             <form onSubmit={handleCreate} className="space-y-4 text-xs">
+              {clients.length > 0 && (
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">اختيار من العملاء المسجلين (اختياري)</label>
+                  <select
+                    value={newInv.clientId}
+                    onChange={(e) => {
+                      const c = clients.find((cl) => cl.id === e.target.value);
+                      if (c) {
+                        setNewInv({ ...newInv, clientId: c.id, clientName: c.name });
+                      } else {
+                        setNewInv({ ...newInv, clientId: '' });
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none"
+                  >
+                    <option value="">-- عميل جديد / كتابة يدوية --</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-slate-300 font-medium mb-1">اسم العميل</label>
                 <input
                   type="text"
                   required
                   value={newInv.clientName}
-                  onChange={(e) => setNewInv({ ...newInv, clientName: e.target.value })}
+                  onChange={(e) => setNewInv({ ...newInv, clientName: e.target.value, clientId: '' })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none"
                   placeholder="اسم العميل"
                 />

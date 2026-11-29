@@ -13,6 +13,7 @@ interface SolarHubViewProps {
   onUpdateSystem: (sys: SolarSystemPackage) => void;
   onAddProject: (proj: Project) => void;
   initialSubTab?: SolarSubTab;
+  navNonce?: number;
 }
 
 export const SolarHubView: React.FC<SolarHubViewProps> = ({
@@ -22,12 +23,13 @@ export const SolarHubView: React.FC<SolarHubViewProps> = ({
   onUpdateSystem,
   onAddProject,
   initialSubTab = 'systems',
+  navNonce = 0,
 }) => {
   const [subTab, setSubTab] = useState<SolarSubTab>(initialSubTab);
 
   useEffect(() => {
     setSubTab(initialSubTab);
-  }, [initialSubTab]);
+  }, [initialSubTab, navNonce]);
 
   return (
     <div className="space-y-5">

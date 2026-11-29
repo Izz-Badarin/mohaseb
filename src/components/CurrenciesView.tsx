@@ -10,7 +10,7 @@ interface CurrenciesViewProps {
 }
 
 export const CurrenciesView: React.FC<CurrenciesViewProps> = ({ currencies, onUpdateCurrency, onAddCurrency }) => {
-  const { settings, currencySymbol } = useAppSettings();
+  const { settings, updateSettings, currencySymbol } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCurrency, setEditingCurrency] = useState<Currency | null>(null);
 
@@ -40,19 +40,27 @@ export const CurrenciesView: React.FC<CurrenciesViewProps> = ({ currencies, onUp
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const nextRate = Number(formData.rateToUSD);
     if (editingCurrency) {
       onUpdateCurrency({
         ...editingCurrency,
         name: formData.name,
         symbol: formData.symbol,
-        rateToUSD: Number(formData.rateToUSD)
+        rateToUSD: nextRate
       });
+      if (editingCurrency.code === 'ILS' && nextRate > 0) {
+        updateSettings({ ilsPerUsd: nextRate });
+      } else if (editingCurrency.code === 'JOD' && nextRate > 0) {
+        const ilsRate = currencies.find((c) => c.code === 'ILS')?.rateToUSD || settings.ilsPerUsd || 3.65;
+        updateSettings({ ilsPerJod: Number((ilsRate / nextRate).toFixed(2)) });
+      }
     } else {
+      const codeUpper = formData.code.toUpperCase();
       const newCur: Currency = {
-        code: formData.code.toUpperCase(),
+        code: codeUpper,
         name: formData.name,
         symbol: formData.symbol,
-        rateToUSD: Number(formData.rateToUSD)
+        rateToUSD: nextRate
       };
       onAddCurrency(newCur);
     }
@@ -119,6 +127,17 @@ export const CurrenciesView: React.FC<CurrenciesViewProps> = ({ currencies, onUp
                 <span className="text-slate-400">سعر الصرف (مقابل 1 USD):</span>
                 <span className="font-bold font-mono text-amber-400 text-sm">{cur.rateToUSD}</span>
               </div>
+
+              {(cur.code === 'ILS' || cur.code === 'USD' || cur.code === 'JOD') &&
+                settings.officialCurrency !== cur.code && (
+                  <button
+                    type="button"
+                    onClick={() => updateSettings({ officialCurrency: cur.code as 'ILS' | 'USD' | 'JOD' })}
+                    className="w-full py-2 rounded-xl bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-amber-400 font-bold text-xs transition"
+                  >
+                    تعيين {cur.code} كعملة عرض رسمية
+                  </button>
+                )}
             </div>
           </div>
         ))}

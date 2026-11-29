@@ -28,6 +28,7 @@ interface ReportsPartnersHubViewProps {
   onAddPartnerMovement?: (movement: PartnerMovement) => void;
   onDeletePartnerMovement?: (movementId: string) => void;
   initialSubTab?: ReportsSubTab;
+  navNonce?: number;
 }
 
 export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
@@ -44,12 +45,13 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
   onAddPartnerMovement,
   onDeletePartnerMovement,
   initialSubTab = 'reports',
+  navNonce = 0,
 }) => {
   const [subTab, setSubTab] = useState<ReportsSubTab>(initialSubTab);
 
   useEffect(() => {
     setSubTab(initialSubTab);
-  }, [initialSubTab]);
+  }, [initialSubTab, navNonce]);
 
   const totalNetProfit =
     dailySales.reduce((sum, s) => sum + s.amount, 0) -

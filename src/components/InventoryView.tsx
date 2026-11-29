@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Product, Supplier } from '../types';
+import { MaintenanceTicket, Product, Project, Supplier } from '../types';
 import {
   Package,
   Plus,
@@ -25,6 +25,8 @@ import { getCategoryFallbackImage } from '../utils/productThumbnails';
 interface InventoryViewProps {
   products: Product[];
   suppliers?: Supplier[];
+  projects?: Project[];
+  tickets?: MaintenanceTicket[];
   onAddProduct: (product: Product) => void;
   onUpdateProduct?: (product: Product) => void;
   onDeleteProduct?: (productId: string) => void;
@@ -75,6 +77,8 @@ async function resizeImageFileToDataUrl(file: File, maxDim = 480): Promise<strin
 export const InventoryView: React.FC<InventoryViewProps> = ({
   products,
   suppliers = [],
+  projects = [],
+  tickets = [],
   onAddProduct,
   onUpdateProduct,
   onDeleteProduct,
@@ -220,7 +224,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          productName: formState.name,
+          name: formState.name,
           category: formState.category,
           brand: formState.brand,
           model: formState.model,
@@ -745,28 +749,46 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     {serialModalProduct.serialNumbers && serialModalProduct.serialNumbers.length > 0 ? (
-                      serialModalProduct.serialNumbers.map((sn, idx) => (
-                        <tr key={idx} className="hover:bg-slate-800/40">
-                          <td className="p-3 text-slate-400 font-mono">{idx + 1}</td>
-                          <td className="p-3 font-mono font-bold text-amber-400 flex items-center gap-2">
-                            <ShieldCheck className="w-4 h-4 text-emerald-400" /> {sn}
-                          </td>
-                          <td className="p-3">
-                            <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[11px] font-medium">
-                              نشط تحت الضمان
-                            </span>
-                          </td>
-                          <td className="p-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveSerial(sn)}
-                              className="px-2.5 py-1 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 transition text-[11px] font-medium inline-flex items-center gap-1"
-                            >
-                              <Trash2 className="w-3 h-3" /> حذف
-                            </button>
-                          </td>
-                        </tr>
-                      ))
+                      serialModalProduct.serialNumbers.map((sn, idx) => {
+                        const matchedTicket = tickets.find(
+                          (t) => t.serialNumber === sn || (t.productId === serialModalProduct.id && t.serialNumber === sn)
+                        );
+                        return (
+                          <tr key={idx} className="hover:bg-slate-800/40">
+                            <td className="p-3 text-slate-400 font-mono">{idx + 1}</td>
+                            <td className="p-3 font-mono font-bold text-amber-400">
+                              <div className="flex items-center gap-2">
+                                <ShieldCheck className="w-4 h-4 text-emerald-400" /> {sn}
+                              </div>
+                              {matchedTicket && (
+                                <div className="text-[10px] text-sky-300 font-sans mt-0.5">
+                                  تذكرة صيانة: {matchedTicket.clientName} ({matchedTicket.date})
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-3">
+                              {matchedTicket?.warrantyEndDate ? (
+                                <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 text-[11px] font-medium">
+                                  ضمان حتى {matchedTicket.warrantyEndDate}
+                                </span>
+                              ) : (
+                                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[11px] font-medium">
+                                  نشط تحت الضمان
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSerial(sn)}
+                                className="px-2.5 py-1 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 transition text-[11px] font-medium inline-flex items-center gap-1"
+                              >
+                                <Trash2 className="w-3 h-3" /> حذف
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
                     ) : (
                       <tr>
                         <td colSpan={4} className="text-center py-8 text-slate-400">
@@ -777,6 +799,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </tbody>
                 </table>
               </div>
+
+              {projects.filter((p) => p.materials.some((m) => m.productId === serialModalProduct.id)).length > 0 && (
+                <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800 space-y-1.5">
+                  <div className="text-xs font-bold text-amber-400">المشاريع التي استخدمت هذا الصنف:</div>
+                  {projects
+                    .filter((p) => p.materials.some((m) => m.productId === serialModalProduct.id))
+                    .map((p) => (
+                      <div key={p.id} className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>
+                          {p.projectName} — <strong className="text-white">{p.clientName}</strong>
+                        </span>
+                        <span className="font-mono text-slate-400">{p.startDate}</span>
+                      </div>
+                    ))}
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end pt-2 border-t border-slate-800">

@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
+  CheckRecord,
   Client,
   ContractCurrencyCode,
   ContractEquipmentItem,
@@ -7,12 +8,17 @@ import {
   ContractSupplierDirectoryItem,
   ContractType,
   ContractWizardTemplate,
+  Invoice,
+  PaymentMilestone,
   PaymentTermType,
   PowerType,
   Product,
   Project,
+  ProjectMaterial,
+  QuotationContractDraft,
   SavedContract,
   Supplier,
+  SupplierOperationPayload,
   SupplierTransaction,
 } from '../types';
 import {
@@ -29,16 +35,13 @@ import { UnifiedSuppliersView } from './UnifiedSuppliersView';
 import {
   FileSignature,
   Printer,
-  Upload,
   PackagePlus,
-  Building2,
   Lock,
   Plus,
   Trash2,
   X,
   CheckCircle2,
   FolderPlus,
-  RotateCcw,
   Sparkles,
   BookmarkCheck,
   FileText,
@@ -47,19 +50,48 @@ import {
   FolderOpen,
   Search,
   AlertTriangle,
+  RefreshCw,
+  MessageCircle,
+  ZoomIn,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { useAuth } from '../contexts/AuthContext';
+import { buildWhatsAppUrl } from '../utils/whatsapp';
+import {
+  deleteErpDoc,
+  subscribeWorkspaceCollection,
+  upsertErpDoc,
+} from '../services/firestoreErp';
 
 export type ContractsSubTab = 'editor' | 'wizard' | 'saved' | 'quotations' | 'suppliers';
+
+export interface ContractPipelinePayload {
+  project: Project;
+  invoice: Invoice;
+  checks: CheckRecord[];
+  clientPayload: {
+    existingClientId?: string;
+    name: string;
+    phone: string;
+    address: string;
+  };
+}
 
 interface ContractsViewProps {
   clients: Client[];
   suppliers: Supplier[];
   products: Product[];
   onRegisterProjectFromContract?: (project: Project) => void;
+  onConvertContractToPipeline?: (payload: ContractPipelinePayload) => void;
+  incomingQuotationDraft?: QuotationContractDraft | null;
+  onClearQuotationDraft?: () => void;
   onAddSupplierToErp?: (supplier: Supplier) => void;
   onUpdateSupplierInErp?: (supplier: Supplier) => void;
+  onDeleteSupplierInErp?: (supplierId: string) => void;
   onAddSupplierTransaction?: (supplierId: string, tx: SupplierTransaction) => void;
+  onSupplierOperation?: (op: SupplierOperationPayload) => void;
   initialSubTab?: ContractsSubTab;
   navNonce?: number;
 }
@@ -151,19 +183,66 @@ const DEFAULT_WIZARD_TEMPLATES: ContractWizardTemplate[] = [
   },
 ];
 
+const formatLocalIso = (d: Date) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const addMonthsIso = (baseIso: string, monthsToAdd: number): string => {
+  const parts = (baseIso || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) {
+    const fallback = new Date();
+    fallback.setMonth(fallback.getMonth() + monthsToAdd);
+    return formatLocalIso(fallback);
+  }
+  const [y, m, day] = parts;
+  const targetMonthIndex = m - 1 + monthsToAdd;
+  const lastDayOfTarget = new Date(y, targetMonthIndex + 1, 0).getDate();
+  return formatLocalIso(new Date(y, targetMonthIndex, Math.min(day, lastDayOfTarget)));
+};
+
+const addDaysIso = (baseIso: string, daysToAdd: number): string => {
+  const parts = (baseIso || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) {
+    const fallback = new Date();
+    fallback.setDate(fallback.getDate() + daysToAdd);
+    return formatLocalIso(fallback);
+  }
+  return formatLocalIso(new Date(parts[0], parts[1] - 1, parts[2] + daysToAdd));
+};
+
+const recalcMaintDates = (startOrInstIso: string, freeMonths: number) => {
+  const safeBase = startOrInstIso || formatLocalIso(new Date());
+  const safeFree = Math.max(0, Number(freeMonths) || 0);
+  const maintStart = addMonthsIso(safeBase, safeFree);
+  const maintEnd = addMonthsIso(maintStart, 12);
+  const maintRenew = addDaysIso(maintEnd, -30);
+  return { maintStart, maintEnd, maintRenew };
+};
+
 export const ContractsView: React.FC<ContractsViewProps> = ({
   clients,
   suppliers,
   products,
   onRegisterProjectFromContract,
+  onConvertContractToPipeline,
+  incomingQuotationDraft = null,
+  onClearQuotationDraft,
   onAddSupplierToErp,
   onUpdateSupplierInErp,
+  onDeleteSupplierInErp,
   onAddSupplierTransaction,
+  onSupplierOperation,
   initialSubTab = 'editor',
   navNonce = 0,
 }) => {
   const { settings } = useAppSettings();
+  const { isCloudActive, profile } = useAuth();
   const [subTab, setSubTab] = useState<ContractsSubTab>(initialSubTab);
+  const lastHandledDraftNonceRef = useRef<number | null>(null);
+  const cloudSyncDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -195,9 +274,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
   });
 
-  const [logoDataUrl, setLogoDataUrl] = useState<string>(() => {
-    return localStorage.getItem('rawafid_logo_v1') || settings.logoDataUrl || '';
-  });
+  const effectiveLogoUrl = settings.logoDataUrl || localStorage.getItem('rawafid_logo_v1') || '';
 
   const [savedContracts, setSavedContracts] = useState<SavedContract[]>(() => {
     try {
@@ -242,10 +319,12 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [quickQty, setQuickQty] = useState<number>(1);
   const [quickSupId, setQuickSupId] = useState<string>(() => DEFAULT_CONTRACT_CATALOG[0]?.suppliers[0]?.supplierId || '');
 
-  // Catalog & Suppliers Modal state
+  // Catalog Modal & Preview state
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalTab, setModalTab] = useState<'goods' | 'suppliers'>('goods');
   const [catalogFilter, setCatalogFilter] = useState<string>('ALL');
+  const [catalogSearch, setCatalogSearch] = useState<string>('');
+  const [previewZoom, setPreviewZoom] = useState<number>(0.85);
+  const [showProfitBox, setShowProfitBox] = useState<boolean>(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   // New Equipment Form state
@@ -260,13 +339,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [inlineSupPerson, setInlineSupPerson] = useState('');
   const [inlineSupTerm, setInlineSupTerm] = useState<PaymentTermType>('cheque');
   const [inlineSupDays, setInlineSupDays] = useState<number>(60);
-
-  // Standalone Supplier Form state
-  const [supMgrCompany, setSupMgrCompany] = useState('');
-  const [supMgrPerson, setSupMgrPerson] = useState('');
-  const [supMgrTerm, setSupMgrTerm] = useState<PaymentTermType>('cheque');
-  const [supMgrDays, setSupMgrDays] = useState<number>(60);
-  const [supMgrLinkEq, setSupMgrLinkEq] = useState('');
 
   // Persist & Auto-Save current contract into savedContracts library
   useEffect(() => {
@@ -300,6 +372,39 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     } catch {}
   }, [suppliersDirectory]);
 
+  // Keep contract suppliers directory synchronized with ERP suppliers
+  useEffect(() => {
+    setSuppliersDirectory((prev) => {
+      const byId = new Map(prev.map((d) => [d.id, d]));
+      let changed = false;
+      suppliers.forEach((sup) => {
+        const existing = byId.get(sup.id);
+        const mapped: ContractSupplierDirectoryItem = {
+          id: sup.id,
+          name: sup.name,
+          companyName: sup.companyName || sup.name,
+          contactPerson: sup.contactPerson,
+          phone: sup.phone,
+          term: sup.paymentTerm || 'credit',
+          days: sup.paymentDays ?? 30,
+        };
+        if (
+          !existing ||
+          existing.name !== mapped.name ||
+          existing.companyName !== mapped.companyName ||
+          existing.contactPerson !== mapped.contactPerson ||
+          existing.phone !== mapped.phone ||
+          existing.term !== mapped.term ||
+          existing.days !== mapped.days
+        ) {
+          byId.set(sup.id, mapped);
+          changed = true;
+        }
+      });
+      return changed ? Array.from(byId.values()) : prev;
+    });
+  }, [suppliers]);
+
   useEffect(() => {
     try {
       localStorage.setItem('rawafid_wizard_templates_v1', JSON.stringify(wizardTemplates));
@@ -319,6 +424,215 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
   }, [quickEqId, catalog, quickSupId]);
 
+  const canSyncCloud = Boolean(
+    isCloudActive &&
+      profile?.workspaceId &&
+      (profile.role !== 'pending' || profile.workspaceId === `ws-${profile.uid}`)
+  );
+
+  // Sync saved contracts & catalog from Firestore when cloud workspace is active
+  useEffect(() => {
+    if (!canSyncCloud || !profile?.workspaceId) return;
+    const wsId = profile.workspaceId;
+    const unsubContracts = subscribeWorkspaceCollection<SavedContract>('savedContracts', wsId, (remote) => {
+      if (remote.length > 0) {
+        setSavedContracts(remote.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+      }
+    });
+    const unsubCatalog = subscribeWorkspaceCollection<ContractEquipmentItem>('contractCatalog', wsId, (remote) => {
+      if (remote.length > 0) {
+        setCatalog(remote);
+      }
+    });
+    return () => {
+      unsubContracts();
+      unsubCatalog();
+    };
+  }, [canSyncCloud, profile?.workspaceId]);
+
+  // Push active contract edits cleanly to Firestore (debounced)
+  useEffect(() => {
+    if (!canSyncCloud || !profile?.workspaceId) return;
+    const wsId = profile.workspaceId;
+    if (cloudSyncDebounceRef.current) {
+      window.clearTimeout(cloudSyncDebounceRef.current);
+    }
+    cloudSyncDebounceRef.current = window.setTimeout(() => {
+      const current = savedContracts.find((c) => c.id === activeContractId);
+      if (current) {
+        void upsertErpDoc('savedContracts', wsId, current);
+      }
+    }, 900);
+    return () => {
+      if (cloudSyncDebounceRef.current) {
+        window.clearTimeout(cloudSyncDebounceRef.current);
+      }
+    };
+  }, [canSyncCloud, profile?.workspaceId, savedContracts, activeContractId]);
+
+  const findLinkedProduct = (eq: ContractEquipmentItem): Product | undefined => {
+    if (eq.linkedProductId) {
+      const exact = products.find((p) => p.id === eq.linkedProductId);
+      if (exact) return exact;
+    }
+    const eqNorm = eq.name.toLowerCase();
+    return products.find((p) => {
+      const pName = p.name.toLowerCase();
+      const pModel = p.model.toLowerCase();
+      return (pModel.length >= 3 && eqNorm.includes(pModel)) || eqNorm.includes(pName) || pName.includes(eqNorm);
+    });
+  };
+
+  const mapWarehouseCategoryToContractCategory = (cat: Product['category']): string => {
+    switch (cat) {
+      case 'panels':
+        return 'ألواح شمسية';
+      case 'wind':
+        return 'طاقة الرياح';
+      case 'inverters':
+        return 'عواكس (Inverters)';
+      case 'batteries':
+        return 'بطاريات (BESS)';
+      case 'breakers':
+      case 'cables':
+        return 'قواطع وحماية';
+      default:
+        return 'هياكل وتركيب';
+    }
+  };
+
+  const handleSyncWarehouseToCatalog = () => {
+    const existingLinkedIds = new Set(
+      catalog.map((c) => c.linkedProductId || findLinkedProduct(c)?.id).filter(Boolean)
+    );
+    const missing = products.filter((p) => !existingLinkedIds.has(p.id));
+    if (missing.length === 0) {
+      showNotice('جميع أصناف المستودع مربوطة ومزامنة بالفعل في كتالوج العقود.');
+      return;
+    }
+
+    const addedItems: ContractEquipmentItem[] = missing.map((p) => {
+      const matchedSup =
+        suppliersDirectory.find((s) => p.supplierName.includes(s.name) || (s.companyName && p.supplierName.includes(s.companyName))) ||
+        suppliersDirectory[0];
+      const inferPower = (): { power: number; powerType: PowerType } => {
+        if (p.category === 'panels') {
+          const m = p.name.match(/(\d{3,4})\s*(w|واط)/i);
+          return { power: m ? Number(m[1]) : 550, powerType: 'solar_w' };
+        }
+        if (p.category === 'inverters') {
+          const m = p.name.match(/(\d+(?:\.\d+)?)\s*(kw|كيلو)/i);
+          return { power: m ? Number(m[1]) : 10, powerType: 'inverter_kw' };
+        }
+        if (p.category === 'wind') {
+          const m = p.name.match(/(\d+(?:\.\d+)?)\s*(kw|كيلو)/i);
+          return { power: m ? Number(m[1]) : 3, powerType: 'wind_kw' };
+        }
+        return { power: 0, powerType: 'none' };
+      };
+      const { power, powerType } = inferPower();
+      return {
+        id: `eq-prod-${p.id}`,
+        category: mapWarehouseCategoryToContractCategory(p.category),
+        name: `${p.name}${p.brand ? ` (${p.brand})` : ''}`,
+        warranty: p.category === 'panels' ? '25 سنة إنتاجية / 12 سنة مصنعية' : '5 سنوات',
+        power,
+        powerType,
+        linkedProductId: p.id,
+        suppliers: [
+          {
+            supplierId: matchedSup?.id || 'sup-default',
+            name: p.supplierName || matchedSup?.name || 'مورد المستودع',
+            cost: p.supplierPrice || p.costPrice,
+            term: matchedSup?.term || 'credit',
+            days: matchedSup?.days || 30,
+          },
+        ],
+      };
+    });
+
+    setCatalog((prev) => [...addedItems, ...prev]);
+    if (canSyncCloud && profile?.workspaceId) {
+      addedItems.forEach((it) => void upsertErpDoc('contractCatalog', profile.workspaceId, it));
+    }
+    showNotice(`تم استيراد ومزامنة ${addedItems.length} صنف جديد من المستودع إلى كتالوج العقود.`);
+  };
+
+  // Convert incoming quotation draft into an editable Contract
+  useEffect(() => {
+    if (!incomingQuotationDraft || lastHandledDraftNonceRef.current === incomingQuotationDraft.nonce) return;
+    lastHandledDraftNonceRef.current = incomingQuotationDraft.nonce;
+
+    const newCatalogAdditions: ContractEquipmentItem[] = [];
+    const selectedFromQuote = incomingQuotationDraft.items.map((qi) => {
+      const found = catalog.find(
+        (c) => c.linkedProductId === qi.productId || findLinkedProduct(c)?.id === qi.productId
+      );
+      if (found) {
+        return {
+          eqId: found.id,
+          qty: Math.max(1, Number(qi.qty) || 1),
+          supplierId: found.suppliers[0]?.supplierId || '',
+        };
+      }
+      const prod = products.find((p) => p.id === qi.productId);
+      const newEqId = `eq-qt-${qi.productId}-${Date.now()}`;
+      const createdEq: ContractEquipmentItem = {
+        id: newEqId,
+        category: prod ? mapWarehouseCategoryToContractCategory(prod.category) : 'هياكل وتركيب',
+        name: qi.name,
+        warranty: '5 سنوات',
+        power: 0,
+        powerType: 'none',
+        linkedProductId: prod?.id,
+        suppliers: [
+          {
+            supplierId: suppliersDirectory[0]?.id || 'sup-default',
+            name: prod?.supplierName || suppliersDirectory[0]?.name || 'مورد',
+            cost: prod?.supplierPrice || prod?.costPrice || Number((qi.price * 0.78).toFixed(2)),
+            term: 'credit',
+            days: 30,
+          },
+        ],
+      };
+      newCatalogAdditions.push(createdEq);
+      return {
+        eqId: newEqId,
+        qty: Math.max(1, Number(qi.qty) || 1),
+        supplierId: createdEq.suppliers[0].supplierId,
+      };
+    });
+
+    if (newCatalogAdditions.length > 0) {
+      setCatalog((prev) => [...newCatalogAdditions, ...prev]);
+    }
+
+    const newContractNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
+    const totalIls = Number(incomingQuotationDraft.totalAmountIls) || 0;
+    const nextState: ContractState = {
+      ...DEFAULT_CONTRACT_STATE,
+      contractType: 'turnkey',
+      currency: 'ILS',
+      contractNumber: newContractNum,
+      contractDate: new Date().toISOString().split('T')[0],
+      clientName: incomingQuotationDraft.clientName,
+      clientId: incomingQuotationDraft.clientId || '',
+      clientPhone: incomingQuotationDraft.clientPhone || '',
+      clientAddress: incomingQuotationDraft.clientAddress || 'الخليل - فلسطين',
+      contractTotal: Number(totalIls.toFixed(2)),
+      downPayment: Number((totalIls * 0.5).toFixed(2)),
+      installmentsCount: 2,
+      clientNeedsSummary: incomingQuotationDraft.projectName,
+      selectedItems: selectedFromQuote,
+    };
+
+    setActiveContractId(`sc-${Date.now()}`);
+    setState(nextState);
+    setSubTab('editor');
+    showNotice(`تم تحويل عرض السعر لـ "${incomingQuotationDraft.clientName}" إلى عقد رسمي رقم ${newContractNum}.`);
+    onClearQuotationDraft?.();
+  }, [incomingQuotationDraft]);
+
   const showNotice = (msg: string) => {
     setStatusMessage(msg);
     setTimeout(() => setStatusMessage(null), 4000);
@@ -331,6 +645,117 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
   const updateField = <K extends keyof ContractState>(key: K, val: ContractState[K]) => {
     setState((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleSwitchContractType = (nextType: ContractType) => {
+    setState((prev) => {
+      if (nextType === 'supply') {
+        const filteredItems = prev.selectedItems.filter((it) => {
+          const eq = catalog.find((c) => c.id === it.eqId);
+          return !eq?.category.includes('هياكل');
+        });
+        return {
+          ...prev,
+          contractType: 'supply',
+          isCompanionMaintenance: false,
+          freeMaintMonths: 0,
+          selectedItems: filteredItems,
+          executionDays: prev.executionDays || 3,
+        };
+      }
+      if (nextType === 'turnkey') {
+        const instDate = prev.installationDate || prev.contractDate;
+        const freeM = prev.freeMaintMonths && prev.freeMaintMonths > 0 ? prev.freeMaintMonths : 6;
+        const dates = recalcMaintDates(instDate, freeM);
+        return {
+          ...prev,
+          contractType: 'turnkey',
+          installationDate: instDate,
+          freeMaintMonths: freeM,
+          annualMaintFee: prev.annualMaintFee || 1800,
+          executionDays: prev.executionDays || 10,
+          ...dates,
+        };
+      }
+      const isComp = prev.isCompanionMaintenance ?? true;
+      const instDate = prev.installationDate || prev.contractDate;
+      const freeM = isComp ? (prev.freeMaintMonths ?? 6) : 0;
+      const dates = recalcMaintDates(isComp ? instDate : prev.maintStart || prev.contractDate, freeM);
+      return {
+        ...prev,
+        contractType: 'maintenance',
+        isCompanionMaintenance: isComp,
+        installationDate: instDate,
+        freeMaintMonths: freeM,
+        visitsPerYear: prev.visitsPerYear || 4,
+        ...dates,
+      };
+    });
+    if (nextType === 'supply') {
+      showNotice('تم التحويل إلى عقد شراء وتوريد بدون تركيب (تم استبعاد بنود الهياكل والتركيب).');
+    }
+  };
+
+  const handleCreateCompanionMaintenanceContract = () => {
+    const instDate = state.installationDate || state.contractDate;
+    const freeM = Math.max(0, state.freeMaintMonths ?? 6);
+    const dates = recalcMaintDates(instDate, freeM);
+    const annualFee = Number(state.annualMaintFee) || 1800;
+    const visits = Math.max(1, Number(state.visitsPerYear) || 4);
+    const compNum = state.contractNumber.endsWith('-MNT')
+      ? state.contractNumber
+      : `${state.contractNumber}-MNT`;
+    const newId = `sc-${Date.now()}`;
+    const equipmentItems = state.selectedItems.filter((it) => {
+      const eq = catalog.find((c) => c.id === it.eqId);
+      return !eq?.category.includes('هياكل');
+    });
+
+    const newState: ContractState = {
+      ...DEFAULT_CONTRACT_STATE,
+      contractType: 'maintenance',
+      currency: state.currency,
+      taxMode: state.taxMode,
+      copies: state.copies,
+      contractNumber: compNum,
+      contractDate: state.contractDate,
+      signingLocation: state.signingLocation,
+      clientName: state.clientName,
+      clientId: state.clientId,
+      clientPhone: state.clientPhone,
+      clientAddress: state.clientAddress,
+      contractTotal: annualFee,
+      downPayment: annualFee,
+      installmentsCount: 0,
+      paymentNotes: `عقد صيانة سنوي ملازم لعقد التركيب رقم (${state.contractNumber})؛ تسري الفترة المجانية (${freeM} شهور) من ${instDate} حتى ${dates.maintStart}، وتسدد الرسوم السنوية قبل بدء السنة المدفوعة`,
+      visitsPerYear: visits,
+      isCompanionMaintenance: true,
+      linkedInstallContract: state.contractNumber,
+      installationDate: instDate,
+      freeMaintMonths: freeM,
+      annualMaintFee: annualFee,
+      maintStart: dates.maintStart,
+      maintEnd: dates.maintEnd,
+      maintRenew: dates.maintRenew,
+      executionDays: undefined,
+      clientNeedsSummary: `صيانة دورية ووقائية لنظام العقد المرجعي رقم ${state.contractNumber}`,
+      warrantySummary: `فترة مجانية مدتها ${freeM} شهور من تاريخ التشغيل الفعلي (${instDate})، يتلوها عقد صيانة سنوي (${visits} زيارات/سنة).`,
+      customTerms: `مرتبط بعقد التوريد والتركيب رقم (${state.contractNumber}). لا تشمل الرسوم السنوية قطع الغيار المستبدلة خارج الكفالة المصنعية.`,
+      selectedItems: equipmentItems,
+    };
+
+    const newSaved: SavedContract = {
+      id: newId,
+      updatedAt: new Date().toISOString(),
+      state: newState,
+    };
+
+    setSavedContracts((prev) => [newSaved, ...prev]);
+    setActiveContractId(newId);
+    setState(newState);
+    showNotice(
+      `تم إنشاء عقد الصيانة السنوي الملازم رقم ${compNum} (${freeM} شهور مجانية تبدأ من ${instDate}، والسنة المدفوعة من ${dates.maintStart}).`
+    );
   };
 
   const metrics = useMemo(() => {
@@ -422,23 +847,39 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const result = (ev.target?.result as string) || '';
-      setLogoDataUrl(result);
-      try {
-        localStorage.setItem('rawafid_logo_v1', result);
-      } catch {}
+  const handleCreateBlankContract = () => {
+    const newId = `sc-${Date.now()}`;
+    const nextNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
+    const blankState: ContractState = {
+      ...DEFAULT_CONTRACT_STATE,
+      contractNumber: nextNum,
+      contractDate: new Date().toISOString().split('T')[0],
+      clientName: 'عميل جديد',
+      clientId: '',
+      clientPhone: '',
+      clientAddress: 'الخليل - فلسطين',
+      contractTotal: 0,
+      downPayment: 0,
+      installmentsCount: 1,
+      clientNeedsSummary: '',
+      customTerms: '',
+      selectedItems: [],
     };
-    reader.readAsDataURL(file);
+    setActiveContractId(newId);
+    setState(blankState);
+    showNotice(`تم فتح عقد جديد فارغ برقم ${nextNum}.`);
   };
 
-  const handleResetLogo = () => {
-    setLogoDataUrl('');
-    localStorage.removeItem('rawafid_logo_v1');
+  const handleDeleteCatalogItem = (eqId: string) => {
+    setCatalog((prev) => prev.filter((item) => item.id !== eqId));
+    setState((prev) => ({
+      ...prev,
+      selectedItems: prev.selectedItems.filter((item) => item.eqId !== eqId),
+    }));
+    if (canSyncCloud) {
+      void deleteErpDoc('contractCatalog', eqId);
+    }
+    showNotice('تم حذف الصنف من كتالوج العقود.');
   };
 
   const handlePowerTypeChange = (pType: PowerType) => {
@@ -488,8 +929,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         name: compName,
         companyName: compName,
         contactPerson: personName,
-        phone: '0590000000',
-        email: 'supplier@rawafed.ps',
+        phone: '',
+        email: '',
         balance: 0,
         country: 'فلسطين',
         paymentTerm: inlineSupTerm,
@@ -529,52 +970,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     setInlineSupCompany('');
     setInlineSupPerson('');
     showNotice('تم حفظ البضاعة الجديدة وإضافتها إلى العقد.');
-  };
-
-  const handleSaveStandaloneSupplier = () => {
-    const compName = supMgrCompany.trim();
-    const personName = supMgrPerson.trim() || 'مسؤول المبيعات';
-    if (!compName) {
-      showNotice('يرجى إدخال اسم الشركة الموردة.');
-      return;
-    }
-    const days = supMgrTerm === 'cash' ? 0 : Math.max(0, Number(supMgrDays) || 0);
-    const supId = `sup-${Date.now()}`;
-
-    setSuppliersDirectory((prev) => [
-      { id: supId, name: compName, companyName: compName, contactPerson: personName, term: supMgrTerm, days },
-      ...prev,
-    ]);
-    onAddSupplierToErp?.({
-      id: supId,
-      name: compName,
-      companyName: compName,
-      contactPerson: personName,
-      phone: '0590000000',
-      email: 'supplier@rawafed.ps',
-      balance: 0,
-      country: 'فلسطين',
-      paymentTerm: supMgrTerm,
-      paymentDays: days,
-      transactions: [],
-    });
-
-    if (supMgrLinkEq) {
-      setCatalog((prev) =>
-        prev.map((eq) => {
-          if (eq.id !== supMgrLinkEq) return eq;
-          const baseCost = eq.suppliers[0]?.cost || 1000;
-          return {
-            ...eq,
-            suppliers: [...eq.suppliers, { supplierId: supId, name: compName, cost: baseCost, term: supMgrTerm, days }],
-          };
-        })
-      );
-    }
-
-    setSupMgrCompany('');
-    setSupMgrPerson('');
-    showNotice(`تم حفظ المورد "${compName} — ${personName}" بنجاح.`);
   };
 
   const handleAddOrLinkGoodFromHub = (params: {
@@ -670,6 +1065,29 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     );
   };
 
+  const handleRemoveGoodFromSupplier = (eqId: string, supplierId: string) => {
+    setCatalog((prev) =>
+      prev.map((eq) =>
+        eq.id === eqId
+          ? { ...eq, suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId) }
+          : eq
+      )
+    );
+    showNotice('تم فك ارتباط البضاعة بهذا المورد.');
+  };
+
+  const handleDeleteSupplierFromHub = (supplierId: string) => {
+    onDeleteSupplierInErp?.(supplierId);
+    setSuppliersDirectory((prev) => prev.filter((d) => d.id !== supplierId));
+    setCatalog((prev) =>
+      prev.map((eq) => ({
+        ...eq,
+        suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId),
+      }))
+    );
+    showNotice('تم حذف المورد وفك ارتباط بضائعه بنجاح.');
+  };
+
   const handleUpdateEquipmentSupplierCost = (eqId: string, supplierId: string, newCost: number) => {
     setCatalog((prev) =>
       prev.map((eq) =>
@@ -686,46 +1104,180 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   };
 
   const handleSyncContractToProjects = (targetState: ContractState = state) => {
-    if (!onRegisterProjectFromContract) return;
+    if (!onConvertContractToPipeline && !onRegisterProjectFromContract) return;
     const typeLabel =
       targetState.contractType === 'supply'
-        ? 'توريد معدات'
+        ? 'شراء وتوريد (بدون تركيب)'
         : targetState.contractType === 'turnkey'
         ? 'توريد وتركيب وتشغيل'
-        : 'صيانة دورية';
+        : targetState.isCompanionMaintenance !== false
+        ? 'صيانة سنوية (ملازم)'
+        : 'صيانة سنوية';
 
     let invKw = 0;
+    const mappedMaterials: ProjectMaterial[] = [];
+
+    const toBaseIls = (val: number) => {
+      if (targetState.currency === 'USD') return Number((val * (settings.ilsPerUsd || 3.65)).toFixed(2));
+      if (targetState.currency === 'JOD') return Number((val * (settings.ilsPerJod || 5.15)).toFixed(2));
+      return Number(val) || 0;
+    };
+
     targetState.selectedItems.forEach((it) => {
       const eq = catalog.find((c) => c.id === it.eqId);
-      if (eq?.powerType === 'inverter_kw') invKw += (Number(eq.power) || 0) * (Number(it.qty) || 0);
+      if (!eq) return;
+      if (eq.powerType === 'inverter_kw') invKw += (Number(eq.power) || 0) * (Number(it.qty) || 0);
+      const linkedProd = findLinkedProduct(eq);
+      const sup = eq.suppliers.find((s) => s.supplierId === it.supplierId) || eq.suppliers[0];
+      const unitCostIls = linkedProd
+        ? linkedProd.costPrice
+        : toBaseIls(Number(sup?.cost) || 0);
+      mappedMaterials.push({
+        productId: linkedProd?.id || eq.id,
+        productName: linkedProd?.name || eq.name,
+        quantity: Number(it.qty) || 1,
+        unitCost: unitCostIls,
+      });
     });
 
+    const contractTotalIls = toBaseIls(Number(targetState.contractTotal) || 0);
+    const downPaymentIls = toBaseIls(Number(targetState.downPayment) || 0);
+    const remainingIls = Math.max(0, contractTotalIls - downPaymentIls);
+    const installmentsCount = Math.max(0, Number(targetState.installmentsCount) || 0);
+    const installmentAmount =
+      installmentsCount > 0 ? Number((remainingIls / installmentsCount).toFixed(2)) : 0;
+
+    const milestones: PaymentMilestone[] = [
+      {
+        id: `ms-down-${Date.now()}`,
+        title: 'الدفعة الأولى عند التوقيع',
+        amount: downPaymentIls,
+        dueDate: targetState.contractDate,
+        status: 'pending',
+        paymentMethod: 'cash',
+      },
+    ];
+    for (let i = 1; i <= installmentsCount; i++) {
+      milestones.push({
+        id: `ms-inst-${i}-${Date.now()}`,
+        title: `القسط رقم ${i}`,
+        amount: installmentAmount,
+        dueDate: addMonthsIso(targetState.contractDate, i),
+        status: 'pending',
+        paymentMethod: 'check',
+      });
+    }
+
+    const nowTs = Date.now();
+    const matchedClient = clients.find(
+      (c) =>
+        (targetState.clientId && c.id === targetState.clientId) ||
+        c.name.trim().toLowerCase() === targetState.clientName.trim().toLowerCase()
+    );
+    const resolvedClientId = matchedClient?.id || `cli-${nowTs}`;
+    const projectId = `proj-${nowTs}`;
+
     const newProj: Project = {
-      id: `proj-${Date.now()}`,
-      clientId: `cli-${Date.now()}`,
+      id: projectId,
+      clientId: resolvedClientId,
       clientName: targetState.clientName,
       clientPhone: targetState.clientPhone,
       clientAddress: targetState.clientAddress,
       projectName: `عقد ${targetState.contractNumber} (${typeLabel}) — ${invKw.toFixed(1)}kW`,
       status: 'active',
-      totalContractValue: Number(targetState.contractTotal) || 0,
+      totalContractValue: contractTotalIls,
       startDate: targetState.contractDate,
       assignedEngineer: 'م. مالك حريبات',
-      materials: [],
-      milestones: [
-        {
-          id: `ms-1-${Date.now()}`,
-          title: 'الدفعة الأولى عند التوقيع',
-          amount: Number(targetState.downPayment) || 0,
-          dueDate: targetState.contractDate,
-          status: 'pending',
-          paymentMethod: 'cash',
-        },
-      ],
+      materials: mappedMaterials,
+      milestones,
       sitePhotos: [],
-      notes: `${targetState.paymentNotes} | العملة: ${targetState.currency}`,
+      notes: `${targetState.paymentNotes} | العملة الأصلية: ${targetState.currency}`,
     };
-    onRegisterProjectFromContract(newProj);
+
+    if (onConvertContractToPipeline) {
+      const vatRate = (settings.vatRate ?? 16) / 100;
+      const vatFactor = 1 + vatRate;
+      const subTotalIls =
+        targetState.taxMode === 'inclusive' && vatFactor > 0
+          ? Number((contractTotalIls / vatFactor).toFixed(2))
+          : contractTotalIls;
+      const taxAmountIls =
+        targetState.taxMode === 'inclusive'
+          ? Number((contractTotalIls - subTotalIls).toFixed(2))
+          : Number((contractTotalIls * vatRate).toFixed(2));
+      const grandTotalIls =
+        targetState.taxMode === 'inclusive'
+          ? contractTotalIls
+          : Number((subTotalIls + taxAmountIls).toFixed(2));
+
+      const invoiceItems =
+        mappedMaterials.length > 0
+          ? mappedMaterials.map((m) => ({
+              description: m.productName,
+              qty: m.quantity,
+              price: m.unitCost,
+              total: Number((m.quantity * m.unitCost).toFixed(2)),
+            }))
+          : [
+              {
+                description: `عقد ${targetState.contractNumber} (${typeLabel})`,
+                qty: 1,
+                price: subTotalIls,
+                total: subTotalIls,
+              },
+            ];
+
+      const invoice: Invoice = {
+        id: `inv-${nowTs}`,
+        invoiceNumber: `INV-${targetState.contractNumber}`,
+        projectId,
+        clientId: resolvedClientId,
+        clientName: targetState.clientName,
+        issueDate: targetState.contractDate,
+        dueDate: installmentsCount > 0 ? addMonthsIso(targetState.contractDate, installmentsCount) : targetState.contractDate,
+        subTotal: subTotalIls,
+        taxAmount: taxAmountIls,
+        totalAmount: grandTotalIls,
+        status: 'unpaid',
+        items: invoiceItems,
+      };
+
+      const generatedChecks: CheckRecord[] = [];
+      if (installmentsCount > 0 && installmentAmount > 0) {
+        for (let i = 1; i <= installmentsCount; i++) {
+          generatedChecks.push({
+            id: `chk-${nowTs}-${i}`,
+            checkNumber: `CHK-${targetState.contractNumber.replace(/[^0-9A-Za-z]/g, '').slice(-5)}-${i}`,
+            bankName: 'شيك عميل مؤجل (بانتظار التفاصيل)',
+            amount: installmentAmount,
+            dueDate: addMonthsIso(targetState.contractDate, i),
+            drawerName: targetState.clientName,
+            clientId: resolvedClientId,
+            type: 'incoming',
+            status: 'pending',
+            notes: `قسط ${i} من العقد رقم ${targetState.contractNumber}`,
+          });
+        }
+      }
+
+      onConvertContractToPipeline({
+        project: newProj,
+        invoice,
+        checks: generatedChecks,
+        clientPayload: {
+          existingClientId: matchedClient?.id,
+          name: targetState.clientName,
+          phone: targetState.clientPhone,
+          address: targetState.clientAddress,
+        },
+      });
+      showNotice(
+        `تم ترحيل العقد رقم ${targetState.contractNumber} بالكامل: مشروع + فاتورة ضريبية + ${generatedChecks.length} شيكات + خصم المخزون وتحديث العميل.`
+      );
+      return;
+    }
+
+    onRegisterProjectFromContract?.(newProj);
     showNotice(`تم ترحيل العقد رقم ${targetState.contractNumber} إلى إدارة المشاريع بنجاح.`);
   };
 
@@ -762,6 +1314,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
     const remaining = savedContracts.filter((c) => c.id !== id);
     setSavedContracts(remaining);
+    if (canSyncCloud) {
+      void deleteErpDoc('savedContracts', id);
+    }
     try {
       localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(remaining));
     } catch {}
@@ -808,9 +1363,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   // A4 Document Shared Renderers
   const renderPageWatermark = () => (
     <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-0">
-      {logoDataUrl ? (
+      {effectiveLogoUrl ? (
         <img
-          src={logoDataUrl}
+          src={effectiveLogoUrl}
           alt=""
           className="w-[145mm] max-w-[76%] h-auto opacity-[0.085] -rotate-10 object-contain"
         />
@@ -836,8 +1391,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         </div>
 
         <div className="shrink-0 text-center flex flex-col items-center justify-center">
-          {logoDataUrl ? (
-            <img src={logoDataUrl} alt={settings.companyNameAr} className="w-[165px] h-[95px] object-contain block" />
+          {effectiveLogoUrl ? (
+            <img src={effectiveLogoUrl} alt={settings.companyNameAr} className="w-[165px] h-[95px] object-contain block" />
           ) : (
             <RawafidLogo variant="full" width={165} height={95} />
           )}
@@ -988,11 +1543,24 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           </tbody>
         </table>
 
-        {(state.clientNeedsSummary || state.executionDays || state.warrantySummary || state.customTerms) && (
+        {(state.clientNeedsSummary ||
+          state.executionDays ||
+          state.warrantySummary ||
+          state.customTerms ||
+          (state.contractType === 'maintenance' && state.linkedInstallContract)) && (
           <div className="border border-[#94a3b8] rounded-lg p-2.5 bg-slate-50/95 text-[0.76rem] text-[#1e293b] space-y-1 mb-3">
             <div className="font-extrabold text-[#06294e] border-b border-slate-300 pb-1 mb-1">
               مواصفات الاحتياج والشروط الخاصة المعتمدة:
             </div>
+            {state.contractType === 'maintenance' && state.linkedInstallContract && (
+              <div>
+                <strong>الربط التعاقدي:</strong> عقد صيانة سنوي ملازم لعقد التركيب رقم{' '}
+                <span className="font-mono font-bold">{state.linkedInstallContract}</span>
+                {(state.freeMaintMonths ?? 0) > 0 && state.installationDate
+                  ? ` — فترة مجانية (${state.freeMaintMonths} شهور) من ${state.installationDate} حتى ${state.maintStart}`
+                  : ''}
+              </div>
+            )}
             {state.clientNeedsSummary && (
               <div>
                 <strong>نطاق الاحتياج والموقع:</strong> {state.clientNeedsSummary}
@@ -1000,7 +1568,12 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             )}
             {state.executionDays && (
               <div>
-                <strong>مدة التنفيذ والتسليم المتفق عليها:</strong> خلال ({state.executionDays}) يوم عمل من تاريخ توقيع العقد واستلام الدفعة الأولى.
+                <strong>
+                  {state.contractType === 'supply'
+                    ? 'مدة التوريد والتسليم المتفق عليها:'
+                    : 'مدة التنفيذ والتركيب والتشغيل المتفق عليها:'}
+                </strong>{' '}
+                خلال ({state.executionDays}) يوم عمل من تاريخ توقيع العقد واستلام الدفعة الأولى.
               </div>
             )}
             {state.warrantySummary && (
@@ -1019,39 +1592,43 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     );
   };
 
-  const renderSignatures = (firstTitle: string, secondTitle: string) => (
-    <div className="grid grid-cols-2 gap-5 mt-3.5 pt-2.5 border-t-2 border-[#06294e]">
-      <div className="border border-[#cbd5e1] rounded-lg p-2.5 px-3.5 bg-slate-50/90 min-h-[110px]">
-        <h4 className="text-[0.85rem] font-extrabold text-[#06294e] mb-1.5 border-b border-dashed border-[#94a3b8] pb-1">
-          الطرف الأول ({firstTitle}): {COMPANY_INFO.nameAr}
-        </h4>
-        <div className="text-[0.78rem] mb-1 text-[#334155]">
-          <strong>المفوض بالتوقيع:</strong> {COMPANY_INFO.managers[0].name} / {COMPANY_INFO.managers[1].name}
+  const renderSignatures = (firstTitle: string, secondTitle: string) => {
+    const m0 = settings.managers[0] || COMPANY_INFO.managers[0];
+    const m1 = settings.managers[1] || COMPANY_INFO.managers[1];
+    return (
+      <div className="grid grid-cols-2 gap-5 mt-3.5 pt-2.5 border-t-2 border-[#06294e]">
+        <div className="border border-[#cbd5e1] rounded-lg p-2.5 px-3.5 bg-slate-50/90 min-h-[110px]">
+          <h4 className="text-[0.85rem] font-extrabold text-[#06294e] mb-1.5 border-b border-dashed border-[#94a3b8] pb-1">
+            الطرف الأول ({firstTitle}): {settings.companyNameAr}
+          </h4>
+          <div className="text-[0.78rem] mb-1 text-[#334155]">
+            <strong>المفوض بالتوقيع:</strong> {m0.name} {m1 ? `/ ${m1.name}` : ''}
+          </div>
+          <div className="text-[0.78rem] mb-1 text-[#334155]">
+            <strong>التوقيع والختم:</strong> ......................................................
+          </div>
+          <div className="text-[0.78rem] text-[#334155]">
+            <strong>التاريخ:</strong> {state.contractDate}
+          </div>
         </div>
-        <div className="text-[0.78rem] mb-1 text-[#334155]">
-          <strong>التوقيع والختم:</strong> ......................................................
-        </div>
-        <div className="text-[0.78rem] text-[#334155]">
-          <strong>التاريخ:</strong> {state.contractDate}
-        </div>
-      </div>
 
-      <div className="border border-[#cbd5e1] rounded-lg p-2.5 px-3.5 bg-slate-50/90 min-h-[110px]">
-        <h4 className="text-[0.85rem] font-extrabold text-[#06294e] mb-1.5 border-b border-dashed border-[#94a3b8] pb-1">
-          الطرف الثاني ({secondTitle}): {state.clientName}
-        </h4>
-        <div className="text-[0.78rem] mb-1 text-[#334155]">
-          <strong>الاسم الكامل:</strong> {state.clientName}
-        </div>
-        <div className="text-[0.78rem] mb-1 text-[#334155]">
-          <strong>التوقيع والختم:</strong> ......................................................
-        </div>
-        <div className="text-[0.78rem] text-[#334155]">
-          <strong>التاريخ:</strong> {state.contractDate}
+        <div className="border border-[#cbd5e1] rounded-lg p-2.5 px-3.5 bg-slate-50/90 min-h-[110px]">
+          <h4 className="text-[0.85rem] font-extrabold text-[#06294e] mb-1.5 border-b border-dashed border-[#94a3b8] pb-1">
+            الطرف الثاني ({secondTitle}): {state.clientName}
+          </h4>
+          <div className="text-[0.78rem] mb-1 text-[#334155]">
+            <strong>الاسم الكامل:</strong> {state.clientName}
+          </div>
+          <div className="text-[0.78rem] mb-1 text-[#334155]">
+            <strong>التوقيع والختم:</strong> ......................................................
+          </div>
+          <div className="text-[0.78rem] text-[#334155]">
+            <strong>التاريخ:</strong> {state.contractDate}
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderClauseBlock = (title: string, children: React.ReactNode) => (
     <div className="mb-2.5">
@@ -1089,6 +1666,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
     if (state.contractType === 'supply') {
       const totalPages = 4;
+      const taxClauseText =
+        state.taxMode === 'inclusive'
+          ? 'شاملة ضريبة القيمة المضافة حسب القانون الفلسطيني'
+          : 'غير شاملة ضريبة القيمة المضافة (تضاف الضريبة القانونية بنسبة 16% حسب الأصول)';
       return (
         <React.Fragment key={copyIndex}>
           {/* Page 1 */}
@@ -1096,66 +1677,66 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             {renderPageWatermark()}
             <div className="relative z-10 flex-1">
               {renderPageHeader(copyLabel)}
-              {renderDocTitleBar('عقد شراء وتوريد معدات طاقة شمسية وطاقة رياح', [
+              {renderDocTitleBar('عقد بيع وشراء وتوريد معدات طاقة متجددة (توريد فقط بدون تركيب)', [
                 `رقم: ${state.contractNumber}`,
                 `التاريخ: ${state.contractDate}`,
               ])}
-              <p className="text-[0.79rem] text-[#1e293b] mb-2">
+              <p className="text-[0.78rem] text-[#1e293b] mb-1.5">
                 إنه في يوم <strong>{state.contractDate}</strong> في <strong>{state.signingLocation}</strong>، تم
-                الاتفاق والتراضي بين كل من:
+                الاتفاق والتراضي بين كل من الطرفين بكامل الأهلية القانونية للتعاقد والتصرف:
               </p>
-              {renderPartiesTable('البائع', 'المشتري')}
-              <p className="text-[0.79rem] text-[#1e293b] mb-2">
-                ويقر كل طرف بأهليته القانونية الكاملة للتعاقد والتصرف، واتفقا على إبرام هذا العقد وفق المواد التالية:
-              </p>
+              {renderPartiesTable('البائع / المورد', 'المشتري')}
 
               {renderClauseBlock(
                 'المادة الأولى: التمهيد وملاحق العقد',
-                'تعتبر المقدمة أعلاه وملحق المواصفات الفنية رقم (1) الموقع من الطرفين جزءاً لا يتجزأ من هذا العقد ويقرأ ويفسر معه كوحدة قانونية واحدة.'
+                'تعتبر المقدمة أعلاه وملحق المواصفات الفنية رقم (1) ومحضر الاستلام الموقع بين الطرفين جزءاً لا يتجزأ من هذا العقد ويقرأ ويفسر معه كوحدة قانونية واحدة.'
               )}
 
               {renderClauseBlock(
-                'المادة الثانية: موضوع العقد والتسليم',
+                'المادة الثانية: موضوع البيع والتوريد (بدون تركيب أو أجور عمالة)',
                 <>
-                  اتفق البائع على بيع وتوريد معدات الطاقة الشمسية وطاقة الرياح وتخزين الطاقة المبينة في{' '}
-                  <strong>ملحق رقم (1)</strong> بقدرة عاكس إجمالية{' '}
-                  <strong>{metrics.inverterKw.toFixed(1)} kW</strong> وقدرة ألواح{' '}
-                  <strong>{metrics.solarKwp.toFixed(2)} kWp</strong> وقدرة طاقة رياح{' '}
-                  <strong>{metrics.windKw.toFixed(1)} kW</strong>، وقبل المشتري شراءها واستلامها بموجب محضر استلام
-                  رسمي يثبت المطابقة الظاهرية وسلامة المعدات عند التسليم.
+                  اتفق البائع على بيع وتوريد معدات الطاقة الشمسية وتخزين الطاقة وطاقة الرياح المبينة في{' '}
+                  <strong>ملحق رقم (1)</strong> (بإجمالي قدرات: عاكس{' '}
+                  <strong>{metrics.inverterKw.toFixed(1)} kW</strong>، ألواح{' '}
+                  <strong>{metrics.solarKwp.toFixed(2)} kWp</strong>، رياح{' '}
+                  <strong>{metrics.windKw.toFixed(1)} kW</strong>) بحالة جديدة ومطابقة للمواصفات المصنعية. ويقر
+                  الطرفان صراحةً بأن هذا العقد يقتصر على <strong>بيع وتسليم المعدات فقط</strong> ولا يشمل بأي حال
+                  أعمال تركيب أو تمديدات أو هياكل أو حفر أو تشغيل ميداني أو أجور عمالة فنية، وما لم يبرم الطرفان
+                  عقد تركيب مستقل تنتهي التزامات البائع التسليمية فور توقيع محضر التسليم والاستلام.
                 </>
               )}
 
               {renderClauseBlock(
-                'المادة الثالثة: ثمن الشراء وآلية السداد',
+                'المادة الثالثة: ثمن الشراء والضريبة وآلية السداد (قانون التجارة رقم 12 لسنة 1966م)',
                 <>
-                  <table className="w-full border-collapse my-1.5 text-[0.79rem] bg-white/90">
+                  <table className="w-full border-collapse my-1 text-[0.77rem] bg-white/90">
                     <thead>
                       <tr>
-                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e]">إجمالي ثمن الشراء</th>
-                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e]">العملة المعتمدة</th>
-                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e]">الدفعة الأولى</th>
-                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e]">عدد الأقساط</th>
-                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e]">قيمة كل قسط</th>
+                        <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e]">إجمالي ثمن الشراء</th>
+                        <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e]">العملة المعتمدة</th>
+                        <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e]">الدفعة الأولى</th>
+                        <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e]">عدد الأقساط</th>
+                        <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e]">قيمة كل قسط</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr className="text-center font-extrabold">
-                        <td className="border border-[#94a3b8] p-1.5 text-[#f37021] text-[0.9rem]">
+                        <td className="border border-[#94a3b8] p-1 text-[#f37021] text-[0.88rem]">
                           {formatMoney(state.contractTotal)}
                         </td>
-                        <td className="border border-[#94a3b8] p-1.5">{currencyFull}</td>
-                        <td className="border border-[#94a3b8] p-1.5">{formatMoney(state.downPayment)}</td>
-                        <td className="border border-[#94a3b8] p-1.5">{state.installmentsCount}</td>
-                        <td className="border border-[#94a3b8] p-1.5">
+                        <td className="border border-[#94a3b8] p-1">{currencyFull}</td>
+                        <td className="border border-[#94a3b8] p-1">{formatMoney(state.downPayment)}</td>
+                        <td className="border border-[#94a3b8] p-1">{state.installmentsCount}</td>
+                        <td className="border border-[#94a3b8] p-1">
                           {state.installmentsCount > 0 ? formatMoney(eachInstallment) : 'مسدد بالكامل'}
                         </td>
                       </tr>
                     </tbody>
                   </table>
-                  <p>
-                    <strong>تفاصيل السداد:</strong> {state.paymentNotes}. وتعد الشيكات أو أوراق الدفع وسيلة وفاء ولا
-                    يعد الجزء المقابل لها مسدداً إلا بعد تحصيلها الفعلي في حساب البائع.
+                  <p className="text-[0.76rem]">
+                    القيمة {taxClauseText}. <strong>تفاصيل السداد:</strong> {state.paymentNotes}. وتعد الشيكات أو
+                    الكمبيالات وسيلة وفاء وفق قانون التجارة رقم (12) لسنة 1966م ولا تعد الذمة بريئة إلا بعد
+                    التحصيل الفعلي في حساب البائع.
                   </p>
                 </>
               )}
@@ -1169,29 +1750,33 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             <div className="relative z-10 flex-1">
               {renderPageHeader(copyLabel)}
               {renderClauseBlock(
-                'المادة الرابعة: احتفاظ البائع بالملكية وانتقالها (القرار بقانون رقم 11 لسنة 2016م)',
-                'يقر المشتري ويوافق صراحةً على أن البائع (الروافد لحلول الطاقة البديلة) يحتفظ بالملكية القانونية الكاملة لكافة المعدات موضوع هذا العقد لحين سداد كامل ثمن الشراء المبين في المادة الثالثة وتحصيل جميع الشيكات والأقساط فعلياً. ولا يعتبر تسليم المعدات أو تركيبها أو حيازتها انتقالاً لملكيتها قبل السداد التام، وللبائع حق تسجيل إشعار ضمان في سجل حقوق الضمان في الأموال المنقولة وفق القرار بقانون رقم (11) لسنة 2016م.'
+                'المادة الرابعة: احتفاظ البائع بالملكية وحقوق الضمان (القرار بقانون رقم 11 لسنة 2016م)',
+                'يقر المشتري ويوافق صراحةً على أن البائع يحتفظ بالملكية القانونية الكاملة لكافة المعدات موضوع هذا العقد لحين سداد كامل ثمن الشراء وتحصيل جميع الشيكات والأقساط فعلياً. ولا يعتبر تسليم المعدات أو حيازتها انتقالاً للملكية قبل السداد التام، وللبائع حق تسجيل إشعار ضمان في سجل حقوق الضمان في الأموال المنقولة وفق القرار بقانون رقم (11) لسنة 2016م.'
               )}
               {renderClauseBlock(
-                'المادة الخامسة: حظر التصرف بالمعدات ونقلها قبل انتقال الملكية',
-                'يحظر على المشتري قبل سداد كامل الثمن وانتقال الملكية إليه بيع المعدات أو رهنها أو تأجيرها أو ترتيب أي حق للغير عليها أو نقلها من موقع التركيب المحدد في صدر العقد دون موافقة خطية مسبقة من البائع، ويتحمل المشتري مخاطر الهلاك أو الفقد أو التلف منذ لحظة استلامها في الموقع.'
+                'المادة الخامسة: حيازة المعدات وتحمل المخاطر وحظر التصرف قبل السداد',
+                'تنتقل حيازة المعدات وتبعة الهلاك أو الفقد أو التلف أو السرقة إلى المشتري من لحظة تسلمها من مستودعات البائع أو في موقع التسليم المتفق عليه. ويحظر على المشتري قبل سداد كامل الثمن بيع المعدات أو رهنها أو تأجيرها أو نقل حيازتها للغير أو التصرف فيها بأي تصرف ناقل أو مقيد للملكية دون موافقة خطية مسبقة من البائع.'
               )}
               {renderClauseBlock(
-                'المادة السادسة: الكفالات والضمانات الفنية',
+                'المادة السادسة: شروط التركيب الخارجي والكفالات المصنعية',
                 <ul className="list-disc pr-5 space-y-1">
                   <li>
-                    تخضع جميع المعدات الموردة للكفالات المصنعية الموضحة قرين كل بند في ملحق رقم (1) ووفق شروط الشركات
-                    المصنعة (Deye / Jinko وغيرها).
+                    تخضع المعدات للكفالات المصنعية الموضحة في ملحق رقم (1) وتغطي العيوب المصنعية فقط لدى الوكيل أو
+                    الشركة المصنعة.
                   </li>
                   <li>
-                    يسقط الضمان فوراً في حال العبث بالبرمجة أو فتح الأجهزة من غير الطاقم الفني المعتمد لدى الروافد أو
-                    التعرض لصواعق أو كوارث طبيعية أو أخطاء كهربائية ناتجة عن شبكة المبنى.
+                    بما أن هذا العقد عقد توريد بدون تركيب، يلتزم المشتري بتنفيذ التركيب والتشغيل عبر مهندس أو فني
+                    مختص ووفق دليل الشركة المصنعة واشتراطات التأريض (Earthing) والقواطع والحماية الكهربائية.
+                  </li>
+                  <li>
+                    يسقط الضمان المصنعي فوراً في حال سوء التركيب أو التوصيل الخاطئ أو زيادة الأحمال أو العبث
+                    بالبرمجة أو فتح الأجهزة أو التعرض لصواعق أو كوارث طبيعية أو تذبذب شبكة الكهرباء.
                   </li>
                 </ul>
               )}
               {renderClauseBlock(
-                'المادة السابعة: حالات الإخلال وحقوق البائع',
-                'يعتبر تأخر المشتري عن سداد أي قسط أو ارتجاع أي شيك لأكثر من (15) يوماً أو مخالفة المادة الخامسة إخلالاً جوهرياً يخول البائع اعتبار كافة الأقساط المتبقية مستحقة الأداء فوراً، أو فسخ العقد واسترداد المعدات طوعاً أو عبر قاضي التنفيذ وفق المواد (36) إلى (44) من القرار بقانون رقم (11) لسنة 2016م مع حفظ حقه في التعويض.'
+                'المادة السابعة: الفحص عند الاستلام وحماية المستهلك (قانون رقم 21 لسنة 2005م)',
+                'يلتزم المشتري بمعاينة المعدات وفحص مطابقتها للمواصفات والكميات والأرقام التسلسلية ظاهرياً وقت التسليم، ويعتبر توقيعه على محضر الاستلام إقراراً بسلامتها الظاهرية، دون الإخلال بحقه في الرجوع ضمن الكفالة المصنعية عن أي عيب مصنعي خفي وفق أحكام قانون حماية المستهلك الفلسطيني رقم (21) لسنة 2005م.'
               )}
             </div>
             {renderPageFooter(2, totalPages, copyLabel)}
@@ -1203,13 +1788,21 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             <div className="relative z-10 flex-1">
               {renderPageHeader(copyLabel)}
               {renderClauseBlock(
-                'المادة الثامنة: القانون الواجب التطبيق والاختصاص القضائي والأحكام العامة',
+                'المادة الثامنة: الإخلال بالسداد وحقوق البائع التنفيذية',
+                'يعتبر تأخر المشتري عن سداد أي قسط مستحق أو ارتجاع أي شيك لأكثر من (15) يوماً أو مخالفة المادة الخامسة إخلالاً جوهرياً يخول البائع اعتبار كامل الرصيد المتبقي حال الأداء فوراً دون حاجة لإخطار عدلي، أو فسخ العقد واسترداد المعدات طوعاً أو عبر دائرة التنفيذ المختصة استناداً لأحكام القرار بقانون رقم (11) لسنة 2016م وقانون التنفيذ الساري، مع حفظ حق البائع بالتعويض عن الاستهلاك والنقصان والضرر.'
+              )}
+              {renderClauseBlock(
+                'المادة التاسعة: القوة القاهرة والقانون الواجب التطبيق والاختصاص القضائي',
                 <ul className="list-disc pr-5 space-y-1">
                   <li>
-                    يخضع هذا العقد ويفسر وفق القوانين والتشريعات النافذة في دولة فلسطين، وتختص محاكم مدينة الخليل
-                    النظامية بالنظر في أي نزاع ينشأ عنه.
+                    تسري أحكام القوة القاهرة والظروف الطارئة وفق مجلة الأحكام العدلية والقوانين المدنية السارية في
+                    دولة فلسطين في حال تعذر التوريد أو الشحن لأسباب خارجة عن إرادة الطرفين.
                   </li>
-                  <li>لا يعتد بأي تعديل أو إضافة على هذا العقد ما لم يكن مكتوباً وموقعاً من كلا الطرفين.</li>
+                  <li>
+                    يخضع هذا العقد ويفسر وفق التشريعات النافذة في دولة فلسطين، وتكون محاكم مدينة الخليل النظامية
+                    المختصة مكانياً ونوعياً بنظر أي نزاع ينشأ عن تنفيذه أو تفسيره.
+                  </li>
+                  <li>لا يعتد بأي تعديل أو ملحق لهذا العقد ما لم يكن محرراً وموقعاً من كلا الطرفين.</li>
                   <li>حرر هذا العقد من نسختين أصليتين باللغة العربية، بيد كل طرف نسخة للعمل بموجبها بعد التوقيع.</li>
                 </ul>
               )}
@@ -1223,7 +1816,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             {renderPageWatermark()}
             <div className="relative z-10 flex-1">
               {renderPageHeader(copyLabel)}
-              {renderDocTitleBar('ملحق رقم (1) — جدول المعدات والمواصفات الفنية المعتمدة', [
+              {renderDocTitleBar('ملحق رقم (1) — جدول المعدات الموردة والمواصفات الفنية (بدون تركيب)', [
                 `تابع للعقد: ${state.contractNumber}`,
               ])}
               {renderAppendixTable()}
@@ -1237,6 +1830,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
     if (state.contractType === 'turnkey') {
       const totalPages = 4;
+      const freeMonths = Math.max(1, Number(state.freeMaintMonths ?? 6));
+      const instStartRef = state.installationDate || state.contractDate;
+      const estAnnualFee = Number(state.annualMaintFee) || 1800;
+      const taxClauseText =
+        state.taxMode === 'inclusive'
+          ? 'شاملة ضريبة القيمة المضافة'
+          : 'غير شاملة ضريبة القيمة المضافة (يضاف 16% حسب الأصول)';
       return (
         <React.Fragment key={copyIndex}>
           {/* Page 1 */}
@@ -1248,29 +1848,36 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 `رقم: ${state.contractNumber}`,
                 `التاريخ: ${state.contractDate}`,
               ])}
-              {renderPartiesTable('الطرف الأول / المقاول', 'الطرف الثاني / صاحب العمل')}
-              {renderClauseBlock('المادة (1): التمهيد', 'تعتبر المقدمة أعلاه وملحق رقم (1) والمخططات الفنية جزءاً لا يتجزأ من هذا العقد.')}
+              {renderPartiesTable('الطرف الأول / المقاول المنفذ', 'الطرف الثاني / صاحب العمل')}
+              {renderClauseBlock(
+                'المادة (1): التمهيد والملاحق',
+                'تعتبر المقدمة أعلاه وملحق رقم (1) والمخططات الهندسية ومحضر التشغيل والاستلام الفعلي جزءاً لا يتجزأ من هذا العقد ويقرأ ويفسر كوحدة واحدة.'
+              )}
               {renderClauseBlock(
                 'المادة (2): نطاق الأعمال والقدرة الفنية',
                 <>
-                  يلتزم الطرف الأول بتوريد وتركيب وفحص وتشغيل نظام طاقة متجددة متكامل بقدرة عاكس{' '}
+                  يلتزم الطرف الأول بتوريد وتركيب وفحص وبرمجة وتشغيل نظام طاقة متجددة متكامل بقدرة عاكس{' '}
                   <strong>{metrics.inverterKw.toFixed(1)} kW</strong> وقدرة ألواح شمسية{' '}
                   <strong>{metrics.solarKwp.toFixed(2)} kWp</strong> وقدرة توربينات رياح{' '}
-                  <strong>{metrics.windKw.toFixed(1)} kW</strong> في موقع الطرف الثاني المبين أعلاه.
+                  <strong>{metrics.windKw.toFixed(1)} kW</strong> شاملاً الهياكل والتمديدات والحماية في موقع الطرف
+                  الثاني المبين أعلاه.
                 </>
               )}
               {renderClauseBlock(
-                'المادة (3): القيمة الإجمالية وجدول الدفعات',
+                'المادة (3): مدة التنفيذ والقيمة الإجمالية وجدول الدفعات',
                 <>
-                  القيمة الإجمالية للعقد هي <strong>{formatMoney(state.contractTotal)}</strong> ({currencyFull})، تدفع
-                  كالتالي: دفعة أولى <strong>{formatMoney(state.downPayment)}</strong> عند التوقيع، والرصيد المتبقي{' '}
+                  مدة التنفيذ والتركيب المتفق عليها هي <strong>({state.executionDays || 10})</strong> يوم عمل من تاريخ
+                  التوقيع واستلام الدفعة الأولى (ما لم تحل ظروف جوية قاهرة). والقيمة الإجمالية للعقد هي{' '}
+                  <strong>{formatMoney(state.contractTotal)}</strong> ({currencyFull} — {taxClauseText})، تدفع كالتالي:
+                  دفعة أولى <strong>{formatMoney(state.downPayment)}</strong> عند التوقيع، والرصيد المتبقي{' '}
                   <strong>{formatMoney(remaining)}</strong> على <strong>{state.installmentsCount}</strong> أقساط (
-                  {state.paymentNotes}).
+                  {state.paymentNotes}). وتعد الشيكات أداة وفاء وفق قانون التجارة رقم (12) لسنة 1966م ولا تبرأ الذمة
+                  إلا بالتحصيل الفعلي.
                 </>
               )}
               {renderClauseBlock(
-                'المادة (4): احتفاظ الطرف الأول بالملكية',
-                'يحتفظ الطرف الأول بملكية كافة المعدات والأجهزة الموردة والمركبة لحين تحصيل كامل قيمة العقد وجميع الشيكات فعلياً وفق القرار بقانون رقم (11) لسنة 2016م.'
+                'المادة (4): احتفاظ الطرف الأول بالملكية (القرار بقانون رقم 11 لسنة 2016م)',
+                'يحتفظ الطرف الأول بالملكية القانونية الكاملة لكافة المعدات والأجهزة الموردة والمركبة لحين تحصيل كامل قيمة العقد وجميع الشيكات فعلياً وفق القرار بقانون رقم (11) لسنة 2016م بشأن حقوق الضمان في الأموال المنقولة.'
               )}
             </div>
             {renderPageFooter(1, totalPages, copyLabel)}
@@ -1282,24 +1889,35 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             <div className="relative z-10 flex-1">
               {renderPageHeader(copyLabel)}
               {renderClauseBlock(
-                'المادة (5): التزامات الطرف الأول (الروافد)',
-                'يلتزم الطرف الأول بتنفيذ الأعمال وفق أعلى المعايير الهندسية، وتثبيت الهياكل وأبراج الرياح بمقاومة عالية للرياح، وبرمجة العاكس ونظام المراقبة الذكي عبر Wi-Fi، وتسليم النظام جاهزاً للعمل.'
+                'المادة (5): التزامات الطرف الأول (الروافد) والمعايير الهندسية',
+                'يلتزم الطرف الأول بتنفيذ الأعمال وفق الأصول الهندسية ومتطلبات سلطة الطاقة والموارد الطبيعية الفلسطينية وشركات توزيع الكهرباء، وتثبيت الهياكل المعدنية بمقاومة عالية للرياح، وبرمجة العاكس وتفعيل نظام المراقبة الذكي عبر Wi-Fi، وتسليم النظام جاهزاً للعمل بموجب محضر استلام وتشغيل.'
               )}
               {renderClauseBlock(
-                'المادة (6): التزامات الطرف الثاني (العميل)',
-                'يلتزم الطرف الثاني بتجهيز الموقع وتوفير نقطة تأريض (Earthing) مطابقة للمواصفات وتسهيل دخول الطواقم الفنية وسداد الدفعات في مواعيدها.'
+                'المادة (6): التزامات الطرف الثاني (العميل) والتأريض والموافقات',
+                'يلتزم الطرف الثاني بتجهيز الموقع وتوفير نقطة تأريض (Earthing) مطابقة للمواصفات وتصاريح/رسوم شركة الكهرباء البلدية أو الإقليمية عند الربط على الشبكة، وتمكين الطواقم الفنية من الوصول للموقع، وسداد الدفعات في مواعيد استحقاقها.'
               )}
               {renderClauseBlock(
-                'المادة (7): المتابعة الفنية المجانية لمدة 3 شهور',
-                'تتعهد الروافد بالمتابعة والمراقبة الحثيثة للنظام عن بعد وميدانياً لمدة ثلاثة (3) شهور كاملة من تاريخ التشغيل الفعلي لضمان أقصى كفاءة إنتاجية.'
+                `المادة (7): الصيانة المجانية والمراقبة الشاملة لمدة (${freeMonths}) شهور`,
+                <>
+                  تلتزم <strong>{settings.companyNameAr}</strong> بتقديم خدمات الصيانة الوقائية والمتابعة والمراقبة
+                  الحثيثة للنظام عن بعد وميدانياً <strong>مجاناً بالكامل لمدة ({freeMonths}) شهور كاملة</strong> تبدأ
+                  من تاريخ التشغيل والاستلام الفعلي (المرجح: <strong>{instStartRef}</strong>) دون أي أجور كشف أو
+                  عمالة صيانة لضمان استقرار الأداء وكفاءة الإنتاج.
+                </>
               )}
               {renderClauseBlock(
-                'المادة (8): الكفالات وحدود الإنتاجية',
-                'تسري الكفالات وفق ملحق رقم (1). وتحسب الإنتاجية المتوقعة وفق الظروف المعيارية (STC) وسرعات الرياح التصميمية دون مسؤولية عن تغيرات الطقس أو استهلاك المبنى.'
+                'المادة (8): عقد الصيانة الدورية السنوي الملازم (بعد انتهاء الأشهر الستة المجانية)',
+                <>
+                  اتفق الطرفان على أن يستمر رعاية النظام بعد انقضاء فترة الستة (6) أشهر المجانية بموجب{' '}
+                  <strong>عقد صيانة دورية ووقائية سنوي ملازم</strong> يبدأ سريانه السنوي تلقائياً عند انتهاء الفترة
+                  المجانية بواقع (<strong>{state.visitsPerYear || 4}</strong>) زيارات تفقدية سنوية وببدل سنوي قدره{' '}
+                  <strong>{formatMoney(estAnnualFee)}</strong> وفق بنود عقد الصيانة الملازم الملحق بالنظام لضمان
+                  استدامة الكفالة وكفاءة التشغيل.
+                </>
               )}
               {renderClauseBlock(
-                'المادة (9): سلامة الشبكة الداخلية للمبنى',
-                'تخلي الروافد مسؤوليتها عن أي أعطال كهربائية سابقة في شبكة المبنى الداخلية أو أحمال غير متوازنة تتجاوز قدرة النظام التصميمية.'
+                'المادة (9): الكفالات المصنعية وحدود الإنتاجية',
+                'تسري الكفالات وفق ملحق رقم (1). وتقدر الإنتاجية وفق الظروف المعيارية (STC) وسرعات الرياح التصميمية دون مسؤولية على المقاول عن تقلبات الطقس أو التظليل المستجد أو ارتفاع أحمال المبنى.'
               )}
             </div>
             {renderPageFooter(2, totalPages, copyLabel)}
@@ -1311,16 +1929,20 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             <div className="relative z-10 flex-1">
               {renderPageHeader(copyLabel)}
               {renderClauseBlock(
-                'المادة (10): حظر العبث أو التعديل من أطراف خارجية',
-                'يلتزم الطرف الثاني بعدم السماح لأي جهة غير معتمدة من الروافد بتعديل إعدادات العاكس أو إضافة ألواح أو بطاريات أو توربينات تحت طائلة سقوط الكفالة.'
+                'المادة (10): سلامة الشبكة الكهربائية الداخلية للمبنى',
+                'تخلي الروافد مسؤوليتها عن أي أعطال كهربائية سابقة في شبكة المبنى الداخلية أو أحمال غير متوازنة تتجاوز قدرة النظام التصميمية أو تذبذبات الشبكة العمومية.'
               )}
               {renderClauseBlock(
-                'المادة (11): الإخلال والتأخر في السداد',
-                'في حال تأخر سداد أي دفعة أو شيك مستحق، يحق للطرف الأول إيقاف الصيانة والضمان واسترداد المعدات المملوكة له قانوناً والمطالبة بكامل الرصيد والتعويض.'
+                'المادة (11): حظر العبث أو التعديل من أطراف خارجية',
+                'يلتزم الطرف الثاني بعدم السماح لأي جهة غير معتمدة خطياً من الروافد بفتح الأجهزة أو تعديل برمجة العاكس أو إضافة ألواح أو بطاريات أو توربينات تحت طائلة سقوط كفالة التركيب والصيانة فوراً.'
               )}
               {renderClauseBlock(
-                'المادة (12): الاختصاص القضائي ونسخ العقد',
-                'يخضع هذا العقد للقوانين الفلسطينية وتختص محاكم الخليل بأي نزاع، وحرر من نسختين أصليتين بيد كل طرف نسخة للعمل بموجبها.'
+                'المادة (12): الإخلال والتأخر في السداد والشيكات',
+                'في حال تأخر سداد أي دفعة أو ارتجاع أي شيك لأكثر من (15) يوماً، يحق للطرف الأول تعليق أعمال الصيانة والضمان واستيفاء كامل الرصيد فوراً أو فسخ العقد واسترداد المعدات المملوكة له قانوناً وفق القرار بقانون رقم (11) لسنة 2016م وقانون التجارة رقم (12) لسنة 1966م مع حفظ حقه بالتعويض.'
+              )}
+              {renderClauseBlock(
+                'المادة (13): القوة القاهرة والقانون الفلسطيني والاختصاص القضائي',
+                'تسري أحكام القوة القاهرة وفق مجلة الأحكام العدلية، ويخضع هذا العقد للقوانين النافذة في دولة فلسطين وتختص محاكم مدينة الخليل النظامية بالنظر في أي نزاع ينشأ عنه، وحرر من نسختين أصليتين باللغة العربية بيد كل طرف نسخة للعمل بموجبها.'
               )}
               {renderSignatures('الطرف الأول', 'الطرف الثاني')}
             </div>
@@ -1344,8 +1966,19 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       );
     }
 
-    // Maintenance Contract (3 pages)
+    // Maintenance Contract (3 pages) — Companion to installation (6 months free + annual paid) OR Standalone
     const totalPages = 3;
+    const isCompanion = state.isCompanionMaintenance !== false;
+    const freeMonths = isCompanion ? Math.max(0, Number(state.freeMaintMonths ?? 6)) : 0;
+    const instDate = state.installationDate || state.contractDate;
+    const maintDocTitle = isCompanion
+      ? 'عقد صيانة دورية ووقائية سنوي (ملازم لعقد التركيب)'
+      : 'عقد صيانة دورية ووقائية سنوي لأنظمة الطاقة الشمسية والرياح';
+    const taxClauseText =
+      state.taxMode === 'inclusive'
+        ? 'شاملة ضريبة القيمة المضافة'
+        : 'غير شاملة ضريبة القيمة المضافة (تضاف 16% حسب الأصول)';
+
     return (
       <React.Fragment key={copyIndex}>
         {/* Page 1 */}
@@ -1353,38 +1986,75 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           {renderPageWatermark()}
           <div className="relative z-10 flex-1">
             {renderPageHeader(copyLabel)}
-            {renderDocTitleBar('عقد صيانة دورية ووقائية لأنظمة الطاقة الشمسية وطاقة الرياح', [
+            {renderDocTitleBar(maintDocTitle, [
               `رقم: ${state.contractNumber}`,
               `التاريخ: ${state.contractDate}`,
             ])}
             {renderPartiesTable('مقدم خدمة الصيانة', 'العميل / المستفيد')}
             {renderClauseBlock(
-              'المادة الأولى: التمهيد ونطاق الصيانة',
+              'المادة الأولى: التمهيد والربط التعاقدي ونطاق الصيانة',
               <>
-                تلتزم <strong>{COMPANY_INFO.nameAr}</strong> بتقديم خدمات الصيانة الدورية والوقائية والفحص الفني
-                للأنظمة والمعدات المحددة في <strong>ملحق رقم (1)</strong> والموجودة في موقع العميل.
+                تلتزم <strong>{settings.companyNameAr}</strong> بتقديم خدمات الصيانة الدورية والوقائية والفحص الفني
+                للأنظمة والمعدات المحددة في <strong>ملحق رقم (1)</strong> في موقع العميل.
+                {isCompanion && (
+                  <>
+                    {' '}
+                    ويعد هذا العقد <strong>عقداً ملازماً ومتصلاً</strong> بعقد التوريد والتركيب والتشغيل
+                    {state.linkedInstallContract ? (
+                      <>
+                        {' '}
+                        رقم (<strong>{state.linkedInstallContract}</strong>)
+                      </>
+                    ) : null}
+                    .
+                  </>
+                )}
               </>
             )}
             {renderClauseBlock(
-              'المادة الثانية: برنامج الزيارات التفقدية (Check List) والدعم الفني',
+              'المادة الثانية: الفترة المجانية وبداية السريان السنوي والتجديد',
+              <>
+                {isCompanion && freeMonths > 0 ? (
+                  <>
+                    يشمل النظام عند تركيبه فترة <strong>صيانة مجانية مدتها ({freeMonths}) شهور</strong> تبدأ من تاريخ
+                    التشغيل والاستلام الفعلي (<strong>{instDate}</strong>) وحتى تاريخ (<strong>{state.maintStart}</strong>
+                    )، وبانقضاء الأشهر المجانية يبدأ سريان <strong>عقد الصيانة السنوي المدفوع</strong> لمدة اثني عشر
+                    (12) شهراً اعتباراً من <strong>{state.maintStart}</strong> وحتى <strong>{state.maintEnd}</strong>،
+                    ويكون موعد إشعار التجديد السنوي بتاريخ <strong>{state.maintRenew}</strong>.
+                  </>
+                ) : (
+                  <>
+                    يبدأ سريان عقد الصيانة السنوي اعتباراً من تاريخ <strong>{state.maintStart}</strong> وينتهي بتاريخ{' '}
+                    <strong>{state.maintEnd}</strong>، وتبدأ فترة إشعار التجديد السنوي بتاريخ{' '}
+                    <strong>{state.maintRenew}</strong>.
+                  </>
+                )}
+              </>
+            )}
+            {renderClauseBlock(
+              'المادة الثالثة: برنامج الزيارات التفقدية (Check List) والدعم الفني',
               <ul className="list-disc pr-5 space-y-1">
                 <li>
-                  يتضمن هذا العقد عدد <strong>({state.visitsPerYear})</strong> زيارات تفقدية سنوية مجدولة، بالإضافة إلى
-                  الزيارات الطارئة عند الطلب والدعم الفني الهاتفي وعن بعد.
+                  يتضمن العقد عدد <strong>({state.visitsPerYear})</strong> زيارات تفقدية مجدولة سنوياً، بالإضافة إلى
+                  الزيارات الطارئة عند البلاغ الفني والدعم الهاتفي والمراقبة عن بعد.
                 </li>
                 <li>
-                  إعداد تقرير فني رسمي في كل زيارة وفق القائمة التفقدية (Check List) لفحص الألواح، توربينات الرياح،
-                  العواكس، البطاريات، والقواطع.
+                  إعداد تقرير فني موثق في كل زيارة وفق القائمة التفقدية (Check List) لفحص الألواح، العاكس،
+                  البطاريات، نقاط التأريض (Earthing)، القواطع والحماية، والتوصيلات الحرارية.
                 </li>
-                <li>تحديث برمجيات العاكس ومنظمات الشحن حسب آخر إصدار رسمي (Software / Firmware Upgrade).</li>
-                <li>تدريب الفنيين أو المشغلين العاملين لدى العميل على الاستخدام الآمن والمراقبة اليومية.</li>
+                <li>تحديث برمجيات العاكس ومنظمات الشحن (Firmware Upgrade) ومعايرة إعدادات البطاريات عند اللزوم.</li>
               </ul>
             )}
             {renderClauseBlock(
-              'المادة الثالثة: قيمة عقد الصيانة وآلية الدفع',
+              'المادة الرابعة: الرسوم السنوية وآلية السداد',
               <>
-                قيمة عقد الصيانة السنوية هي <strong>{formatMoney(state.contractTotal)}</strong> ({currencyFull})، ويسدد
-                المبلغ عند توقيع العقد. لا تشمل قيمة العقد أثمان قطع الغيار المستبدلة خارج الضمان المصنعي.
+                قيمة عقد الصيانة السنوية هي <strong>{formatMoney(state.contractTotal)}</strong> ({currencyFull} —{' '}
+                {taxClauseText})، تسدد{' '}
+                {isCompanion && freeMonths > 0
+                  ? `قبل بدء سريان السنة المدفوعة في ${state.maintStart} (بعد انتهاء الـ ${freeMonths} شهور المجانية)`
+                  : 'عند توقيع العقد'}
+                . ولا تشمل قيمة العقد أثمان قطع الغيار المستبدلة خارج نطاق الكفالة المصنعية أو أعمال التنظيف المتكرر
+                للألواح ما لم ينص على ذلك في الملحق.
               </>
             )}
           </div>
@@ -1397,28 +2067,24 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           <div className="relative z-10 flex-1">
             {renderPageHeader(copyLabel)}
             {renderClauseBlock(
-              'المادة الرابعة: مدة سريان العقد وتجديده',
-              <>
-                يبدأ سريان هذا العقد اعتباراً من تاريخ <strong>{state.maintStart}</strong> وينتهي بتاريخ{' '}
-                <strong>{state.maintEnd}</strong>، وتبدأ فترة إشعار التجديد السنوي بتاريخ{' '}
-                <strong>{state.maintRenew}</strong>.
-              </>
+              'المادة الخامسة: التنقلات والتغطية الميدانية',
+              'يشمل هذا العقد كافة مصاريف تنقلات الطواقم الهندسية والفنية التابعة للروافد إلى موقع العميل المحدد في صدر العقد لأغراض الصيانة الدورية أو الأعطال الفنية المشمولة.'
             )}
             {renderClauseBlock(
-              'المادة الخامسة: شمولية التنقلات',
-              'يشمل هذا العقد كافة مصاريف تنقلات الطواقم الهندسية والفنية التابعة للروافد إلى موقع العميل لأغراض الصيانة الدورية أو الطارئة.'
+              'المادة السادسة: قطع الغيار الأصلية وحظر تدخل الغير أو التحويل',
+              'لا يجوز تحويل هذا العقد إلى طرف ثالث أو نقل المعدات لموقع آخر دون موافقة خطية مسبقة من الروافد، وفي حال استخدام قطع غيار أو بطاريات غير أصلية أو تدخل فنيين من خارج الروافد يلتغي التزام الصيانة والكفالة فوراً.'
             )}
             {renderClauseBlock(
-              'المادة السادسة: قطع الغيار الأصلية وحظر التحويل',
-              'لا يجوز تحويل هذا العقد إلى طرف ثالث دون موافقة خطية مسبقة، وفي حال استخدام قطع غيار أو بطاريات غير أصلية أو تدخل فنيين من خارج الروافد يعتبر العقد لاغياً فوراً.'
+              'المادة السابعة: التزامات العميل وسلامة الموقع والوصول الآمن',
+              'يلتزم العميل بتمكين الطواقم الفنية من الوصول الآمن للسطح وغرفة العاكس والبطاريات، وتوفير مصدر إنارة وتأريض سليم، والإبلاغ الفوري عن أي إنذار أو خلل ظاهر دون محاولة الإصلاح الذاتي.'
             )}
             {renderClauseBlock(
-              'المادة السابعة: حدود المسؤولية',
-              'لا تتحمل الروافد أي مسؤولية عن الأعطال الناتجة عن الكوارث الطبيعية أو الصواعق أو الحريق أو سوء الاستخدام أو العبث بالأجهزة.'
+              'المادة الثامنة: حدود المسؤولية والقوة القاهرة',
+              'لا تتحمل الروافد أي مسؤولية عن الأعطال الناتجة عن القوة القاهرة وفق مجلة الأحكام العدلية أو الصواعق أو الحريق أو سوء الاستخدام أو ارتفاعات الجهد المفاجئة من الشبكة العامة أو العبث بالأجهزة.'
             )}
             {renderClauseBlock(
-              'المادة الثامنة: القانون والاختصاص',
-              'يخضع هذا العقد للقوانين النافذة في دولة فلسطين وتختص محاكم الخليل بالنظر في أي نزاع، وحرر من نسختين أصليتين بيد كل طرف نسخة.'
+              'المادة التاسعة: التجديد والإنهاء والقانون الفلسطيني والاختصاص',
+              'يجدد هذا العقد سنوياً بموافقة الطرفين ما لم يخطر أحد الطرفين الآخر خطياً بعدم رغبته بالتجديد قبل (30) يوماً على الأقل من انتهاء المدة. ويخضع العقد للقوانين النافذة في دولة فلسطين وتختص محاكم مدينة الخليل النظامية بالنظر في أي نزاع، وحرر من نسختين أصليتين بيد كل طرف نسخة.'
             )}
             {renderSignatures('الطرف الأول (الروافد)', 'الطرف الثاني (العميل)')}
           </div>
@@ -1443,8 +2109,16 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   };
 
   const quickSelectedEq = catalog.find((e) => e.id === quickEqId);
-  const filteredCatalog =
-    catalogFilter === 'ALL' ? catalog : catalog.filter((c) => c.category === catalogFilter);
+  const filteredCatalog = catalog.filter((c) => {
+    const matchCat = catalogFilter === 'ALL' || c.category === catalogFilter;
+    const q = catalogSearch.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      c.name.toLowerCase().includes(q) ||
+      c.category.toLowerCase().includes(q) ||
+      c.suppliers.some((s) => s.name.toLowerCase().includes(q));
+    return matchCat && matchSearch;
+  });
   const filteredSavedContracts = savedContracts.filter((sc) => {
     const q = savedSearch.trim().toLowerCase();
     if (!q) return true;
@@ -1456,18 +2130,29 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   });
 
   const subTabsConfig: { id: ContractsSubTab; label: string; count?: number; icon: React.FC<{ className?: string }> }[] = [
-    { id: 'editor', label: 'محرر العقد وطباعة A4', icon: FileSignature },
-    { id: 'wizard', label: 'معالج العقود والقوالب (Wizard)', count: wizardTemplates.length, icon: Sparkles },
-    { id: 'saved', label: 'سجل العقود المحفوظة', count: savedContracts.length, icon: BookmarkCheck },
-    { id: 'quotations', label: 'منشئ عروض الأسعار', icon: FileText },
-    { id: 'suppliers', label: 'الموردين وبضائعهم (شيك/كاش)', count: suppliers.length, icon: Truck },
+    { id: 'editor', label: 'محرر العقد و A4', icon: FileSignature },
+    { id: 'wizard', label: 'معالج العقود والقوالب', count: wizardTemplates.length, icon: Sparkles },
+    { id: 'saved', label: 'العقود المحفوظة', count: savedContracts.length, icon: BookmarkCheck },
+    { id: 'quotations', label: 'عروض الأسعار', icon: FileText },
+    { id: 'suppliers', label: 'الموردين وبضائعهم', count: suppliers.length, icon: Truck },
   ];
+
+  const contractWhatsAppText = [
+    `مرحباً ${state.clientName || 'عميلنا الكريم'}،`,
+    `ملخص عقد رقم: ${state.contractNumber} (${settings.companyNameAr})`,
+    `• القدرة: عاكس ${metrics.inverterKw.toFixed(1)} kW | ألواح ${metrics.solarKwp.toFixed(2)} kWp${metrics.windKw > 0 ? ` | رياح ${metrics.windKw.toFixed(1)} kW` : ''}`,
+    `• القيمة الإجمالية: ${formatMoney(state.contractTotal)}`,
+    `• الدفعة الأولى: ${formatMoney(state.downPayment)} | الأقساط: ${state.installmentsCount}`,
+    state.paymentNotes ? `• آلية السداد: ${state.paymentNotes}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return (
     <div className="space-y-4">
       {/* Unified Hub Sub-Navigation (Hidden in Print) */}
-      <div className="no-print flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-900/95 p-3 rounded-2xl border border-slate-800 shadow-lg">
-        <div className="flex flex-wrap gap-2">
+      <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-slate-900/95 p-2.5 rounded-2xl border border-slate-800 shadow-lg">
+        <div className="flex flex-wrap gap-1.5">
           {subTabsConfig.map((t) => {
             const Icon = t.icon;
             const active = subTab === t.id;
@@ -1496,11 +2181,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               </button>
             );
           })}
-        </div>
-
-        <div className="flex items-center gap-2 text-[11px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-3 py-1.5 rounded-xl self-start lg:self-auto">
-          <CheckCircle2 className="w-3.5 h-3.5" />
-          <span>تم الحفظ التلقائي للعقد الحالي ({state.contractNumber})</span>
         </div>
       </div>
 
@@ -1587,8 +2267,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 sc.state.contractType === 'turnkey'
                   ? 'توريد وتركيب وتشغيل'
                   : sc.state.contractType === 'supply'
-                  ? 'توريد معدات'
-                  : 'صيانة دورية';
+                  ? 'شراء وتوريد (بدون تركيب)'
+                  : sc.state.isCompanionMaintenance !== false
+                  ? 'صيانة سنوية (ملازم)'
+                  : 'صيانة سنوية';
               return (
                 <div
                   key={sc.id}
@@ -1670,10 +2352,79 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         </div>
       )}
 
-      {subTab === 'quotations' && <QuotationBuilderView products={products} />}
+      {subTab === 'quotations' && (
+        <QuotationBuilderView
+          products={products}
+          clients={clients}
+          onConvertToContract={(draft) => {
+            lastHandledDraftNonceRef.current = null;
+            // Apply inline immediately so it works cleanly inside ContractsView
+            const newContractNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
+            const mappedSelected = draft.items.map((qi) => {
+              const found = catalog.find(
+                (c) => c.linkedProductId === qi.productId || findLinkedProduct(c)?.id === qi.productId
+              );
+              if (found) {
+                return {
+                  eqId: found.id,
+                  qty: Math.max(1, Number(qi.qty) || 1),
+                  supplierId: found.suppliers[0]?.supplierId || '',
+                };
+              }
+              const prod = products.find((p) => p.id === qi.productId);
+              const newEqId = `eq-qt-${qi.productId}-${Date.now()}`;
+              const createdEq: ContractEquipmentItem = {
+                id: newEqId,
+                category: prod ? mapWarehouseCategoryToContractCategory(prod.category) : 'هياكل وتركيب',
+                name: qi.name,
+                warranty: '5 سنوات',
+                power: 0,
+                powerType: 'none',
+                linkedProductId: prod?.id,
+                suppliers: [
+                  {
+                    supplierId: suppliersDirectory[0]?.id || 'sup-default',
+                    name: prod?.supplierName || suppliersDirectory[0]?.name || 'مورد',
+                    cost: prod?.supplierPrice || prod?.costPrice || Number((qi.price * 0.78).toFixed(2)),
+                    term: 'credit',
+                    days: 30,
+                  },
+                ],
+              };
+              setCatalog((prev) => [createdEq, ...prev]);
+              return {
+                eqId: newEqId,
+                qty: Math.max(1, Number(qi.qty) || 1),
+                supplierId: createdEq.suppliers[0].supplierId,
+              };
+            });
+
+            const totalIls = Number(draft.totalAmountIls) || 0;
+            setActiveContractId(`sc-${Date.now()}`);
+            setState({
+              ...DEFAULT_CONTRACT_STATE,
+              contractType: 'turnkey',
+              currency: 'ILS',
+              contractNumber: newContractNum,
+              contractDate: new Date().toISOString().split('T')[0],
+              clientName: draft.clientName,
+              clientId: draft.clientId || '',
+              clientPhone: draft.clientPhone || '',
+              clientAddress: draft.clientAddress || 'الخليل - فلسطين',
+              contractTotal: Number(totalIls.toFixed(2)),
+              downPayment: Number((totalIls * 0.5).toFixed(2)),
+              installmentsCount: 2,
+              clientNeedsSummary: draft.projectName,
+              selectedItems: mappedSelected,
+            });
+            setSubTab('editor');
+            showNotice(`تم تحويل عرض السعر لـ "${draft.clientName}" إلى عقد رسمي رقم ${newContractNum}.`);
+          }}
+        />
+      )}
 
       {subTab === 'suppliers' && (
-        <div className="no-print">
+        <div>
           <UnifiedSuppliersView
             suppliers={suppliers}
             products={products}
@@ -1695,809 +2446,848 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               });
               showNotice(`تم تحديث بيانات المورد "${dirItem.companyName || dirItem.name}" بنجاح.`);
             }}
+            onDeleteSupplier={handleDeleteSupplierFromHub}
             onAddTransaction={(supId, tx) => {
               onAddSupplierTransaction?.(supId, tx);
             }}
+            onSupplierOperation={onSupplierOperation}
             onAddOrLinkGoodToSupplier={handleAddOrLinkGoodFromHub}
             onUpdateGoodSupplierTerms={handleUpdateGoodSupplierTerms}
+            onRemoveGoodFromSupplier={handleRemoveGoodFromSupplier}
           />
         </div>
       )}
 
       {subTab === 'editor' && (
         <>
-          {/* Top Action Bar (Hidden in Print) */}
-          <div className="no-print bg-gradient-to-l from-[#06294e] to-[#041c36] text-white p-4 rounded-2xl border border-slate-700 shadow-xl flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="bg-white p-0.5 rounded-xl border border-white/25 shadow">
-                <RawafidLogo variant="icon" width={42} height={42} />
-              </div>
-              <div>
-                <h2 className="text-lg font-extrabold flex items-center gap-2">
-                  <FileSignature className="w-5 h-5 text-[#f37021]" />
-                  نظام العقود والمواصفات الفنية والموردين
-                </h2>
-                <p className="text-xs text-slate-300">
-                  {COMPANY_INFO.nameAr} — {COMPANY_INFO.taglineAr}
-                </p>
+          {/* Compact Editor Toolbar (Hidden in Print) */}
+          <div className="no-print bg-slate-900/95 text-white p-3 rounded-2xl border border-slate-800 shadow-lg flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={activeContractId}
+                onChange={(e) => {
+                  const found = savedContracts.find((sc) => sc.id === e.target.value);
+                  if (found) handleLoadSavedContract(found);
+                }}
+                aria-label="التبديل بين العقود المحفوظة"
+                className="bg-slate-950 text-white text-xs font-bold px-3 py-2 rounded-xl border border-slate-700 focus:outline-none focus:border-amber-500 max-w-[230px]"
+              >
+                {savedContracts.map((sc) => (
+                  <option key={sc.id} value={sc.id}>
+                    {sc.state.contractNumber} — {sc.state.clientName}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={handleCreateBlankContract}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 text-xs font-bold transition inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                عقد جديد
+              </button>
+
+              <select
+                value={state.currency}
+                onChange={(e) => updateField('currency', e.target.value as ContractCurrencyCode)}
+                className="bg-slate-950 text-white text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-700 focus:outline-none focus:border-amber-500"
+              >
+                <option value="ILS">شيكل (₪)</option>
+                <option value="USD">دولار ($)</option>
+                <option value="JOD">دينار (د.أ)</option>
+              </select>
+
+              <select
+                value={state.copies}
+                onChange={(e) => updateField('copies', parseInt(e.target.value, 10))}
+                className="bg-slate-950 text-white text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-700 focus:outline-none focus:border-amber-500"
+              >
+                <option value={2}>نسختان للطرفين</option>
+                <option value={1}>نسخة واحدة</option>
+              </select>
+
+              <div className="hidden sm:flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-xl px-2 py-1 text-[11px]">
+                <ZoomIn className="w-3.5 h-3.5 text-amber-400 ml-1" />
+                {[0.7, 0.85, 1].map((z) => (
+                  <button
+                    key={z}
+                    type="button"
+                    onClick={() => setPreviewZoom(z)}
+                    className={`px-1.5 py-0.5 rounded font-mono font-bold transition ${
+                      previewZoom === z ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {Math.round(z * 100)}%
+                  </button>
+                ))}
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSubTab('wizard')}
-                className="px-3.5 py-2 rounded-lg bg-amber-500 text-slate-950 text-xs font-black hover:bg-amber-400 transition inline-flex items-center gap-1.5 shadow"
-              >
-                <Sparkles className="w-4 h-4" />
-                عقد جديد (بطاقات الأسئلة)
-              </button>
-
-              <select
-                value={state.currency}
-                onChange={(e) => updateField('currency', e.target.value as ContractCurrencyCode)}
-                className="bg-slate-900/90 text-white text-xs font-bold px-3 py-2 rounded-lg border border-slate-600 focus:outline-none focus:border-[#f37021]"
-              >
-                <option value="ILS">العملة: شيكل (₪)</option>
-                <option value="USD">العملة: دولار ($)</option>
-                <option value="JOD">العملة: دينار (د.أ)</option>
-              </select>
-
-              <select
-                value={state.copies}
-                onChange={(e) => updateField('copies', parseInt(e.target.value, 10))}
-                className="bg-slate-900/90 text-white text-xs font-bold px-3 py-2 rounded-lg border border-slate-600 focus:outline-none focus:border-[#f37021]"
-              >
-                <option value={2}>إصدار نسختين (عقدين للطرفين)</option>
-                <option value={1}>نسخة واحدة فقط</option>
-              </select>
-
-              <label className="cursor-pointer px-3 py-2 rounded-lg bg-white text-[#06294e] text-xs font-bold hover:bg-slate-100 transition inline-flex items-center gap-1.5">
-                <Upload className="w-3.5 h-3.5" />
-                تحميل شعار
-                <input type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} />
-              </label>
-
-              {logoDataUrl && (
-                <button
-                  type="button"
-                  onClick={handleResetLogo}
-                  className="px-2.5 py-2 rounded-lg bg-slate-800 text-slate-200 text-xs font-bold hover:bg-slate-700 transition inline-flex items-center gap-1"
-                  title="استعادة الشعار الافتراضي"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setModalTab('goods');
-                  setIsModalOpen(true);
-                }}
-                className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-bold hover:bg-teal-700 transition inline-flex items-center gap-1.5"
+                onClick={() => setIsModalOpen(true)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs font-bold transition inline-flex items-center gap-1.5"
               >
                 <PackagePlus className="w-4 h-4" />
-                إدارة البضائع والموردين
+                كتالوج البضائع ({catalog.length})
               </button>
 
-              {onRegisterProjectFromContract && (
+              {(onConvertContractToPipeline || onRegisterProjectFromContract) && (
                 <button
                   type="button"
                   onClick={() => handleSyncContractToProjects(state)}
-                  className="px-3.5 py-2 rounded-lg bg-slate-800 text-amber-300 border border-amber-500/40 text-xs font-bold hover:bg-slate-700 transition inline-flex items-center gap-1.5"
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition inline-flex items-center gap-1.5"
                 >
                   <FolderPlus className="w-4 h-4" />
-                  ترحيل للمشاريع
+                  ترحيل للمشاريع والفواتير
                 </button>
               )}
+
+              <a
+                href={buildWhatsAppUrl(state.clientPhone, contractWhatsAppText)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition inline-flex items-center gap-1.5"
+              >
+                <MessageCircle className="w-4 h-4" />
+                واتساب
+              </a>
 
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="px-4 py-2 rounded-lg bg-[#f37021] text-white text-xs font-extrabold hover:bg-[#d95d14] transition inline-flex items-center gap-1.5 shadow-lg"
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition inline-flex items-center gap-1.5 shadow-lg"
               >
                 <Printer className="w-4 h-4" />
-                طباعة / حفظ PDF
+                طباعة / PDF
               </button>
             </div>
           </div>
 
-          {/* Workspace Grid: Left Editor Controls + Right A4 Live Preview */}
-          <div className="grid grid-cols-1 xl:grid-cols-[410px_1fr] gap-5 items-start print:block">
-        {/* Editor Controls Panel */}
-        <aside className="no-print bg-white text-slate-900 rounded-2xl shadow-xl p-4 space-y-3.5 xl:sticky xl:top-20 xl:max-h-[calc(100vh-100px)] xl:overflow-y-auto">
-          {/* 1. Contract Type & Basic Info */}
-          <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50">
-            <h3 className="text-sm font-extrabold text-[#06294e] border-b-2 border-slate-200 pb-1.5 mb-2.5">
-              1. نوع العقد والإعدادات الأساسية
-            </h3>
+          {/* Workspace Grid: Editor Controls + A4 Live Preview */}
+          <div className="grid grid-cols-1 xl:grid-cols-[400px_1fr] gap-5 items-start print:block">
+            {/* Editor Controls Panel (Theme-Safe Contrast) */}
+            <aside className="no-print bg-slate-900/95 text-white rounded-2xl border border-slate-800 shadow-xl p-4 space-y-3.5 xl:sticky xl:top-20 xl:max-h-[calc(100vh-100px)] xl:overflow-y-auto">
+              {/* 1. Contract Type & Basic Info */}
+              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60">
+                <h3 className="text-sm font-extrabold text-amber-400 border-b border-slate-800 pb-1.5 mb-2.5">
+                  1. نوع العقد والإعدادات الأساسية
+                </h3>
 
-            <div className="grid grid-cols-3 gap-1.5 mb-3">
-              {[
-                { id: 'supply' as ContractType, title: 'عقد شراء وتوريد', sub: '(8 مواد قانونية)' },
-                { id: 'turnkey' as ContractType, title: 'توريد وتركيب وتشغيل', sub: '(12 مادة شاملة)' },
-                { id: 'maintenance' as ContractType, title: 'عقد صيانة دورية', sub: '(8 مواد وقائية)' },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => updateField('contractType', t.id)}
-                  className={`p-2 rounded-lg border text-center text-[11px] font-bold transition ${
-                    state.contractType === t.id
-                      ? 'bg-[#06294e] text-white border-[#06294e]'
-                      : 'bg-white text-slate-600 border-slate-300 hover:border-[#06294e]'
-                  }`}
-                >
-                  <div>{t.title}</div>
-                  <div className="text-[10px] opacity-80 font-normal">{t.sub}</div>
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">رقم العقد</label>
-                <input
-                  type="text"
-                  value={state.contractNumber}
-                  onChange={(e) => updateField('contractNumber', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">تاريخ التحرير</label>
-                <input
-                  type="date"
-                  value={state.contractDate}
-                  onChange={(e) => updateField('contractDate', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">مكان التوقيع</label>
-                <input
-                  type="text"
-                  value={state.signingLocation}
-                  onChange={(e) => updateField('signingLocation', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* 2. Client Details */}
-          <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50">
-            <div className="flex items-center justify-between border-b-2 border-slate-200 pb-1.5 mb-2.5">
-              <h3 className="text-sm font-extrabold text-[#06294e]">2. بيانات الطرف الثاني (العميل)</h3>
-              {clients.length > 0 && (
-                <select
-                  defaultValue=""
-                  onChange={(e) => handleSelectExistingClient(e.target.value)}
-                  className="text-[11px] px-2 py-1 rounded border border-slate-300 bg-white text-[#06294e] font-bold max-w-[140px]"
-                >
-                  <option value="" disabled>
-                    استيراد من الزبائن...
-                  </option>
-                  {clients.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
+                <div className="grid grid-cols-3 gap-1.5 mb-3">
+                  {[
+                    { id: 'supply' as ContractType, title: 'عقد شراء وتوريد', sub: '(بدون تركيب • 9 مواد)' },
+                    { id: 'turnkey' as ContractType, title: 'توريد وتركيب وتشغيل', sub: '(6 شهور مجانية • 13 مادة)' },
+                    { id: 'maintenance' as ContractType, title: 'عقد صيانة سنوي', sub: '(ملازم / مستقل • 9 مواد)' },
+                  ].map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => handleSwitchContractType(t.id)}
+                      className={`p-2 rounded-lg border text-center text-[11px] font-bold transition ${
+                        state.contractType === t.id
+                          ? 'bg-amber-500 text-slate-950 border-amber-500 shadow'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-500/50 hover:text-white'
+                      }`}
+                    >
+                      <div>{t.title}</div>
+                      <div className="text-[10px] opacity-80 font-normal">{t.sub}</div>
+                    </button>
                   ))}
-                </select>
-              )}
-            </div>
+                </div>
+                {state.contractType === 'supply' && (
+                  <div className="mb-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px] text-sky-200">
+                    عقد بيع وتوريد معدات فقط — لا يشمل رسوم تركيب أو هياكل أو أجور عمالة.
+                  </div>
+                )}
 
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className="col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">اسم العميل / الشركة</label>
-                <input
-                  type="text"
-                  value={state.clientName}
-                  onChange={(e) => updateField('clientName', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">رقم الهوية / التسجيل</label>
-                <input
-                  type="text"
-                  value={state.clientId}
-                  onChange={(e) => updateField('clientId', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">رقم الهاتف</label>
-                <input
-                  type="text"
-                  value={state.clientPhone}
-                  onChange={(e) => updateField('clientPhone', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">العنوان وموقع التركيب</label>
-                <input
-                  type="text"
-                  value={state.clientAddress}
-                  onChange={(e) => updateField('clientAddress', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Maintenance Specific Controls */}
-          {state.contractType === 'maintenance' && (
-            <div className="border border-orange-200 rounded-xl p-3.5 bg-orange-50/60">
-              <h3 className="text-sm font-extrabold text-[#06294e] border-b border-orange-200 pb-1.5 mb-2.5">
-                إعدادات عقد الصيانة الدورية
-              </h3>
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-0.5">عدد الزيارات السنوية</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={state.visitsPerYear}
-                    onChange={(e) => updateField('visitsPerYear', Math.max(1, parseInt(e.target.value, 10) || 1))}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-0.5">تاريخ بدء السريان</label>
-                  <input
-                    type="date"
-                    value={state.maintStart}
-                    onChange={(e) => updateField('maintStart', e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-0.5">تاريخ انتهاء العقد</label>
-                  <input
-                    type="date"
-                    value={state.maintEnd}
-                    onChange={(e) => updateField('maintEnd', e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-0.5">موعد إشعار التجديد</label>
-                  <input
-                    type="date"
-                    value={state.maintRenew}
-                    onChange={(e) => updateField('maintRenew', e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                  />
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">رقم العقد</label>
+                    <input
+                      type="text"
+                      value={state.contractNumber}
+                      onChange={(e) => updateField('contractNumber', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">تاريخ التحرير</label>
+                    <input
+                      type="date"
+                      value={state.contractDate}
+                      onChange={(e) => updateField('contractDate', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">مكان التوقيع</label>
+                    <input
+                      type="text"
+                      value={state.signingLocation}
+                      onChange={(e) => updateField('signingLocation', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
 
-          {/* 3. Capacities & Total Pricing */}
-          <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50">
-            <h3 className="text-sm font-extrabold text-[#06294e] border-b-2 border-slate-200 pb-1.5 mb-2.5">
-              3. القدرات الفنية والقيمة الإجمالية للعقد
-            </h3>
-            <div className="grid grid-cols-3 gap-2 mb-3">
-              <div className="bg-white border border-slate-300 rounded-lg p-2 text-center">
-                <div className="text-sm font-extrabold text-[#06294e]">{metrics.inverterKw.toFixed(1)} kW</div>
-                <div className="text-[10px] font-semibold text-slate-500">قدرة العاكس</div>
-              </div>
-              <div className="bg-white border border-slate-300 rounded-lg p-2 text-center">
-                <div className="text-sm font-extrabold text-[#06294e]">{metrics.solarKwp.toFixed(2)} kWp</div>
-                <div className="text-[10px] font-semibold text-slate-500">قدرة الألواح</div>
-              </div>
-              <div className="bg-white border border-slate-300 rounded-lg p-2 text-center">
-                <div className="text-sm font-extrabold text-[#06294e]">{metrics.windKw.toFixed(1)} kW</div>
-                <div className="text-[10px] font-semibold text-slate-500">طاقة الرياح</div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">
-                  المبلغ الإجمالي للعقد (للزبون)
-                </label>
-                <input
-                  type="number"
-                  value={state.contractTotal}
-                  onChange={(e) => updateField('contractTotal', parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">شامل / غير شامل الضريبة</label>
-                <select
-                  value={state.taxMode}
-                  onChange={(e) => updateField('taxMode', e.target.value as 'inclusive' | 'exclusive')}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                >
-                  <option value="inclusive">شامل ضريبة القيمة المضافة</option>
-                  <option value="exclusive">يضاف 16% ضريبة القيمة المضافة</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">الدفعة الأولى (عند التوقيع)</label>
-                <input
-                  type="number"
-                  value={state.downPayment}
-                  onChange={(e) => updateField('downPayment', parseFloat(e.target.value) || 0)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">عدد الأقساط المتبقية</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={state.installmentsCount}
-                  onChange={(e) => updateField('installmentsCount', Math.max(0, parseInt(e.target.value, 10) || 0))}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">آلية السداد وتواريخ الاستحقاق</label>
-                <input
-                  type="text"
-                  value={state.paymentNotes}
-                  onChange={(e) => updateField('paymentNotes', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">مدة التنفيذ (أيام)</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={state.executionDays || ''}
-                  placeholder="مثال: 10"
-                  onChange={(e) => updateField('executionDays', e.target.value ? parseInt(e.target.value, 10) : undefined)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">ملخص احتياج العميل</label>
-                <input
-                  type="text"
-                  value={state.clientNeedsSummary || ''}
-                  placeholder="منزل / تجاري..."
-                  onChange={(e) => updateField('clientNeedsSummary', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-0.5">شروط وبنود إضافية في العقد</label>
-                <textarea
-                  rows={2}
-                  value={state.customTerms || ''}
-                  placeholder="أضف شروطاً خاصة تظهر في الملحق..."
-                  onChange={(e) => updateField('customTerms', e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Internal Confidential Profit & Supplier Liquidity Box */}
-          <div className="bg-amber-50 border-[1.5px] border-amber-500 rounded-xl p-3 text-xs">
-            <h4 className="font-extrabold text-amber-900 mb-2 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              ملخص الموردين والربحية (سري للإدارة فقط)
-            </h4>
-            <div className="flex justify-between py-1 border-b border-dashed border-amber-300">
-              <span>إجمالي تكلفة الموردين (نقدي فقط):</span>
-              <strong>{formatMoney(metrics.cashOnlyCost)}</strong>
-            </div>
-            <div className="flex justify-between py-1 border-b border-dashed border-amber-300">
-              <span>إجمالي تكلفة الموردين (يقبل شيكات / آجل):</span>
-              <strong>{formatMoney(metrics.deferredCost)}</strong>
-            </div>
-            <div className="flex justify-between py-1 border-b border-dashed border-amber-300">
-              <span>إجمالي التكلفة التقديرية للبضائع:</span>
-              <strong>{formatMoney(metrics.totalCost)}</strong>
-            </div>
-            <div className="flex justify-between pt-1.5 font-extrabold text-emerald-800">
-              <span>صافي الهامش الربحي المتوقع:</span>
-              <strong>{formatMoney(metrics.netProfit)}</strong>
-            </div>
-            {settings.showPriceWarnings && (state.contractTotal < metrics.totalCost || state.contractTotal <= 0) && (
-              <div className="mt-2 p-2 rounded-lg bg-red-100 border border-red-400 text-red-800 flex items-center gap-1.5 text-[11px] font-bold">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>تنبيه تسعير: قيمة العقد أقل من إجمالي تكلفة البضائع أو تساوي صفراً!</span>
-              </div>
-            )}
-          </div>
-
-          {/* 4. Selected Goods & Suppliers */}
-          <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50">
-            <div className="flex items-center justify-between border-b-2 border-slate-200 pb-1.5 mb-2.5">
-              <h3 className="text-sm font-extrabold text-[#06294e]">4. البضائع والموردون في الملحق (1)</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setModalTab('suppliers');
-                  setIsModalOpen(true);
-                }}
-                className="px-2.5 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-bold hover:bg-teal-700 transition"
-              >
-                + مورد جديد
-              </button>
-            </div>
-
-            {/* Quick Add Bar */}
-            <div className="bg-white border-[1.5px] border-dashed border-[#124275] rounded-lg p-2.5 mb-2.5 space-y-2 text-xs">
-              <div className="flex items-center justify-between text-[11px] font-extrabold text-[#06294e]">
-                <span>⚡ إضافة سريعة لبند إلى العقد</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModalTab('goods');
-                    setIsModalOpen(true);
-                  }}
-                  className="px-2 py-0.5 rounded border border-slate-300 text-[#06294e] hover:bg-slate-50"
-                >
-                  + صنف جديد
-                </button>
-              </div>
-              <div className="grid grid-cols-[1fr_62px_auto] gap-1.5 items-end">
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">اختر البضاعة / المعدة</label>
-                  <select
-                    value={quickEqId}
-                    onChange={(e) => setQuickEqId(e.target.value)}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px]"
-                  >
-                    {catalog.map((eq) => (
-                      <option key={eq.id} value={eq.id}>
-                        {eq.category}: {eq.name}
+              {/* 2. Client Details */}
+              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2.5 gap-2">
+                  <h3 className="text-sm font-extrabold text-amber-400">2. بيانات الطرف الثاني</h3>
+                  {clients.length > 0 && (
+                    <select
+                      defaultValue=""
+                      onChange={(e) => handleSelectExistingClient(e.target.value)}
+                      className="text-[11px] px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-amber-300 font-bold max-w-[155px]"
+                    >
+                      <option value="" disabled>
+                        استيراد زبون...
                       </option>
-                    ))}
-                  </select>
+                      {clients.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5">الكمية</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={quickQty}
-                    onChange={(e) => setQuickQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] text-center"
-                  />
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">اسم العميل / الشركة</label>
+                    <input
+                      type="text"
+                      value={state.clientName}
+                      onChange={(e) => updateField('clientName', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">رقم الهوية / التسجيل</label>
+                    <input
+                      type="text"
+                      value={state.clientId}
+                      onChange={(e) => updateField('clientId', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">رقم الهاتف</label>
+                    <input
+                      type="text"
+                      value={state.clientPhone}
+                      onChange={(e) => updateField('clientPhone', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">العنوان وموقع التركيب</label>
+                    <input
+                      type="text"
+                      value={state.clientAddress}
+                      onChange={(e) => updateField('clientAddress', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleQuickAddItem}
-                  className="h-[31px] px-3 rounded-lg bg-[#f37021] text-white font-bold text-[11px] hover:bg-[#d95d14]"
-                >
-                  إضافة
-                </button>
               </div>
 
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                  المورد وشروط الدفع (للحساب الداخلي)
-                </label>
-                <select
-                  value={quickSupId}
-                  onChange={(e) => setQuickSupId(e.target.value)}
-                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px]"
-                >
-                  {(quickSelectedEq?.suppliers || []).map((s) => {
-                    const termText =
-                      s.term === 'cash' ? 'نقدي فقط' : s.term === 'cheque' ? `شيكات ${s.days} يوم` : `آجل ${s.days} يوم`;
-                    return (
-                      <option key={s.supplierId} value={s.supplierId}>
-                        {s.name} — {formatMoney(s.cost)} ({termText})
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-            </div>
-
-            {/* Selected Items List */}
-            {state.selectedItems.length === 0 ? (
-              <div className="text-xs text-slate-500 text-center py-3">
-                لم يتم إضافة أي بضائع بعد. استخدم الإضافة السريعة بالأعلى.
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {state.selectedItems.map((item, idx) => {
-                  const eq = catalog.find((c) => c.id === item.eqId);
-                  if (!eq) return null;
-                  return (
-                    <div key={item.eqId} className="bg-white border border-slate-300 rounded-lg p-2 text-xs">
-                      <div className="flex justify-between items-center font-bold text-[#06294e] gap-2">
-                        <span className="text-[11px] leading-snug">
-                          {idx + 1}. {eq.name}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveSelectedItem(item.eqId)}
-                          className="px-2 py-0.5 rounded bg-red-100 text-red-700 hover:bg-red-200 text-[10px] shrink-0"
-                        >
-                          حذف
-                        </button>
+              {/* Turnkey Free Maintenance & Companion Annual Contract Link */}
+              {state.contractType === 'turnkey' && (() => {
+                const instDate = state.installationDate || state.contractDate;
+                const freeM = Math.max(1, state.freeMaintMonths ?? 6);
+                const previewDates = recalcMaintDates(instDate, freeM);
+                return (
+                  <div className="border border-emerald-500/35 rounded-xl p-3.5 bg-emerald-500/5 space-y-2.5">
+                    <h3 className="text-sm font-extrabold text-emerald-400 border-b border-emerald-500/20 pb-1.5">
+                      الصيانة المجانية (6 شهور) والعقد السنوي الملازم
+                    </h3>
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">تاريخ التشغيل الفعلي</label>
+                        <input
+                          type="date"
+                          value={instDate}
+                          onChange={(e) => {
+                            const nextInst = e.target.value;
+                            const dates = recalcMaintDates(nextInst, freeM);
+                            setState((prev) => ({ ...prev, installationDate: nextInst, ...dates }));
+                          }}
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px] focus:outline-none focus:border-emerald-400"
+                        />
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px] text-slate-600">
-                        <label className="font-bold">الكمية:</label>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">شهور مجانية</label>
                         <input
                           type="number"
                           min={1}
-                          value={item.qty}
-                          onChange={(e) => handleUpdateItemQty(item.eqId, parseInt(e.target.value, 10))}
-                          className="w-14 px-1.5 py-0.5 rounded border border-slate-300 text-center"
+                          max={24}
+                          value={freeM}
+                          onChange={(e) => {
+                            const nextFree = Math.max(1, parseInt(e.target.value, 10) || 6);
+                            const dates = recalcMaintDates(instDate, nextFree);
+                            setState((prev) => ({ ...prev, freeMaintMonths: nextFree, ...dates }));
+                          }}
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono text-[11px] focus:outline-none focus:border-emerald-400"
                         />
-                        <label className="font-bold">المورد:</label>
-                        <select
-                          value={item.supplierId}
-                          onChange={(e) => handleUpdateItemSupplier(item.eqId, e.target.value)}
-                          className="flex-1 min-w-[140px] px-1.5 py-0.5 rounded border border-slate-300 bg-white text-[11px]"
-                        >
-                          {eq.suppliers.map((s) => {
-                            const termLabel =
-                              s.term === 'cash'
-                                ? 'نقدي فقط'
-                                : s.term === 'cheque'
-                                ? `شيكات ${s.days} يوم`
-                                : `آجل ${s.days} يوم`;
-                            return (
-                              <option key={s.supplierId} value={s.supplierId}>
-                                {s.name} ({formatMoney(s.cost)} - {termLabel})
-                              </option>
-                            );
-                          })}
-                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                          رسوم السنوي ({CONTRACT_CURRENCY_META[state.currency].symbol})
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={state.annualMaintFee ?? 1800}
+                          onChange={(e) => updateField('annualMaintFee', Math.max(0, parseFloat(e.target.value) || 0))}
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-emerald-300 font-mono text-[11px] font-bold focus:outline-none focus:border-emerald-400"
+                        />
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </aside>
+                    <div className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg p-2 leading-relaxed">
+                      فترة مجانية: <strong className="text-emerald-300 font-mono">{instDate}</strong> ←{' '}
+                      <strong className="text-emerald-300 font-mono">{previewDates.maintStart}</strong>
+                      <br />
+                      السنة المدفوعة: <strong className="text-amber-300 font-mono">{previewDates.maintStart}</strong> ←{' '}
+                      <strong className="text-amber-300 font-mono">{previewDates.maintEnd}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCreateCompanionMaintenanceContract}
+                      className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold transition flex items-center justify-center gap-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      توليد عقد الصيانة السنوي الملازم لهذا التركيب
+                    </button>
+                  </div>
+                );
+              })()}
 
-        {/* Right A4 Preview Container */}
-        <main className="print-only-container flex flex-col items-center gap-6 overflow-x-auto pb-8">
-          {Array.from({ length: state.copies }, (_, idx) => idx + 1).map((copyIndex) => (
-            <React.Fragment key={copyIndex}>
-              {state.copies === 2 && (
-                <div className="no-print bg-[#06294e] text-white px-4 py-1.5 rounded-full text-xs font-bold shadow">
-                  {copyIndex === 1
-                    ? '📄 النسخة الأولى (1/2) — خاصة بالروافد لحلول الطاقة البديلة'
-                    : '📄 النسخة الثانية (2/2) — خاصة بالعميل / المشتري'}
+              {/* Maintenance Specific Controls */}
+              {state.contractType === 'maintenance' && (() => {
+                const isComp = state.isCompanionMaintenance !== false;
+                const instDate = state.installationDate || state.contractDate;
+                const freeM = isComp ? Math.max(0, state.freeMaintMonths ?? 6) : 0;
+                return (
+                  <div className="border border-amber-500/35 rounded-xl p-3.5 bg-amber-500/5 space-y-2.5">
+                    <h3 className="text-sm font-extrabold text-amber-400 border-b border-amber-500/20 pb-1.5">
+                      إعدادات عقد الصيانة الدورية السنوي
+                    </h3>
+
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const dates = recalcMaintDates(instDate, 6);
+                          setState((prev) => ({
+                            ...prev,
+                            isCompanionMaintenance: true,
+                            installationDate: instDate,
+                            freeMaintMonths: 6,
+                            ...dates,
+                          }));
+                        }}
+                        className={`py-1.5 px-2 rounded-lg border transition ${
+                          isComp
+                            ? 'bg-amber-500 text-slate-950 border-amber-500'
+                            : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        ملازم لعقد تركيب (6 شهور مجانية)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const dates = recalcMaintDates(state.contractDate, 0);
+                          setState((prev) => ({
+                            ...prev,
+                            isCompanionMaintenance: false,
+                            freeMaintMonths: 0,
+                            linkedInstallContract: '',
+                            ...dates,
+                          }));
+                        }}
+                        className={`py-1.5 px-2 rounded-lg border transition ${
+                          !isComp
+                            ? 'bg-amber-500 text-slate-950 border-amber-500'
+                            : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        عقد صيانة سنوي مستقل
+                      </button>
+                    </div>
+
+                    {isComp && (
+                      <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-300 mb-1">رقم عقد التركيب</label>
+                          <input
+                            type="text"
+                            value={state.linkedInstallContract || ''}
+                            placeholder="RW-2026-0100"
+                            onChange={(e) => updateField('linkedInstallContract', e.target.value)}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-amber-300 font-mono text-[11px] focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-300 mb-1">تاريخ التشغيل</label>
+                          <input
+                            type="date"
+                            value={instDate}
+                            onChange={(e) => {
+                              const nextInst = e.target.value;
+                              const dates = recalcMaintDates(nextInst, freeM);
+                              setState((prev) => ({ ...prev, installationDate: nextInst, ...dates }));
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px] focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-300 mb-1">شهور مجانية</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={24}
+                            value={freeM}
+                            onChange={(e) => {
+                              const nextFree = Math.max(0, parseInt(e.target.value, 10) || 0);
+                              const dates = recalcMaintDates(instDate, nextFree);
+                              setState((prev) => ({ ...prev, freeMaintMonths: nextFree, ...dates }));
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono text-[11px] focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">عدد الزيارات السنوية</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={state.visitsPerYear}
+                          onChange={(e) => updateField('visitsPerYear', Math.max(1, parseInt(e.target.value, 10) || 1))}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">بدء السنة المدفوعة</label>
+                        <input
+                          type="date"
+                          value={state.maintStart}
+                          onChange={(e) => {
+                            const nextStart = e.target.value;
+                            const nextEnd = addMonthsIso(nextStart, 12);
+                            const nextRenew = addDaysIso(nextEnd, -30);
+                            setState((prev) => ({
+                              ...prev,
+                              maintStart: nextStart,
+                              maintEnd: nextEnd,
+                              maintRenew: nextRenew,
+                            }));
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">تاريخ انتهاء السنة</label>
+                        <input
+                          type="date"
+                          value={state.maintEnd}
+                          onChange={(e) => updateField('maintEnd', e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">موعد إشعار التجديد</label>
+                        <input
+                          type="date"
+                          value={state.maintRenew}
+                          onChange={(e) => updateField('maintRenew', e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* 3. Capacities & Total Pricing */}
+              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60">
+                <h3 className="text-sm font-extrabold text-amber-400 border-b border-slate-800 pb-1.5 mb-2.5">
+                  3. القدرات الفنية والقيمة الإجمالية
+                </h3>
+                <div className="grid grid-cols-3 gap-2 mb-3">
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
+                    <div className="text-sm font-extrabold text-amber-400 font-mono">{metrics.inverterKw.toFixed(1)} kW</div>
+                    <div className="text-[10px] font-semibold text-slate-400">قدرة العاكس</div>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
+                    <div className="text-sm font-extrabold text-sky-400 font-mono">{metrics.solarKwp.toFixed(2)} kWp</div>
+                    <div className="text-[10px] font-semibold text-slate-400">قدرة الألواح</div>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
+                    <div className="text-sm font-extrabold text-emerald-400 font-mono">{metrics.windKw.toFixed(1)} kW</div>
+                    <div className="text-[10px] font-semibold text-slate-400">طاقة الرياح</div>
+                  </div>
                 </div>
-              )}
-              {renderCopyPages(copyIndex, state.copies)}
-            </React.Fragment>
-          ))}
-        </main>
-      </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      إجمالي العقد ({CONTRACT_CURRENCY_META[state.currency].symbol})
+                    </label>
+                    <input
+                      type="number"
+                      value={state.contractTotal}
+                      onChange={(e) => updateField('contractTotal', parseFloat(e.target.value) || 0)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-emerald-400 font-mono font-bold focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">الضريبة (VAT)</label>
+                    <select
+                      value={state.taxMode}
+                      onChange={(e) => updateField('taxMode', e.target.value as 'inclusive' | 'exclusive')}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    >
+                      <option value="inclusive">شامل الضريبة</option>
+                      <option value="exclusive">يضاف 16% ضريبة</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">الدفعة الأولى</label>
+                    <input
+                      type="number"
+                      value={state.downPayment}
+                      onChange={(e) => updateField('downPayment', parseFloat(e.target.value) || 0)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">عدد الأقساط</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={state.installmentsCount}
+                      onChange={(e) => updateField('installmentsCount', Math.max(0, parseInt(e.target.value, 10) || 0))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">آلية السداد وتواريخ الاستحقاق</label>
+                    <input
+                      type="text"
+                      value={state.paymentNotes}
+                      onChange={(e) => updateField('paymentNotes', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  {state.contractType !== 'maintenance' && (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        {state.contractType === 'supply' ? 'مدة التوريد والتسليم (أيام)' : 'مدة التنفيذ والتركيب (أيام)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={state.executionDays || ''}
+                        placeholder={state.contractType === 'supply' ? '3' : '10'}
+                        onChange={(e) => updateField('executionDays', e.target.value ? parseInt(e.target.value, 10) : undefined)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">ملخص احتياج العميل</label>
+                    <input
+                      type="text"
+                      value={state.clientNeedsSummary || ''}
+                      placeholder="منزل / تجاري..."
+                      onChange={(e) => updateField('clientNeedsSummary', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">شروط إضافية بالملحق</label>
+                    <textarea
+                      rows={2}
+                      value={state.customTerms || ''}
+                      placeholder="أضف شروطاً خاصة تظهر في الملحق..."
+                      onChange={(e) => updateField('customTerms', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Internal Confidential Profit & Supplier Liquidity Box (Collapsible) */}
+              <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl p-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowProfitBox((v) => !v)}
+                  className="w-full flex items-center justify-between font-extrabold text-amber-300"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    ملخص التكلفة والربحية (سري للإدارة)
+                  </span>
+                  <span className="flex items-center gap-1.5 font-mono text-emerald-400">
+                    {formatMoney(metrics.netProfit)}
+                    {showProfitBox ? <ChevronUp className="w-3.5 h-3.5 text-amber-300" /> : <ChevronDown className="w-3.5 h-3.5 text-amber-300" />}
+                  </span>
+                </button>
+
+                {showProfitBox && (
+                  <div className="mt-2 pt-2 border-t border-amber-500/20 space-y-1 text-slate-200">
+                    <div className="flex justify-between py-0.5">
+                      <span className="text-slate-400">موردون (نقدي فقط):</span>
+                      <strong className="font-mono text-red-300">{formatMoney(metrics.cashOnlyCost)}</strong>
+                    </div>
+                    <div className="flex justify-between py-0.5">
+                      <span className="text-slate-400">موردون (شيكات / آجل):</span>
+                      <strong className="font-mono text-sky-300">{formatMoney(metrics.deferredCost)}</strong>
+                    </div>
+                    <div className="flex justify-between py-0.5 border-b border-dashed border-amber-500/20 pb-1">
+                      <span className="text-slate-400">إجمالي تكلفة المعدات:</span>
+                      <strong className="font-mono text-white">{formatMoney(metrics.totalCost)}</strong>
+                    </div>
+                    <div className="flex justify-between pt-1 font-extrabold text-emerald-400">
+                      <span>صافي الهامش المتوقع:</span>
+                      <strong className="font-mono">{formatMoney(metrics.netProfit)}</strong>
+                    </div>
+                  </div>
+                )}
+
+                {settings.showPriceWarnings && (state.contractTotal < metrics.totalCost || state.contractTotal <= 0) && (
+                  <div className="mt-2 p-2 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 flex items-center gap-1.5 text-[11px] font-bold">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>تنبيه تسعير: قيمة العقد أقل من التكلفة أو تساوي صفراً!</span>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Selected Goods & Suppliers */}
+              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2.5">
+                  <h3 className="text-sm font-extrabold text-amber-400">
+                    4. معدات الملحق ({state.selectedItems.length})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setIsModalOpen(true)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-bold transition"
+                  >
+                    + من الكتالوج
+                  </button>
+                </div>
+
+                {/* Quick Add Bar */}
+                <div className="bg-slate-900 border border-dashed border-slate-700 rounded-xl p-2.5 mb-2.5 space-y-2 text-xs">
+                  <div className="text-[11px] font-bold text-slate-300">⚡ إضافة سريعة لبند إلى العقد</div>
+                  <div className="grid grid-cols-[1fr_62px_auto] gap-1.5 items-end">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 mb-0.5">البضاعة / المعدة</label>
+                      <select
+                        value={quickEqId}
+                        onChange={(e) => setQuickEqId(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px]"
+                      >
+                        {catalog.map((eq) => {
+                          const prod = findLinkedProduct(eq);
+                          return (
+                            <option key={eq.id} value={eq.id}>
+                              {eq.category}: {eq.name}
+                              {prod ? ` [${prod.stockQty}]` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 mb-0.5">الكمية</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={quickQty}
+                        onChange={(e) => setQuickQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px] text-center font-mono"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleQuickAddItem}
+                      className="h-[31px] px-3 rounded-lg bg-amber-500 text-slate-950 font-black text-[11px] hover:bg-amber-400"
+                    >
+                      إضافة
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-400 mb-0.5">
+                      المورد وشروط الدفع
+                    </label>
+                    <select
+                      value={quickSupId}
+                      onChange={(e) => setQuickSupId(e.target.value)}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px]"
+                    >
+                      {(quickSelectedEq?.suppliers || []).map((s) => {
+                        const termText =
+                          s.term === 'cash' ? 'نقدي فقط' : s.term === 'cheque' ? `شيكات ${s.days} يوم` : `آجل ${s.days} يوم`;
+                        return (
+                          <option key={s.supplierId} value={s.supplierId}>
+                            {s.name} — {formatMoney(s.cost)} ({termText})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Selected Items List */}
+                {state.selectedItems.length === 0 ? (
+                  <div className="text-xs text-slate-400 text-center py-3">
+                    لم يتم إضافة أي بضائع بعد. استخدم الإضافة السريعة بالأعلى.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {state.selectedItems.map((item, idx) => {
+                      const eq = catalog.find((c) => c.id === item.eqId);
+                      if (!eq) return null;
+                      const linkedProd = findLinkedProduct(eq);
+                      const insufficientStock = linkedProd ? linkedProd.stockQty < item.qty : false;
+                      return (
+                        <div key={item.eqId} className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs">
+                          <div className="flex justify-between items-start font-bold text-white gap-2">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[11px] leading-snug">
+                                {idx + 1}. {eq.name}
+                              </span>
+                              {linkedProd && (
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+                                    insufficientStock
+                                      ? 'bg-red-500/20 text-red-300 border border-red-500/30'
+                                      : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  }`}
+                                >
+                                  {insufficientStock
+                                    ? `نقص (${linkedProd.stockQty}/${item.qty})`
+                                    : `متوفر: ${linkedProd.stockQty}`}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSelectedItem(item.eqId)}
+                              className="p-1 rounded-lg bg-red-500/15 text-red-400 hover:bg-red-500/25 shrink-0"
+                              title="حذف من العقد"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px] text-slate-300">
+                            <label className="font-bold text-slate-400">الكمية:</label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={item.qty}
+                              onChange={(e) => handleUpdateItemQty(item.eqId, parseInt(e.target.value, 10))}
+                              className="w-14 px-1.5 py-1 rounded-lg border border-slate-700 bg-slate-950 text-white text-center font-mono"
+                            />
+                            <label className="font-bold text-slate-400">المورد:</label>
+                            <select
+                              value={item.supplierId}
+                              onChange={(e) => handleUpdateItemSupplier(item.eqId, e.target.value)}
+                              className="flex-1 min-w-[140px] px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px]"
+                            >
+                              {eq.suppliers.map((s) => {
+                                const termLabel =
+                                  s.term === 'cash'
+                                    ? 'نقدي فقط'
+                                    : s.term === 'cheque'
+                                    ? `شيكات ${s.days} يوم`
+                                    : `آجل ${s.days} يوم`;
+                                return (
+                                  <option key={s.supplierId} value={s.supplierId}>
+                                    {s.name} ({formatMoney(s.cost)} - {termLabel})
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </aside>
+
+            {/* Right A4 Preview Container */}
+            <main className="print-only-container flex flex-col items-center gap-4 overflow-x-auto pb-8">
+              <div
+                className="contract-preview-stage flex flex-col items-center gap-6"
+                style={{ zoom: previewZoom }}
+              >
+                {Array.from({ length: state.copies }, (_, idx) => idx + 1).map((copyIndex) => (
+                  <React.Fragment key={copyIndex}>
+                    {state.copies === 2 && (
+                      <div className="no-print bg-[#06294e] text-white px-4 py-1.5 rounded-full text-xs font-bold shadow">
+                        {copyIndex === 1
+                          ? '📄 النسخة الأولى (1/2) — خاصة بالروافد لحلول الطاقة البديلة'
+                          : '📄 النسخة الثانية (2/2) — خاصة بالعميل / المشتري'}
+                      </div>
+                    )}
+                    {renderCopyPages(copyIndex, state.copies)}
+                  </React.Fragment>
+                ))}
+              </div>
+            </main>
+          </div>
         </>
       )}
 
-      {/* Interactive Goods & Suppliers Manager Modal */}
+      {/* Interactive Goods Catalog Modal (Theme-Safe Contrast) */}
       {isModalOpen && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white text-slate-900 rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="bg-[#06294e] text-white px-5 py-3.5 flex justify-between items-center">
-              <h3 className="font-extrabold text-base">
-                إدارة البضائع والموردين وشروط الدفع (نقدي / شيكات / آجل)
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 text-white rounded-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="bg-slate-950 border-b border-slate-800 px-5 py-3.5 flex justify-between items-center">
+              <h3 className="font-extrabold text-base text-white flex items-center gap-2">
+                <PackagePlus className="w-5 h-5 text-amber-400" />
+                كتالوج البضائع والمعدات وربطها بالعقد
               </h3>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold flex items-center gap-1"
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white"
               >
-                <X className="w-4 h-4" /> إغلاق
+                <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-5 overflow-y-auto flex-1 space-y-4">
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalTab('goods')}
-                  className={`px-4 py-2 rounded-lg border-[1.5px] font-extrabold text-xs transition ${
-                    modalTab === 'goods'
-                      ? 'bg-[#f37021] text-white border-[#f37021]'
-                      : 'bg-white text-[#06294e] border-slate-300'
-                  }`}
-                >
-                  ⚡ إضافة وإدارة البضائع والمعدات
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModalTab('suppliers')}
-                  className={`px-4 py-2 rounded-lg border-[1.5px] font-extrabold text-xs transition ${
-                    modalTab === 'suppliers'
-                      ? 'bg-[#f37021] text-white border-[#f37021]'
-                      : 'bg-white text-[#06294e] border-slate-300'
-                  }`}
-                >
-                  🏢 إدارة الموردين وأسعارهم وشروط الدفع
-                </button>
-              </div>
+              {/* Add New Equipment Form */}
+              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4">
+                <h4 className="font-extrabold text-sm text-amber-400 mb-3 flex items-center gap-1.5">
+                  <Plus className="w-4 h-4" />
+                  إضافة بضاعة / معدة جديدة وربطها بمورد
+                </h4>
 
-              {modalTab === 'goods' ? (
-                <div className="space-y-4">
-                  {/* Add New Equipment Form */}
-                  <div className="bg-slate-100 border border-slate-200 rounded-xl p-4">
-                    <h4 className="font-extrabold text-sm text-[#06294e] mb-3 flex items-center gap-1.5">
-                      <Plus className="w-4 h-4 text-[#f37021]" />
-                      إضافة بضاعة / معدة جديدة وربطها بمورد
-                    </h4>
-
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">التصنيف</label>
-                        <select
-                          value={newEqCategory}
-                          onChange={(e) => setNewEqCategory(e.target.value)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-                        >
-                          {EQUIPMENT_CATEGORIES.map((cat) => (
-                            <option key={cat} value={cat}>
-                              {cat}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="md:col-span-2">
-                        <label className="block font-bold text-slate-600 mb-1">اسم البضاعة والمواصفات الفنية</label>
-                        <input
-                          type="text"
-                          value={newEqName}
-                          onChange={(e) => setNewEqName(e.target.value)}
-                          placeholder="مثال: توربين رياح 5kW أو قاطع DC 1000V أو بطارية ليثيوم"
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">الكفالة</label>
-                        <input
-                          type="text"
-                          value={newEqWarranty}
-                          onChange={(e) => setNewEqWarranty(e.target.value)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">نوع القدرة المؤثرة</label>
-                        <select
-                          value={newEqPowerType}
-                          onChange={(e) => handlePowerTypeChange(e.target.value as PowerType)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-                        >
-                          <option value="none">بدون قدرة إنتاجية</option>
-                          <option value="solar_w">لوح شمسي (واط W)</option>
-                          <option value="inverter_kw">عاكس (كيلوواط kW)</option>
-                          <option value="wind_kw">توربين رياح (كيلوواط kW)</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">قيمة القدرة الرقمية</label>
-                        <input
-                          type="number"
-                          min={0}
-                          disabled={newEqPowerType === 'none'}
-                          value={newEqPower}
-                          onChange={(e) => setNewEqPower(parseFloat(e.target.value) || 0)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white disabled:bg-slate-200"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">اختر مورداً من القائمة</label>
-                        <select
-                          value={newEqSupplierVal}
-                          onChange={(e) => setNewEqSupplierVal(e.target.value)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-                        >
-                          {suppliersDirectory.map((s) => {
-                            const termText =
-                              s.term === 'cash'
-                                ? 'نقدي فقط'
-                                : s.term === 'cheque'
-                                ? `شيكات ${s.days} يوم`
-                                : `آجل ${s.days} يوم`;
-                            return (
-                              <option key={s.id} value={s.id}>
-                                {s.name} ({termText})
-                              </option>
-                            );
-                          })}
-                          <option value="__NEW__">+ إضافة مورد جديد مباشرة...</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">سعر التكلفة من المورد</label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={newEqCost}
-                          onChange={(e) => setNewEqCost(parseFloat(e.target.value) || 0)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-                        />
-                      </div>
-
-                      {newEqSupplierVal === '__NEW__' && (
-                        <div className="md:col-span-4 bg-white p-3 rounded-lg border border-slate-300 grid grid-cols-1 md:grid-cols-4 gap-3">
-                          <div>
-                            <label className="block font-bold text-slate-600 mb-1">اسم الشركة الموردة *</label>
-                            <input
-                              type="text"
-                              value={inlineSupCompany}
-                              onChange={(e) => setInlineSupCompany(e.target.value)}
-                              placeholder="مثال: شركة النور للطاقة"
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
-                            />
-                          </div>
-                          <div>
-                            <label className="block font-bold text-slate-600 mb-1">اسم المورد / المسؤول</label>
-                            <input
-                              type="text"
-                              value={inlineSupPerson}
-                              onChange={(e) => setInlineSupPerson(e.target.value)}
-                              placeholder="مثال: أ. سامر الجعبري"
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
-                            />
-                          </div>
-                          <div>
-                            <label className="block font-bold text-slate-600 mb-1">طريقة دفع هذه البضاعة</label>
-                            <select
-                              value={inlineSupTerm}
-                              onChange={(e) => setInlineSupTerm(e.target.value as PaymentTermType)}
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                            >
-                              <option value="cheque">يقبل شيكات (دفع آجل)</option>
-                              <option value="cash">نقدي فقط (Cash Only)</option>
-                              <option value="credit">ذمم / آجل</option>
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block font-bold text-slate-600 mb-1">مدة الأجل (أيام)</label>
-                            <input
-                              type="number"
-                              min={0}
-                              disabled={inlineSupTerm === 'cash'}
-                              value={inlineSupTerm === 'cash' ? 0 : inlineSupDays}
-                              onChange={(e) => setInlineSupDays(parseInt(e.target.value, 10) || 0)}
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 disabled:bg-slate-100"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="md:col-span-4 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={handleAddNewEquipment}
-                          className="px-4 py-2 rounded-lg bg-[#f37021] text-white font-bold hover:bg-[#d95d14] transition"
-                        >
-                          حفظ البضاعة وإضافتها للعقد
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Filter */}
-                  <div className="flex items-center gap-2 text-xs">
-                    <strong>تصفية حسب الفئة:</strong>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">التصنيف</label>
                     <select
-                      value={catalogFilter}
-                      onChange={(e) => setCatalogFilter(e.target.value)}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+                      value={newEqCategory}
+                      onChange={(e) => setNewEqCategory(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-700 bg-slate-950 text-white"
                     >
-                      <option value="ALL">جميع البضائع</option>
                       {EQUIPMENT_CATEGORIES.map((cat) => (
                         <option key={cat} value={cat}>
                           {cat}
@@ -2506,219 +3296,290 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     </select>
                   </div>
 
-                  {/* Catalog Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {filteredCatalog.map((eq) => {
-                      const isSel = state.selectedItems.some((i) => i.eqId === eq.id);
-                      return (
-                        <div
-                          key={eq.id}
-                          className={`border-[1.5px] rounded-xl p-3 flex flex-col justify-between gap-2 ${
-                            isSel ? 'border-[#f37021] bg-orange-50/40' : 'border-slate-300 bg-white'
-                          }`}
-                        >
-                          <div>
-                            <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-200 text-[#06294e]">
-                              {eq.category}
-                            </span>
-                            <div className="font-extrabold text-xs text-[#06294e] mt-1.5">{eq.name}</div>
-                            <div className="text-[11px] text-slate-500 mt-1">الكفالة: {eq.warranty}</div>
-                            <div className="mt-2 space-y-1">
-                              <div className="text-[11px] font-bold text-[#06294e]">
-                                الموردون وتكلفة الشراء وشروط الدفع:
-                              </div>
-                              {eq.suppliers.map((s) => (
-                                <div
-                                  key={s.supplierId}
-                                  className="border border-slate-200 rounded-lg p-1.5 bg-slate-50 text-[11px] flex justify-between items-center gap-1.5"
-                                >
-                                  <div>
-                                    <div className="font-bold text-slate-800">{s.name}</div>
-                                    {getTermBadge(s.term, s.days)}
-                                  </div>
-                                  <div className="flex items-center gap-1">
-                                    <input
-                                      type="number"
-                                      value={s.cost}
-                                      onChange={(e) =>
-                                        handleUpdateEquipmentSupplierCost(
-                                          eq.id,
-                                          s.supplierId,
-                                          parseFloat(e.target.value) || 0
-                                        )
-                                      }
-                                      className="w-16 px-1.5 py-0.5 rounded border border-slate-300 text-center bg-white"
-                                    />
-                                    <span className="font-bold">{CONTRACT_CURRENCY_META[state.currency].symbol}</span>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleToggleSelectEquipment(eq.id)}
-                            className={`w-full py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1 ${
-                              isSel
-                                ? 'bg-red-100 text-red-700 hover:bg-red-200'
-                                : 'bg-[#f37021] text-white hover:bg-[#d95d14]'
-                            }`}
-                          >
-                            {isSel ? (
-                              <>
-                                <Trash2 className="w-3.5 h-3.5" /> ✓ مضاف للعقد (إزالة)
-                              </>
-                            ) : (
-                              '+ إضافة للعقد'
-                            )}
-                          </button>
-                        </div>
-                      );
-                    })}
+                  <div className="md:col-span-2">
+                    <label className="block font-bold text-slate-300 mb-1">اسم البضاعة والمواصفات الفنية</label>
+                    <input
+                      type="text"
+                      value={newEqName}
+                      onChange={(e) => setNewEqName(e.target.value)}
+                      placeholder="مثال: توربين رياح 5kW أو قاطع DC 1000V أو بطارية ليثيوم"
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-700 bg-slate-950 text-white placeholder:text-slate-500"
+                    />
                   </div>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {/* Add Standalone Supplier */}
-                  <div className="bg-slate-100 border border-slate-200 rounded-xl p-4">
-                    <h4 className="font-extrabold text-sm text-[#06294e] mb-3 flex items-center gap-1.5">
-                      <Building2 className="w-4 h-4 text-[#f37021]" />
-                      إضافة مورد جديد وتحديد طريقة الدفع (نقدي / شيكات / آجل)
-                    </h4>
-                    <div className="grid grid-cols-1 md:grid-cols-[1.5fr_1.3fr_1fr_0.8fr_1fr_auto] gap-2.5 items-end text-xs">
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">الكفالة</label>
+                    <input
+                      type="text"
+                      value={newEqWarranty}
+                      onChange={(e) => setNewEqWarranty(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-700 bg-slate-950 text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">نوع القدرة المؤثرة</label>
+                    <select
+                      value={newEqPowerType}
+                      onChange={(e) => handlePowerTypeChange(e.target.value as PowerType)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-700 bg-slate-950 text-white"
+                    >
+                      <option value="none">بدون قدرة إنتاجية</option>
+                      <option value="solar_w">لوح شمسي (واط W)</option>
+                      <option value="inverter_kw">عاكس (كيلوواط kW)</option>
+                      <option value="wind_kw">توربين رياح (كيلوواط kW)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">قيمة القدرة الرقمية</label>
+                    <input
+                      type="number"
+                      min={0}
+                      disabled={newEqPowerType === 'none'}
+                      value={newEqPower}
+                      onChange={(e) => setNewEqPower(parseFloat(e.target.value) || 0)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono disabled:opacity-50"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">المورد</label>
+                    <select
+                      value={newEqSupplierVal}
+                      onChange={(e) => setNewEqSupplierVal(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-700 bg-slate-950 text-white"
+                    >
+                      {suppliersDirectory.map((s) => {
+                        const termText =
+                          s.term === 'cash'
+                            ? 'نقدي فقط'
+                            : s.term === 'cheque'
+                            ? `شيكات ${s.days} يوم`
+                            : `آجل ${s.days} يوم`;
+                        return (
+                          <option key={s.id} value={s.id}>
+                            {s.name} ({termText})
+                          </option>
+                        );
+                      })}
+                      <option value="__NEW__">+ إضافة مورد جديد مباشرة...</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-300 mb-1">سعر التكلفة</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={newEqCost}
+                      onChange={(e) => setNewEqCost(parseFloat(e.target.value) || 0)}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono"
+                    />
+                  </div>
+
+                  {newEqSupplierVal === '__NEW__' && (
+                    <div className="md:col-span-4 bg-slate-900 p-3 rounded-xl border border-slate-700 grid grid-cols-1 md:grid-cols-4 gap-3">
                       <div>
-                        <label className="block font-bold text-slate-600 mb-1">اسم الشركة *</label>
+                        <label className="block font-bold text-slate-300 mb-1">اسم الشركة الموردة *</label>
                         <input
                           type="text"
-                          value={supMgrCompany}
-                          onChange={(e) => setSupMgrCompany(e.target.value)}
-                          placeholder="مثال: مستودع الأمل للطاقة"
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                          value={inlineSupCompany}
+                          onChange={(e) => setInlineSupCompany(e.target.value)}
+                          placeholder="مثال: شركة النور للطاقة"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white"
                         />
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-600 mb-1">اسم المورد (المسؤول)</label>
+                        <label className="block font-bold text-slate-300 mb-1">اسم المورد / المسؤول</label>
                         <input
                           type="text"
-                          value={supMgrPerson}
-                          onChange={(e) => setSupMgrPerson(e.target.value)}
+                          value={inlineSupPerson}
+                          onChange={(e) => setInlineSupPerson(e.target.value)}
                           placeholder="مثال: أ. سامر الجعبري"
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white"
                         />
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-600 mb-1">طريقة الدفع للمورد</label>
+                        <label className="block font-bold text-slate-300 mb-1">طريقة دفع هذه البضاعة</label>
                         <select
-                          value={supMgrTerm}
-                          onChange={(e) => setSupMgrTerm(e.target.value as PaymentTermType)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                          value={inlineSupTerm}
+                          onChange={(e) => setInlineSupTerm(e.target.value as PaymentTermType)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white"
                         >
-                          <option value="cheque">يقبل شيكات (آجل)</option>
+                          <option value="cheque">يقبل شيكات (دفع آجل)</option>
                           <option value="cash">نقدي فقط (Cash Only)</option>
-                          <option value="credit">ذمم / آجل بدون شيك</option>
+                          <option value="credit">ذمم / آجل</option>
                         </select>
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-600 mb-1">مدة الأجل</label>
+                        <label className="block font-bold text-slate-300 mb-1">مدة الأجل (أيام)</label>
                         <input
                           type="number"
                           min={0}
-                          disabled={supMgrTerm === 'cash'}
-                          value={supMgrTerm === 'cash' ? 0 : supMgrDays}
-                          onChange={(e) => setSupMgrDays(parseInt(e.target.value, 10) || 0)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white disabled:bg-slate-200"
+                          disabled={inlineSupTerm === 'cash'}
+                          value={inlineSupTerm === 'cash' ? 0 : inlineSupDays}
+                          onChange={(e) => setInlineSupDays(parseInt(e.target.value, 10) || 0)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono disabled:opacity-50"
                         />
                       </div>
-                      <div>
-                        <label className="block font-bold text-slate-600 mb-1">ربط ببضاعة</label>
-                        <select
-                          value={supMgrLinkEq}
-                          onChange={(e) => setSupMgrLinkEq(e.target.value)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-                        >
-                          <option value="">— بدون ربط —</option>
-                          {catalog.map((eq) => (
-                            <option key={eq.id} value={eq.id}>
-                              {eq.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleSaveStandaloneSupplier}
-                        className="px-4 py-2 rounded-lg bg-teal-600 text-white font-bold hover:bg-teal-700 transition"
-                      >
-                        + حفظ المورد
-                      </button>
                     </div>
-                  </div>
+                  )}
 
-                  {/* Suppliers Directory Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {suppliersDirectory.map((s) => {
-                      const linkedItems = catalog.filter((e) => e.suppliers.some((sp) => sp.supplierId === s.id));
-                      return (
-                        <div key={s.id} className="border-[1.5px] border-slate-300 rounded-xl p-3 bg-white space-y-2">
-                          <div className="flex justify-between items-start gap-2">
-                            <div>
-                              <strong className="text-[#06294e] text-xs block">{s.companyName || s.name}</strong>
-                              {s.contactPerson && (
-                                <span className="text-[11px] text-slate-500">المورد: {s.contactPerson}</span>
-                              )}
-                            </div>
-                            {getTermBadge(s.term, s.days)}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            البضائع المرتبطة بهذا المورد ({linkedItems.length}):
-                          </div>
-                          {linkedItems.length > 0 ? (
-                            <div className="space-y-1">
-                              {linkedItems.map((item) => {
-                                const sp = item.suppliers.find((x) => x.supplierId === s.id);
-                                return (
-                                  <div
-                                    key={item.id}
-                                    className="border border-slate-200 rounded-lg p-1.5 bg-slate-50 text-[11px] flex justify-between items-center gap-1.5"
-                                  >
-                                    <span className="line-clamp-1">{item.name}</span>
-                                    <input
-                                      type="number"
-                                      value={sp ? sp.cost : 0}
-                                      onChange={(e) =>
-                                        handleUpdateEquipmentSupplierCost(
-                                          item.id,
-                                          s.id,
-                                          parseFloat(e.target.value) || 0
-                                        )
-                                      }
-                                      className="w-16 px-1.5 py-0.5 rounded border border-slate-300 text-center bg-white"
-                                      title="سعر التكلفة"
-                                    />
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <div className="text-[11px] text-slate-400">
-                              يمكن ربط هذا المورد بأي بضاعة من تبويب البضائع.
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                  <div className="md:col-span-4 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleAddNewEquipment}
+                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black transition"
+                    >
+                      حفظ البضاعة وإضافتها للعقد
+                    </button>
                   </div>
                 </div>
-              )}
+              </div>
+
+              {/* Search + Filter + Sync Warehouse */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                  <div className="relative flex-1 min-w-[180px] max-w-xs">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="بحث في الكتالوج أو المورد..."
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl pr-8 pl-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <select
+                    value={catalogFilter}
+                    onChange={(e) => setCatalogFilter(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl border border-slate-700 bg-slate-950 text-white"
+                  >
+                    <option value="ALL">جميع الفئات ({catalog.length})</option>
+                    {EQUIPMENT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSyncWarehouseToCatalog}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-bold flex items-center gap-1.5 transition"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  مزامنة أصناف المستودع ({products.length})
+                </button>
+              </div>
+
+              {/* Catalog Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {filteredCatalog.map((eq) => {
+                  const isSel = state.selectedItems.some((i) => i.eqId === eq.id);
+                  const linkedProd = findLinkedProduct(eq);
+                  return (
+                    <div
+                      key={eq.id}
+                      className={`border rounded-xl p-3 flex flex-col justify-between gap-2 transition ${
+                        isSel
+                          ? 'border-amber-500 bg-amber-500/10'
+                          : 'border-slate-800 bg-slate-950/70'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-amber-300">
+                            {eq.category}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {linkedProd && (
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  linkedProd.stockQty <= linkedProd.minLimit
+                                    ? 'bg-red-500/20 text-red-300'
+                                    : 'bg-emerald-500/15 text-emerald-300'
+                                }`}
+                              >
+                                المستودع: {linkedProd.stockQty} {linkedProd.unit}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCatalogItem(eq.id)}
+                              className="p-1 rounded-lg text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition"
+                              title="حذف من الكتالوج"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="font-extrabold text-xs text-white mt-1.5">{eq.name}</div>
+                        <div className="text-[11px] text-slate-400 mt-1">الكفالة: {eq.warranty}</div>
+                        <div className="mt-2 space-y-1">
+                          <div className="text-[11px] font-bold text-slate-300">
+                            الموردون والتكلفة:
+                          </div>
+                          {eq.suppliers.map((s) => (
+                            <div
+                              key={s.supplierId}
+                              className="border border-slate-800 rounded-lg p-1.5 bg-slate-900 text-[11px] flex justify-between items-center gap-1.5"
+                            >
+                              <div>
+                                <div className="font-bold text-slate-200">{s.name}</div>
+                                {getTermBadge(s.term, s.days)}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  value={s.cost}
+                                  onChange={(e) =>
+                                    handleUpdateEquipmentSupplierCost(
+                                      eq.id,
+                                      s.supplierId,
+                                      parseFloat(e.target.value) || 0
+                                    )
+                                  }
+                                  className="w-16 px-1.5 py-0.5 rounded border border-slate-700 bg-slate-950 text-white text-center font-mono"
+                                />
+                                <span className="font-bold text-amber-400">{CONTRACT_CURRENCY_META[state.currency].symbol}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSelectEquipment(eq.id)}
+                        className={`w-full py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 ${
+                          isSel
+                            ? 'bg-red-500/15 text-red-300 border border-red-500/30 hover:bg-red-500/25'
+                            : 'bg-amber-500 text-slate-950 font-black hover:bg-amber-400'
+                        }`}
+                      >
+                        {isSel ? (
+                          <>
+                            <Trash2 className="w-3.5 h-3.5" /> مضاف للعقد (إزالة)
+                          </>
+                        ) : (
+                          '+ إضافة للعقد'
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-between items-center text-xs">
-              <span className="text-slate-500">يتم تحديث الملحق رقم (1) وحسابات الموردين والربحية فوراً.</span>
+            <div className="px-5 py-3 bg-slate-950 border-t border-slate-800 flex justify-between items-center text-xs">
+              <span className="text-slate-400">يتم تحديث الملحق رقم (1) وحسابات الموردين والربحية فوراً.</span>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="px-4 py-2 rounded-lg bg-[#f37021] text-white font-bold hover:bg-[#d95d14]"
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black"
               >
                 اعتماد وإغلاق
               </button>

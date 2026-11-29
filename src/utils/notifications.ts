@@ -1,8 +1,8 @@
-import { AppSettings, MaintenanceTicket, Product, Project } from '../types';
+import { AppSettings, CheckRecord, MaintenanceTicket, Product, Project } from '../types';
 import { ActiveTab } from '../components/Sidebar';
 import { formatMoney } from './settings';
 
-export type NotificationCategory = 'project' | 'inventory' | 'maintenance';
+export type NotificationCategory = 'project' | 'inventory' | 'maintenance' | 'check';
 export type NotificationSeverity = 'critical' | 'warning' | 'info';
 
 export interface AppNotification {
@@ -45,7 +45,8 @@ export function buildSystemNotifications(
   projects: Project[],
   products: Product[],
   tickets: MaintenanceTicket[],
-  settings?: AppSettings
+  settings?: AppSettings,
+  checks: CheckRecord[] = []
 ): AppNotification[] {
   const alerts: AppNotification[] = [];
 
@@ -135,6 +136,26 @@ export function buildSystemNotifications(
       targetTab: 'maintenance',
       sortOrder: isUrgent ? 1 : 2,
     });
+  });
+
+  // 4. Pending Checks Due Within 7 Days (or Overdue)
+  checks.forEach((chk) => {
+    if (chk.status !== 'pending' || !chk.dueDate) return;
+    const days = getDaysUntil(chk.dueDate);
+    if (days !== null && days <= 7) {
+      const severity: NotificationSeverity = days <= 0 ? 'critical' : 'warning';
+      const directionLabel = chk.type === 'incoming' ? 'شيك وارد' : 'شيك صادر';
+      alerts.push({
+        id: `chk-due-${chk.id}-${chk.dueDate}`,
+        category: 'check',
+        severity,
+        title: `استحقاق ${directionLabel}: ${chk.checkNumber}`,
+        message: `${chk.drawerName} • ${chk.bankName} • ${formatMoney(chk.amount, settings)}`,
+        meta: `${formatDeadlineBadge(days)} (${chk.dueDate})`,
+        targetTab: 'checks',
+        sortOrder: severity === 'critical' ? 1 : 2,
+      });
+    }
   });
 
   return alerts.sort((a, b) => a.sortOrder - b.sortOrder);

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { AppSettings } from '../types';
 import {
   APP_SETTINGS_STORAGE_KEY,
@@ -9,6 +9,8 @@ import {
   convertDisplayToIls,
   formatMoney,
 } from '../utils/settings';
+import { useAuth } from './AuthContext';
+import { saveWorkspaceSettings, subscribeWorkspaceSettings } from '../services/firestoreErp';
 
 interface SettingsContextValue {
   settings: AppSettings;
@@ -24,7 +26,19 @@ interface SettingsContextValue {
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isCloudActive, profile } = useAuth();
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings());
+  const workspaceId = isCloudActive && profile?.workspaceId ? profile.workspaceId : null;
+  const workspaceIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    workspaceIdRef.current = workspaceId;
+    if (!workspaceId) return;
+    const unsub = subscribeWorkspaceSettings(workspaceId, (remote) => {
+      setSettings((prev) => ({ ...prev, ...remote }));
+    });
+    return () => unsub();
+  }, [workspaceId]);
 
   useEffect(() => {
     try {
@@ -39,8 +53,21 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return {
       settings,
       setSettings,
-      updateSettings: (partial) => setSettings((prev) => ({ ...prev, ...partial })),
-      resetSettings: () => setSettings(DEFAULT_APP_SETTINGS),
+      updateSettings: (partial) => {
+        setSettings((prev) => {
+          const next = { ...prev, ...partial };
+          if (workspaceIdRef.current) {
+            void saveWorkspaceSettings(workspaceIdRef.current, next);
+          }
+          return next;
+        });
+      },
+      resetSettings: () => {
+        setSettings(DEFAULT_APP_SETTINGS);
+        if (workspaceIdRef.current) {
+          void saveWorkspaceSettings(workspaceIdRef.current, DEFAULT_APP_SETTINGS);
+        }
+      },
       currencySymbol,
       formatMoney: (amountInIls: number) => formatMoney(amountInIls, settings),
       convertFromIls: (amountInIls: number) => convertIlsToDisplay(amountInIls, settings),

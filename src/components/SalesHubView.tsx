@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { CheckRecord, DailySale, Invoice } from '../types';
+import { CheckRecord, Client, DailySale, Invoice, Supplier } from '../types';
 import { DailySalesView } from './DailySalesView';
 import { SalesView } from './SalesView';
 import { ChecksView } from './ChecksView';
@@ -11,28 +11,36 @@ interface SalesHubViewProps {
   dailySales: DailySale[];
   invoices: Invoice[];
   checks: CheckRecord[];
+  clients?: Client[];
+  suppliers?: Supplier[];
   onAddDailySale: (sale: DailySale) => void;
   onAddInvoice: (inv: Invoice) => void;
   onAddCheck: (chk: CheckRecord) => void;
   onUpdateCheckStatus: (id: string, status: CheckRecord['status']) => void;
+  onUpdateInvoiceStatus?: (id: string, status: Invoice['status']) => void;
   initialSubTab?: SalesSubTab;
+  navNonce?: number;
 }
 
 export const SalesHubView: React.FC<SalesHubViewProps> = ({
   dailySales,
   invoices,
   checks,
+  clients = [],
+  suppliers = [],
   onAddDailySale,
   onAddInvoice,
   onAddCheck,
   onUpdateCheckStatus,
+  onUpdateInvoiceStatus,
   initialSubTab = 'daily-sales',
+  navNonce = 0,
 }) => {
   const [subTab, setSubTab] = useState<SalesSubTab>(initialSubTab);
 
   useEffect(() => {
     setSubTab(initialSubTab);
-  }, [initialSubTab]);
+  }, [initialSubTab, navNonce]);
 
   const tabs: { id: SalesSubTab; label: string; count: number; icon: React.FC<{ className?: string }> }[] = [
     { id: 'daily-sales', label: 'دفتر المبيعات اليومي', count: dailySales.length, icon: ShoppingCart },
@@ -72,13 +80,24 @@ export const SalesHubView: React.FC<SalesHubViewProps> = ({
       </div>
 
       {subTab === 'daily-sales' && (
-        <DailySalesView dailySales={dailySales} onAddDailySale={onAddDailySale} />
+        <DailySalesView dailySales={dailySales} clients={clients} onAddDailySale={onAddDailySale} />
       )}
       {subTab === 'invoices' && (
-        <SalesView invoices={invoices} onAddInvoice={onAddInvoice} />
+        <SalesView
+          invoices={invoices}
+          clients={clients}
+          onAddInvoice={onAddInvoice}
+          onUpdateInvoiceStatus={onUpdateInvoiceStatus}
+        />
       )}
       {subTab === 'checks' && (
-        <ChecksView checks={checks} onAddCheck={onAddCheck} onUpdateStatus={onUpdateCheckStatus} />
+        <ChecksView
+          checks={checks}
+          clients={clients}
+          suppliers={suppliers}
+          onAddCheck={onAddCheck}
+          onUpdateStatus={onUpdateCheckStatus}
+        />
       )}
     </div>
   );

@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { OfficialCurrencyCode } from '../types';
+import { OfficialCurrencyCode, UserRole } from '../types';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { BOOTSTRAP_ADMIN_EMAIL, SHARED_WORKSPACE_ID, useAuth } from '../contexts/AuthContext';
 import { CURRENCY_META } from '../utils/settings';
 import { THEME_OPTIONS } from './Navbar';
 import { RawafidLogo } from './RawafidLogo';
@@ -19,6 +20,10 @@ import {
   PackagePlus,
   ShieldAlert,
   Sparkles,
+  Cloud,
+  Users,
+  LogIn,
+  Loader2,
 } from 'lucide-react';
 
 interface SettingsViewProps {
@@ -26,6 +31,7 @@ interface SettingsViewProps {
   onThemeChange: (theme: string) => void;
   onSyncCurrencyRates?: (ilsPerUsd: number, ilsPerJod: number) => void;
   onReseedMissingProducts?: () => number;
+  onMigrateLocalToCloud?: () => Promise<{ uploadedCount: number }>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -33,9 +39,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onThemeChange,
   onSyncCurrencyRates,
   onReseedMissingProducts,
+  onMigrateLocalToCloud,
 }) => {
   const { settings, updateSettings, resetSettings } = useAppSettings();
+  const {
+    user,
+    profile,
+    teamUsers,
+    isCloudActive,
+    isSigningIn,
+    signInWithGoogle,
+    logout,
+    updateTeamMemberAccess,
+  } = useAuth();
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [savingUid, setSavingUid] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
@@ -556,6 +575,167 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             )}
           </div>
+        </div>
+
+        {/* 5. Cloud Database Sync & Team RBAC Permissions */}
+        <div className="lg:col-span-2 bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div>
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <Cloud className="w-5 h-5 text-sky-400" />
+                المزامنة السحابية وصلاحيات الفريق (Firebase Cloud & RBAC)
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                اربط بيانات الشركة بالسحابة للمشاركة الفورية بين الإدارة والمهندسين والمحاسبين مع التحكم بصلاحيات كل عضو.
+              </p>
+            </div>
+            {!isCloudActive ? (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void signInWithGoogle()}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 transition self-start"
+              >
+                {isSigningIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+                تسجيل الدخول بحساب Google
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {onMigrateLocalToCloud && (
+                  <button
+                    type="button"
+                    disabled={isMigrating || profile?.role === 'pending'}
+                    onClick={async () => {
+                      setIsMigrating(true);
+                      try {
+                        const res = await onMigrateLocalToCloud();
+                        showNotice(`تم ترحيل ومزامنة ${res.uploadedCount} سجل إلى قاعدة البيانات السحابية بنجاح.`);
+                      } catch {
+                        showNotice('تعذر إتمام الترحيل السحابي — تحقق من الصلاحيات أو الاتصال.');
+                      } finally {
+                        setIsMigrating(false);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center gap-1.5 transition"
+                  >
+                    {isMigrating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Cloud className="w-4 h-4" />}
+                    ترحيل البيانات المحلية إلى السحابة
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700"
+                >
+                  تسجيل الخروج
+                </button>
+              </div>
+            )}
+          </div>
+
+          {isCloudActive && profile ? (
+            <div className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
+                <div>
+                  <span className="text-slate-400 block">الحساب المتصل:</span>
+                  <span className="text-white font-bold">{profile.displayName}</span>
+                  <span className="text-slate-400 block font-mono text-[11px]">{profile.email}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">الدور الوظيفي (RBAC):</span>
+                  <span className="text-amber-400 font-bold text-sm">
+                    {profile.role === 'admin'
+                      ? 'مدير النظام (Admin)'
+                      : profile.role === 'partner'
+                        ? 'شريك (Partner)'
+                        : profile.role === 'engineer'
+                          ? 'مهندس مواقع (Engineer)'
+                          : profile.role === 'accountant'
+                            ? 'محاسب (Accountant)'
+                            : 'قيد المراجعة (Pending)'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">مساحة العمل السحابية (Workspace):</span>
+                  <span className="text-emerald-400 font-mono font-bold">{profile.workspaceId}</span>
+                </div>
+              </div>
+
+              {(profile.role === 'admin' || user?.email === BOOTSTRAP_ADMIN_EMAIL) && (
+                <div className="space-y-2.5">
+                  <h4 className="font-bold text-amber-400 flex items-center gap-1.5">
+                    <Users className="w-4 h-4" />
+                    إدارة أعضاء الفريق والصلاحيات ({teamUsers.length})
+                  </h4>
+                  <div className="overflow-x-auto bg-slate-950/70 rounded-xl border border-slate-800">
+                    <table className="w-full text-right text-xs text-slate-300">
+                      <thead className="bg-slate-900 text-slate-400">
+                        <tr>
+                          <th className="p-3">المستخدم</th>
+                          <th className="p-3">البريد الإلكتروني</th>
+                          <th className="p-3">الصلاحية (Role)</th>
+                          <th className="p-3">مساحة العمل (Workspace)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {teamUsers.map((member) => {
+                          const isSelf = member.uid === profile.uid;
+                          return (
+                            <tr key={member.uid} className="hover:bg-slate-800/40">
+                              <td className="p-3 font-bold text-white">{member.displayName}</td>
+                              <td className="p-3 font-mono text-slate-400">{member.email}</td>
+                              <td className="p-3">
+                                <select
+                                  disabled={savingUid === member.uid || isSelf}
+                                  value={member.role}
+                                  onChange={async (e) => {
+                                    const nextRole = e.target.value as UserRole;
+                                    const nextWs =
+                                      nextRole === 'pending' ? `ws-${member.uid}` : SHARED_WORKSPACE_ID;
+                                    setSavingUid(member.uid);
+                                    await updateTeamMemberAccess(member.uid, nextRole, nextWs);
+                                    setSavingUid(null);
+                                    showNotice(`تم تحديث صلاحية ${member.displayName} إلى ${nextRole}.`);
+                                  }}
+                                  className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-60"
+                                >
+                                  <option value="admin">مدير النظام (admin)</option>
+                                  <option value="partner">شريك (partner)</option>
+                                  <option value="engineer">مهندس (engineer)</option>
+                                  <option value="accountant">محاسب (accountant)</option>
+                                  <option value="pending">بانتظار الموافقة (pending)</option>
+                                </select>
+                              </td>
+                              <td className="p-3">
+                                <select
+                                  disabled={savingUid === member.uid || isSelf}
+                                  value={member.workspaceId}
+                                  onChange={async (e) => {
+                                    setSavingUid(member.uid);
+                                    await updateTeamMemberAccess(member.uid, member.role, e.target.value);
+                                    setSavingUid(null);
+                                    showNotice(`تم تحديث مساحة عمل ${member.displayName}.`);
+                                  }}
+                                  className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono disabled:opacity-60"
+                                >
+                                  <option value={SHARED_WORKSPACE_ID}>{SHARED_WORKSPACE_ID} (مشتركة)</option>
+                                  <option value={`ws-${member.uid}`}>ws-{member.uid.slice(0, 8)}... (خاصة)</option>
+                                </select>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400">
+              النظام يعمل حالياً في الوضع المحلي (LocalStorage). سجّل الدخول بحساب Google لتفعيل المزامنة السحابية الفورية وحفظ البيانات عبر الأجهزة.
+            </p>
+          )}
         </div>
       </div>
     </div>

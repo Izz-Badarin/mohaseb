@@ -1,19 +1,22 @@
-import React, { useState } from 'react';
-import { DailySale } from '../types';
-import { initialDailySales } from '../mockData';
-import { FileText, Plus, Calendar, DollarSign, UserCheck, CheckCircle2, AlertTriangle } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Client, DailySale } from '../types';
+import { FileText, Plus, Calendar, DollarSign, UserCheck, CheckCircle2, AlertTriangle, Search } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 
 interface DailySalesViewProps {
   dailySales: DailySale[];
+  clients?: Client[];
   onAddDailySale: (sale: DailySale) => void;
 }
 
-export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAddDailySale }) => {
+export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, clients = [], onAddDailySale }) => {
   const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | DailySale['paymentMethod']>('all');
 
   const [newSale, setNewSale] = useState({
+    clientId: '',
     clientName: '',
     projectName: '',
     amount: 5000,
@@ -21,8 +24,22 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
     salesRep: 'محمد المبيعات'
   });
 
-  const totalSalesAmount = dailySales.reduce((sum, s) => sum + s.amount, 0);
-  const totalTaxAmount = dailySales.reduce((sum, s) => sum + s.tax, 0);
+  const filteredSales = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return dailySales.filter((s) => {
+      const matchPay = paymentFilter === 'all' || s.paymentMethod === paymentFilter;
+      const matchQuery =
+        !q ||
+        s.clientName.toLowerCase().includes(q) ||
+        s.invoiceNumber.toLowerCase().includes(q) ||
+        s.projectName.toLowerCase().includes(q) ||
+        s.salesRep.toLowerCase().includes(q);
+      return matchPay && matchQuery;
+    });
+  }, [dailySales, searchTerm, paymentFilter]);
+
+  const totalSalesAmount = filteredSales.reduce((sum, s) => sum + s.amount, 0);
+  const totalTaxAmount = filteredSales.reduce((sum, s) => sum + s.tax, 0);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -31,22 +48,28 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
     const subTotal = vatFactor > 0 ? amountInIls / vatFactor : amountInIls;
     const tax = amountInIls - subTotal;
 
+    const matchedClient =
+      clients.find((c) => c.id === newSale.clientId) ||
+      clients.find((c) => c.name.trim().toLowerCase() === newSale.clientName.trim().toLowerCase());
+
     const sale: DailySale = {
       id: `sale-${Date.now()}`,
       date: new Date().toISOString().split('T')[0],
       invoiceNumber: `INV-2026-00${dailySales.length + 1}`,
+      clientId: matchedClient?.id || undefined,
       clientName: newSale.clientName,
       projectName: newSale.projectName,
       amount: amountInIls,
       tax: Number(tax.toFixed(2)),
       paymentMethod: newSale.paymentMethod,
-      status: 'paid',
+      status: newSale.paymentMethod === 'credit' ? 'unpaid' : 'paid',
       salesRep: newSale.salesRep
     };
 
     onAddDailySale(sale);
     setIsModalOpen(false);
     setNewSale({
+      clientId: '',
       clientName: '',
       projectName: '',
       amount: 5000,
@@ -99,6 +122,31 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
         </div>
       </div>
 
+      {/* Search & Filter */}
+      <div className="flex flex-col sm:flex-row gap-3 bg-slate-900/80 p-3.5 rounded-2xl border border-slate-800">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="بحث باسم الزبون، رقم الفاتورة، المشروع، أو البائع..."
+            className="w-full bg-slate-950 border border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+          />
+        </div>
+        <select
+          value={paymentFilter}
+          onChange={(e) => setPaymentFilter(e.target.value as any)}
+          className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+        >
+          <option value="all">جميع طرق التحصيل ({dailySales.length})</option>
+          <option value="cash">نقداً (الصندوق)</option>
+          <option value="bank_transfer">تحويل بنكي</option>
+          <option value="check">شيك</option>
+          <option value="credit">آجل (ذمم)</option>
+        </select>
+      </div>
+
       {/* Sales Table */}
       <div className="bg-slate-900/90 rounded-2xl border border-slate-800 shadow-lg overflow-hidden">
         <div className="overflow-x-auto">
@@ -114,7 +162,7 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
-              {dailySales.map(sale => (
+              {filteredSales.map(sale => (
                 <tr key={sale.id} className="hover:bg-slate-800/40 transition">
                   <td className="px-5 py-4 text-xs font-mono text-slate-400 flex items-center gap-1.5">
                     <Calendar className="w-3.5 h-3.5 text-amber-400" /> {sale.date}
@@ -152,13 +200,38 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
             </div>
 
             <form onSubmit={handleCreate} className="space-y-4 text-xs">
+              {clients.length > 0 && (
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">اختيار من العملاء المسجلين (اختياري)</label>
+                  <select
+                    value={newSale.clientId}
+                    onChange={(e) => {
+                      const c = clients.find((cl) => cl.id === e.target.value);
+                      if (c) {
+                        setNewSale({ ...newSale, clientId: c.id, clientName: c.name });
+                      } else {
+                        setNewSale({ ...newSale, clientId: '' });
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="">-- عميل جديد / إدخال يدوي --</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-slate-300 font-medium mb-1">اسم الزبون</label>
                 <input
                   type="text"
                   required
                   value={newSale.clientName}
-                  onChange={(e) => setNewSale({ ...newSale, clientName: e.target.value })}
+                  onChange={(e) => setNewSale({ ...newSale, clientName: e.target.value, clientId: '' })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
                   placeholder="اسم الزبون أو الشركة"
                 />

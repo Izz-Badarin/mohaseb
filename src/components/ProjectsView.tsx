@@ -1,22 +1,27 @@
-import React, { useState } from 'react';
-import { Project, ProjectStatus, Product } from '../types';
-import { FolderKanban, Plus, MapPin, Calendar, UserCheck, Eye, X, Upload, FileText, AlertTriangle } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Client, Project, ProjectStatus, Product } from '../types';
+import { FolderKanban, Plus, MapPin, Calendar, UserCheck, Eye, X, Upload, FileText, AlertTriangle, Search } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 
 interface ProjectsViewProps {
   projects: Project[];
   products: Product[];
+  clients?: Client[];
   onAddProject: (proj: Project) => void;
   onUpdateProjectStatus: (projId: string, status: ProjectStatus) => void;
+  onToggleMilestoneStatus?: (projId: string, milestoneId: string) => void;
 }
 
-export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, onAddProject, onUpdateProjectStatus }) => {
+export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, clients = [], onAddProject, onUpdateProjectStatus, onToggleMilestoneStatus }) => {
   const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
 
   // New project form state
   const [newProject, setNewProject] = useState({
+    clientId: '',
     clientName: '',
     clientPhone: '',
     clientAddress: '',
@@ -26,6 +31,20 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
     assignedEngineer: 'م. مالك حريبات',
     notes: ''
   });
+
+  const filteredProjects = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return projects.filter((p) => {
+      const matchStatus = statusFilter === 'all' || p.status === statusFilter;
+      const matchQuery =
+        !q ||
+        p.projectName.toLowerCase().includes(q) ||
+        p.clientName.toLowerCase().includes(q) ||
+        p.clientAddress.toLowerCase().includes(q) ||
+        p.assignedEngineer.toLowerCase().includes(q);
+      return matchStatus && matchQuery;
+    });
+  }, [projects, searchTerm, statusFilter]);
 
   const statusMap: Record<ProjectStatus, { label: string; color: string }> = {
     survey: { label: 'قيد المعاينة', color: 'bg-blue-500/20 text-blue-400 border-blue-500/30' },
@@ -38,9 +57,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     const contractIls = convertToIls(Number(newProject.totalContractValue) || 0);
+    const matchedClient =
+      clients.find((c) => c.id === newProject.clientId) ||
+      clients.find((c) => c.name.trim().toLowerCase() === newProject.clientName.trim().toLowerCase());
     const created: Project = {
       id: `proj-${Date.now()}`,
-      clientId: `cli-${Date.now()}`,
+      clientId: matchedClient?.id || `cli-${Date.now()}`,
       clientName: newProject.clientName,
       clientPhone: newProject.clientPhone,
       clientAddress: newProject.clientAddress,
@@ -62,6 +84,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
     onAddProject(created);
     setIsNewModalOpen(false);
     setNewProject({
+      clientId: '',
       clientName: '',
       clientPhone: '',
       clientAddress: '',
@@ -94,9 +117,35 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
         </button>
       </div>
 
+      {/* Search & Status Filter */}
+      <div className="flex flex-col sm:flex-row gap-3 bg-slate-900/80 p-3.5 rounded-2xl border border-slate-800">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="بحث باسم المشروع، العميل، العنوان، أو المهندس..."
+            className="w-full bg-slate-950 border border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+          />
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as any)}
+          className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+        >
+          <option value="all">جميع الحالات ({projects.length})</option>
+          <option value="survey">قيد المعاينة</option>
+          <option value="quotation">عرض سعر</option>
+          <option value="active">قيد التنفيذ</option>
+          <option value="installed">تم التركيب</option>
+          <option value="warranty">فترة الضمان</option>
+        </select>
+      </div>
+
       {/* Projects Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {projects.map((proj) => {
+        {filteredProjects.map((proj) => {
           const badge = statusMap[proj.status];
           const totalMaterialCost = proj.materials.reduce((sum, m) => sum + (m.quantity * m.unitCost), 0);
           const estimatedProfit = proj.totalContractValue - totalMaterialCost;
@@ -259,9 +308,28 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
                       </div>
                       <div className="text-left">
                         <span className="font-bold font-mono text-amber-400 block">{formatMoney(milestone.amount)}</span>
-                        <span className={`text-[10px] px-2 py-0.5 rounded font-medium ${milestone.status === 'paid' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}`}>
-                          {milestone.status === 'paid' ? 'تم الدفع' : 'معلق'}
-                        </span>
+                        {onToggleMilestoneStatus ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onToggleMilestoneStatus(selectedProject.id, milestone.id);
+                              setSelectedProject({
+                                ...selectedProject,
+                                milestones: selectedProject.milestones.map((m) =>
+                                  m.id === milestone.id ? { ...m, status: m.status === 'paid' ? 'pending' : 'paid' } : m
+                                ),
+                              });
+                            }}
+                            className={`text-[10px] px-2 py-0.5 rounded font-medium transition cursor-pointer ${milestone.status === 'paid' ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30' : 'bg-amber-500/20 text-amber-400 hover:bg-amber-500/30'}`}
+                            title="انقر لتبديل حالة الدفعة"
+                          >
+                            {milestone.status === 'paid' ? '✓ تم الدفع' : 'معلق (انقر للتحصيل)'}
+                          </button>
+                        ) : (
+                          <span className={`text-[10px] px-2 py-0.5 rounded font-medium ${milestone.status === 'paid' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}`}>
+                            {milestone.status === 'paid' ? 'تم الدفع' : 'معلق'}
+                          </span>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -315,6 +383,37 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
             </div>
 
             <form onSubmit={handleCreate} className="space-y-4 text-xs">
+              {clients.length > 0 && (
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">اختيار من العملاء المسجلين (اختياري)</label>
+                  <select
+                    value={newProject.clientId}
+                    onChange={(e) => {
+                      const c = clients.find((cl) => cl.id === e.target.value);
+                      if (c) {
+                        setNewProject({
+                          ...newProject,
+                          clientId: c.id,
+                          clientName: c.name,
+                          clientPhone: c.phone,
+                          clientAddress: c.address,
+                        });
+                      } else {
+                        setNewProject({ ...newProject, clientId: '' });
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  >
+                    <option value="">-- عميل جديد / إدخال يدوي --</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} {c.phone ? `(${c.phone})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-slate-300 font-medium mb-1">اسم المشروع (مثلاً: مصنع النور 50kW)</label>
                 <input
@@ -334,7 +433,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
                     type="text"
                     required
                     value={newProject.clientName}
-                    onChange={(e) => setNewProject({ ...newProject, clientName: e.target.value })}
+                    onChange={(e) => setNewProject({ ...newProject, clientName: e.target.value, clientId: '' })}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
                     placeholder="اسم العميل"
                   />

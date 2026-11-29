@@ -315,6 +315,10 @@
     padding: 0 !important;
   }
 
+  .contract-preview-stage {
+    zoom: 1 !important;
+  }
+
   .contract-a4-page {
     box-shadow: none !important;
     margin: 0 !important;

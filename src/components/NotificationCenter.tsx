@@ -10,8 +10,9 @@ import {
   AlertTriangle,
   Clock,
   RotateCcw,
+  CreditCard,
 } from 'lucide-react';
-import { MaintenanceTicket, Product, Project } from '../types';
+import { CheckRecord, MaintenanceTicket, Product, Project } from '../types';
 import { ActiveTab } from './Sidebar';
 import {
   AppNotification,
@@ -24,6 +25,7 @@ interface NotificationCenterProps {
   projects: Project[];
   products: Product[];
   tickets: MaintenanceTicket[];
+  checks?: CheckRecord[];
   onNavigateTab: (tab: ActiveTab) => void;
 }
 
@@ -34,6 +36,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   projects,
   products,
   tickets,
+  checks = [],
   onNavigateTab,
 }) => {
   const { settings } = useAppSettings();
@@ -61,8 +64,8 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   const prevIdsRef = useRef<Set<string> | null>(null);
 
   const allNotifications = useMemo(
-    () => buildSystemNotifications(projects, products, tickets, settings),
-    [projects, products, tickets, settings]
+    () => buildSystemNotifications(projects, products, tickets, settings, checks),
+    [projects, products, tickets, settings, checks]
   );
 
   const activeNotifications = useMemo(
@@ -148,6 +151,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
       project: activeNotifications.filter((n) => n.category === 'project').length,
       inventory: activeNotifications.filter((n) => n.category === 'inventory').length,
       maintenance: activeNotifications.filter((n) => n.category === 'maintenance').length,
+      check: activeNotifications.filter((n) => n.category === 'check').length,
     }),
     [activeNotifications]
   );
@@ -185,6 +189,8 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         return <Package className="w-4 h-4 text-amber-400 shrink-0" />;
       case 'maintenance':
         return <Wrench className="w-4 h-4 text-purple-400 shrink-0" />;
+      case 'check':
+        return <CreditCard className="w-4 h-4 text-emerald-400 shrink-0" />;
     }
   };
 
@@ -281,6 +287,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                   { id: 'project', label: 'المشاريع', count: categoryCounts.project },
                   { id: 'inventory', label: 'المخزون', count: categoryCounts.inventory },
                   { id: 'maintenance', label: 'الصيانة', count: categoryCounts.maintenance },
+                  { id: 'check', label: 'الشيكات', count: categoryCounts.check },
                 ] as const
               ).map((tab) => (
                 <button

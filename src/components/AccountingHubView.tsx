@@ -1,5 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { Currency, ExpenseRecord, JournalEntry, Partner, TechnicianPayroll } from '../types';
+import {
+  CheckRecord,
+  Client,
+  Currency,
+  DailySale,
+  ExpenseRecord,
+  Invoice,
+  JournalEntry,
+  Partner,
+  PartnerMovement,
+  Product,
+  Supplier,
+  TechnicianPayroll,
+} from '../types';
 import { FinancialsView } from './FinancialsView';
 import { DailyExpensesView } from './DailyExpensesView';
 import { PayrollView } from './PayrollView';
@@ -14,6 +27,13 @@ interface AccountingHubViewProps {
   payrolls: TechnicianPayroll[];
   currencies: Currency[];
   partners?: Partner[];
+  clients?: Client[];
+  suppliers?: Supplier[];
+  products?: Product[];
+  dailySales?: DailySale[];
+  invoices?: Invoice[];
+  checks?: CheckRecord[];
+  partnerMovements?: PartnerMovement[];
   onAddJournalEntry: (entry: JournalEntry) => void;
   onAddExpense: (exp: ExpenseRecord) => void;
   onAddPayroll: (pay: TechnicianPayroll) => void;
@@ -21,6 +41,7 @@ interface AccountingHubViewProps {
   onAddCurrency: (cur: Currency) => void;
   onUpdateCurrency: (cur: Currency) => void;
   initialSubTab?: AccountingSubTab;
+  navNonce?: number;
 }
 
 export const AccountingHubView: React.FC<AccountingHubViewProps> = ({
@@ -29,6 +50,13 @@ export const AccountingHubView: React.FC<AccountingHubViewProps> = ({
   payrolls,
   currencies,
   partners = [],
+  clients = [],
+  suppliers = [],
+  products = [],
+  dailySales = [],
+  invoices = [],
+  checks = [],
+  partnerMovements = [],
   onAddJournalEntry,
   onAddExpense,
   onAddPayroll,
@@ -36,12 +64,13 @@ export const AccountingHubView: React.FC<AccountingHubViewProps> = ({
   onAddCurrency,
   onUpdateCurrency,
   initialSubTab = 'ledger',
+  navNonce = 0,
 }) => {
   const [subTab, setSubTab] = useState<AccountingSubTab>(initialSubTab);
 
   useEffect(() => {
     setSubTab(initialSubTab);
-  }, [initialSubTab]);
+  }, [initialSubTab, navNonce]);
 
   const tabs: { id: AccountingSubTab; label: string; count?: number; icon: React.FC<{ className?: string }> }[] = [
     { id: 'ledger', label: 'قيود اليومية وشجرة الحسابات', count: journalEntries.length, icon: Landmark },
@@ -84,7 +113,20 @@ export const AccountingHubView: React.FC<AccountingHubViewProps> = ({
       </div>
 
       {subTab === 'ledger' && (
-        <FinancialsView journalEntries={journalEntries} onAddJournalEntry={onAddJournalEntry} />
+        <FinancialsView
+          journalEntries={journalEntries}
+          clients={clients}
+          suppliers={suppliers}
+          products={products}
+          dailySales={dailySales}
+          invoices={invoices}
+          expenses={expenses}
+          payrolls={payrolls}
+          checks={checks}
+          partners={partners}
+          partnerMovements={partnerMovements}
+          onAddJournalEntry={onAddJournalEntry}
+        />
       )}
       {subTab === 'expenses' && (
         <DailyExpensesView expenses={expenses} partners={partners} onAddExpense={onAddExpense} />

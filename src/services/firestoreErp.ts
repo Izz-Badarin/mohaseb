@@ -1,0 +1,341 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  where,
+} from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { AppSettings } from '../types';
+
+export type ErpCollectionName =
+  | 'projects'
+  | 'products'
+  | 'clients'
+  | 'suppliers'
+  | 'invoices'
+  | 'dailySales'
+  | 'expenses'
+  | 'checks'
+  | 'payrolls'
+  | 'tickets'
+  | 'solarSystems'
+  | 'currencies'
+  | 'partners'
+  | 'partnerMovements'
+  | 'journalEntries'
+  | 'savedContracts'
+  | 'contractCatalog';
+
+const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
+  projects: [
+    'id', 'clientId', 'clientName', 'clientPhone', 'clientAddress', 'gpsLocation',
+    'projectName', 'status', 'totalContractValue', 'startDate', 'endDate',
+    'assignedEngineer', 'materials', 'milestones', 'sitePhotos', 'notes',
+    'stockDeducted', 'cogsJournalId',
+  ],
+  products: [
+    'id', 'name', 'category', 'brand', 'model', 'costPrice', 'sellingPrice',
+    'stockQty', 'minLimit', 'unit', 'serialNumbers', 'supplierName',
+    'supplierPrice', 'imageUrl', 'specs', 'sku',
+  ],
+  clients: ['id', 'name', 'phone', 'email', 'address', 'balance', 'clientType'],
+  suppliers: [
+    'id', 'name', 'companyName', 'contactPerson', 'phone', 'email', 'balance',
+    'country', 'paymentTerm', 'paymentDays', 'transactions',
+  ],
+  invoices: [
+    'id', 'invoiceNumber', 'projectId', 'clientId', 'clientName', 'issueDate',
+    'dueDate', 'subTotal', 'taxAmount', 'totalAmount', 'status', 'paidJournalId', 'items',
+  ],
+  dailySales: [
+    'id', 'date', 'invoiceNumber', 'clientId', 'clientName', 'projectName',
+    'amount', 'tax', 'paymentMethod', 'status', 'salesRep', 'collectedTo',
+  ],
+  expenses: [
+    'id', 'date', 'category', 'amount', 'description', 'paymentMethod',
+    'recordedBy', 'paidSource', 'paidByPartnerId', 'paidByPartnerName',
+  ],
+  checks: [
+    'id', 'checkNumber', 'bankName', 'amount', 'dueDate', 'drawerName',
+    'clientId', 'supplierId', 'settledJournalId', 'type', 'status', 'notes',
+  ],
+  payrolls: ['id', 'technicianName', 'projectName', 'amount', 'date', 'status'],
+  tickets: [
+    'id', 'clientName', 'clientPhone', 'systemInfo', 'issueDescription',
+    'status', 'priority', 'date', 'technician', 'projectId', 'productId',
+    'serialNumber', 'warrantyEndDate',
+  ],
+  solarSystems: [
+    'id', 'name', 'capacityKW', 'price', 'description', 'components',
+    'warrantyYears', 'targetAudience',
+  ],
+  currencies: ['id', 'code', 'name', 'symbol', 'rateToUSD'],
+  partners: ['id', 'name', 'role', 'sharePercentage', 'investedCapital', 'phone', 'notes'],
+  partnerMovements: [
+    'id', 'date', 'partnerId', 'partnerName', 'type', 'fundAccount',
+    'amount', 'description', 'relatedExpenseId', 'recordedBy',
+  ],
+  journalEntries: ['id', 'date', 'description', 'debitAccount', 'creditAccount', 'amount'],
+  savedContracts: ['id', 'updatedAtIso', 'state'],
+  contractCatalog: ['id', 'category', 'name', 'warranty', 'power', 'powerType', 'linkedProductId', 'suppliers'],
+};
+
+const SETTINGS_FIELDS = [
+  'companyNameAr', 'companyNameEn', 'taglineAr', 'taglineEn', 'locationAr',
+  'locationEn', 'agentsAr', 'agentsEn', 'managers', 'logoDataUrl', 'officialCurrency',
+  'ilsPerUsd', 'ilsPerJod', 'vatRate', 'displayDensity', 'allowUncappedInputs',
+  'showPriceWarnings', 'showEngineeringWarnings', 'convertDisplayByRate',
+];
+
+interface DocMeta {
+  ownerId: string;
+  createdAt: Timestamp;
+}
+
+const docMetaCache = new Map<string, DocMeta>();
+
+export function sanitizeId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
+  return cleaned || `doc-${Date.now()}`;
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((v) => stripUndefinedDeep(v)) as unknown as T;
+  }
+  if (value && typeof value === 'object' && !(value instanceof Timestamp)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function sanitizeEntityForRules(
+  collectionName: ErpCollectionName,
+  rawItem: Record<string, any>
+): Record<string, any> {
+  const allowed = ALLOWED_FIELDS[collectionName];
+  const out: Record<string, any> = {};
+
+  for (const key of allowed) {
+    if (key in rawItem && rawItem[key] !== undefined) {
+      out[key] = stripUndefinedDeep(rawItem[key]);
+    }
+  }
+
+  // Handle SavedContract updatedAt -> updatedAtIso mapping cleanly
+  if (collectionName === 'savedContracts' && rawItem.updatedAt && !out.updatedAtIso) {
+    out.updatedAtIso = String(rawItem.updatedAt).slice(0, 64);
+  }
+  if (collectionName === 'currencies' && !out.id && out.code) {
+    out.id = sanitizeId(String(out.code));
+  }
+
+  const id = sanitizeId(String(out.id || rawItem.id || `doc-${Date.now()}`));
+  out.id = id;
+
+  // Enforce string/array bounds matching firebase-blueprint.json & firestore.rules
+  const capStr = (field: string, max: number) => {
+    if (typeof out[field] === 'string') out[field] = out[field].slice(0, max);
+  };
+
+  capStr('clientName', 160);
+  capStr('name', 200);
+  capStr('projectName', 200);
+  capStr('description', 400);
+  capStr('notes', collectionName === 'projects' ? 2000 : 400);
+  capStr('issueDescription', 1000);
+  capStr('imageUrl', 190000);
+  capStr('specs', 500);
+
+  if (Array.isArray(out.materials)) out.materials = out.materials.slice(0, 100);
+  if (Array.isArray(out.milestones)) out.milestones = out.milestones.slice(0, 50);
+  if (Array.isArray(out.sitePhotos)) out.sitePhotos = out.sitePhotos.slice(0, 30);
+  if (Array.isArray(out.serialNumbers)) out.serialNumbers = out.serialNumbers.slice(0, 500);
+  if (Array.isArray(out.transactions)) out.transactions = out.transactions.slice(0, 200);
+  if (Array.isArray(out.items)) out.items = out.items.slice(0, 100);
+  if (Array.isArray(out.components)) out.components = out.components.slice(0, 30);
+  if (Array.isArray(out.suppliers)) out.suppliers = out.suppliers.slice(0, 20);
+
+  return out;
+}
+
+export function subscribeWorkspaceCollection<T>(
+  collectionName: ErpCollectionName,
+  workspaceId: string,
+  onData: (items: T[]) => void
+): () => void {
+  const q = query(collection(db, collectionName), where('workspaceId', '==', workspaceId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: T[] = [];
+      snapshot.docs.forEach((d) => {
+        const data = d.data() as Record<string, any>;
+        const cacheKey = `${collectionName}/${d.id}`;
+        if (data.ownerId && data.createdAt instanceof Timestamp) {
+          docMetaCache.set(cacheKey, {
+            ownerId: data.ownerId,
+            createdAt: data.createdAt,
+          });
+        }
+        const cleaned = { ...data };
+        delete cleaned.workspaceId;
+        delete cleaned.ownerId;
+        delete cleaned.createdAt;
+        if (collectionName === 'savedContracts') {
+          cleaned.updatedAt = cleaned.updatedAtIso || new Date().toISOString();
+          delete cleaned.updatedAtIso;
+        } else {
+          delete cleaned.updatedAt;
+        }
+        items.push(cleaned as T);
+      });
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, collectionName);
+    }
+  );
+}
+
+export async function upsertErpDoc(
+  collectionName: ErpCollectionName,
+  workspaceId: string,
+  item: Record<string, any>
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+
+  const sanitized = sanitizeEntityForRules(collectionName, item);
+  const docId = sanitized.id;
+  const cacheKey = `${collectionName}/${docId}`;
+  const meta = docMetaCache.get(cacheKey);
+  const docRef = doc(db, collectionName, docId);
+
+  const payload = {
+    ...sanitized,
+    workspaceId,
+    ownerId: meta?.ownerId || uid,
+    createdAt: meta?.createdAt || serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(docRef, payload);
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      meta ? OperationType.UPDATE : OperationType.CREATE,
+      `${collectionName}/${docId}`
+    );
+  }
+}
+
+export async function deleteErpDoc(collectionName: ErpCollectionName, id: string): Promise<void> {
+  const docId = sanitizeId(id);
+  const docRef = doc(db, collectionName, docId);
+  try {
+    await deleteDoc(docRef);
+    docMetaCache.delete(`${collectionName}/${docId}`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${docId}`);
+  }
+}
+
+export function subscribeWorkspaceSettings(
+  workspaceId: string,
+  onData: (settings: Partial<AppSettings>) => void
+): () => void {
+  const ref = doc(db, 'appSettings', workspaceId);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, any>;
+      if (data.ownerId && data.createdAt instanceof Timestamp) {
+        docMetaCache.set(`appSettings/${workspaceId}`, {
+          ownerId: data.ownerId,
+          createdAt: data.createdAt,
+        });
+      }
+      const next: Partial<AppSettings> = {};
+      for (const k of SETTINGS_FIELDS) {
+        if (k in data && data[k] !== undefined) {
+          (next as Record<string, any>)[k] = data[k];
+        }
+      }
+      onData(next);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, `appSettings/${workspaceId}`);
+    }
+  );
+}
+
+export async function saveWorkspaceSettings(
+  workspaceId: string,
+  settings: AppSettings
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const cacheKey = `appSettings/${workspaceId}`;
+  const meta = docMetaCache.get(cacheKey);
+  const clean: Record<string, any> = {};
+  for (const k of SETTINGS_FIELDS) {
+    const val = (settings as unknown as Record<string, any>)[k];
+    if (val !== undefined) clean[k] = stripUndefinedDeep(val);
+  }
+  if (typeof clean.logoDataUrl === 'string') {
+    clean.logoDataUrl = clean.logoDataUrl.slice(0, 190000);
+  }
+  if (Array.isArray(clean.managers)) {
+    clean.managers = clean.managers.slice(0, 20);
+  }
+
+  try {
+    await setDoc(doc(db, 'appSettings', workspaceId), {
+      ...clean,
+      workspaceId,
+      ownerId: meta?.ownerId || uid,
+      createdAt: meta?.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `appSettings/${workspaceId}`);
+  }
+}
+
+export async function checkWorkspaceHasData(workspaceId: string): Promise<boolean> {
+  try {
+    const q = query(collection(db, 'products'), where('workspaceId', '==', workspaceId));
+    const snap = await getDocs(q);
+    return !snap.empty;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'products');
+  }
+}
+
+export async function pushCollectionDataset(
+  collectionName: ErpCollectionName,
+  workspaceId: string,
+  items: Record<string, any>[]
+): Promise<number> {
+  let count = 0;
+  for (const item of items) {
+    await upsertErpDoc(collectionName, workspaceId, item);
+    count += 1;
+  }
+  return count;
+}

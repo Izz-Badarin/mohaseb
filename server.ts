@@ -63,7 +63,13 @@ async function startServer() {
         return;
       }
 
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const rawName =
+        typeof req.body?.name === 'string'
+          ? req.body.name
+          : typeof req.body?.productName === 'string'
+            ? req.body.productName
+            : '';
+      const name = rawName.trim();
       const category = typeof req.body?.category === 'string' ? req.body.category.trim() : 'solar equipment';
       const brand = typeof req.body?.brand === 'string' ? req.body.brand.trim() : '';
       const model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';

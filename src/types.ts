@@ -78,6 +78,16 @@ export interface Client {
   clientType: 'residential' | 'commercial' | 'industrial';
 }
 
+export interface SupplierTransactionItem {
+  productId?: string;
+  catalogId?: string;
+  name: string;
+  qty: number;
+  unitCost: number;
+}
+
+export type SupplierPaymentMethod = 'cash' | 'bank_transfer' | 'cheque' | 'credit';
+
 export interface SupplierTransaction {
   id: string;
   supplierId: string;
@@ -86,6 +96,27 @@ export interface SupplierTransaction {
   description: string;
   amount: number;
   referenceNumber: string;
+  paymentMethod?: SupplierPaymentMethod;
+  checkNumber?: string;
+  dueDate?: string;
+  bankName?: string;
+  items?: SupplierTransactionItem[];
+  stockUpdated?: boolean;
+}
+
+export interface SupplierOperationPayload {
+  supplierId: string;
+  date: string;
+  type: 'purchase' | 'payment' | 'return';
+  referenceNumber: string;
+  description: string;
+  amountIls: number;
+  paymentMethod: SupplierPaymentMethod;
+  checkNumber?: string;
+  dueDate?: string;
+  bankName?: string;
+  items?: SupplierTransactionItem[];
+  updateWarehouseStock?: boolean;
 }
 
 export type PaymentTermType = 'cash' | 'cheque' | 'credit';
@@ -121,6 +152,7 @@ export interface DailySale {
   id: string;
   date: string;
   invoiceNumber: string;
+  clientId?: string;
   clientName: string;
   projectName: string;
   amount: number;
@@ -152,6 +184,10 @@ export interface MaintenanceTicket {
   priority: 'normal' | 'urgent';
   date: string;
   technician: string;
+  projectId?: string;
+  productId?: string;
+  serialNumber?: string;
+  warrantyEndDate?: string;
 }
 
 export interface TechnicianPayroll {
@@ -170,6 +206,9 @@ export interface CheckRecord {
   amount: number;
   dueDate: string;
   drawerName: string;
+  clientId?: string;
+  supplierId?: string;
+  settledJournalId?: string;
   type: 'incoming' | 'outgoing';
   status: 'pending' | 'cleared' | 'bounced';
   notes?: string;
@@ -234,12 +273,15 @@ export interface Project {
   milestones: PaymentMilestone[];
   sitePhotos: string[];
   notes: string;
+  stockDeducted?: boolean;
+  cogsJournalId?: string;
 }
 
 export interface Invoice {
   id: string;
   invoiceNumber: string;
   projectId?: string;
+  clientId?: string;
   clientName: string;
   issueDate: string;
   dueDate: string;
@@ -247,6 +289,7 @@ export interface Invoice {
   taxAmount: number;
   totalAmount: number;
   status: 'unpaid' | 'partial' | 'paid';
+  paidJournalId?: string;
   items: { description: string; qty: number; price: number; total: number }[];
 }
 
@@ -278,6 +321,7 @@ export interface ContractEquipmentItem {
   warranty: string;
   power: number;
   powerType: PowerType;
+  linkedProductId?: string;
   suppliers: ContractEquipmentSupplier[];
 }
 
@@ -312,6 +356,11 @@ export interface ContractState {
   maintStart: string;
   maintEnd: string;
   maintRenew: string;
+  installationDate?: string;
+  freeMaintMonths?: number;
+  linkedInstallContract?: string;
+  annualMaintFee?: number;
+  isCompanionMaintenance?: boolean;
   contractTotal: number;
   taxMode: 'inclusive' | 'exclusive';
   downPayment: number;
@@ -355,3 +404,26 @@ export interface SavedContract {
   updatedAt: string;
   state: ContractState;
 }
+
+export type UserRole = 'admin' | 'partner' | 'engineer' | 'accountant' | 'pending';
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  role: UserRole;
+  workspaceId: string;
+}
+
+export interface QuotationContractDraft {
+  clientId?: string;
+  clientName: string;
+  clientPhone?: string;
+  clientAddress?: string;
+  projectName: string;
+  totalAmountIls: number;
+  items: QuotationItem[];
+  nonce: number;
+}
+

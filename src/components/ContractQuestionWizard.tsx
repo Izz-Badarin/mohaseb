@@ -97,6 +97,24 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
   const [step, setStep] = useState<number>(1);
 
   // Card 1: Contract Type & Client
+  const addMonthsIso = (baseIso: string, monthsToAdd: number): string => {
+    const parts = baseIso.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return baseIso;
+    const targetMonthIndex = parts[1] - 1 + monthsToAdd;
+    const targetYear = parts[0] + Math.floor(targetMonthIndex / 12);
+    const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
+    const lastDayOfTargetMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+    const clampedDay = Math.min(parts[2], lastDayOfTargetMonth);
+    return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+  };
+
+  const addDaysIso = (baseIso: string, daysToAdd: number): string => {
+    const parts = baseIso.split('-').map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return baseIso;
+    const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + daysToAdd));
+    return d.toISOString().split('T')[0];
+  };
+
   const [contractType, setContractType] = useState<ContractType>('turnkey');
   const [clientName, setClientName] = useState('');
   const [clientId, setClientId] = useState('');
@@ -116,7 +134,10 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
   const [batteryOption, setBatteryOption] = useState<BatteryOption>('32kwh');
   const [includeWind, setIncludeWind] = useState<boolean>(false);
   const [includeProtectionAndMounting, setIncludeProtectionAndMounting] = useState<boolean>(true);
-  const [visitsPerYear, setVisitsPerYear] = useState<number>(6);
+  const [visitsPerYear, setVisitsPerYear] = useState<number>(4);
+  const [isCompanionMaintenance, setIsCompanionMaintenance] = useState<boolean>(true);
+  const [freeMaintMonths, setFreeMaintMonths] = useState<number>(6);
+  const [linkedInstallContract, setLinkedInstallContract] = useState<string>('');
 
   // Card 4: Auto-built Items
   const [selectedItems, setSelectedItems] = useState<ContractSelectedItem[]>([]);
@@ -230,12 +251,12 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       }
     }
 
-    // 5. Protection & Mounting
+    // 5. Protection & Mounting (no mounting structures for supply-only contracts)
     if (includeProtectionAndMounting) {
       const protItems = catalog.filter(
         (c) =>
           c.category.includes('قواطع') ||
-          (mountingSurface !== 'supply_only' && c.category.includes('هياكل'))
+          (contractType !== 'supply' && mountingSurface !== 'supply_only' && c.category.includes('هياكل'))
       );
       protItems.forEach((pItem) => {
         built.push({
@@ -398,7 +419,16 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
   const handleFinishAndBuild = (e: React.FormEvent) => {
     e.preventDefault();
     const finalItems = selectedItems.length > 0 ? selectedItems : [];
-    const needsSummary = `${SITE_LABELS[siteType]} • الهدف: ${PRIORITY_NEED_LABELS[priorityNeed]} • التثبيت: ${MOUNTING_SURFACE_LABELS[mountingSurface]} (${phaseType === '3p' ? '3 فاز' : '1 فاز'})`;
+    const needsSummary =
+      contractType === 'supply'
+        ? `${SITE_LABELS[siteType]} • توريد معدات فقط (بدون تركيب) (${phaseType === '3p' ? '3 فاز' : '1 فاز'})`
+        : `${SITE_LABELS[siteType]} • الهدف: ${PRIORITY_NEED_LABELS[priorityNeed]} • التثبيت: ${MOUNTING_SURFACE_LABELS[mountingSurface]} (${phaseType === '3p' ? '3 فاز' : '1 فاز'})`;
+
+    const effectiveFreeMonths =
+      contractType === 'turnkey' ? 6 : contractType === 'maintenance' && isCompanionMaintenance ? Math.max(0, freeMaintMonths) : 0;
+    const paidMaintStart = addMonthsIso(contractDate, effectiveFreeMonths);
+    const paidMaintEnd = addMonthsIso(paidMaintStart, 12);
+    const paidMaintRenew = addDaysIso(paidMaintEnd, -30);
 
     const builtState: ContractState = {
       contractType,
@@ -412,16 +442,24 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       clientPhone: clientPhone.trim() || '0590000000',
       clientAddress: clientAddress.trim() || 'الخليل - فلسطين',
       visitsPerYear,
-      maintStart: contractDate,
-      maintEnd: `${Number(contractDate.slice(0, 4)) + 1}${contractDate.slice(4)}`,
-      maintRenew: `${Number(contractDate.slice(0, 4)) + 1}-11-01`,
+      installationDate: contractDate,
+      freeMaintMonths: effectiveFreeMonths,
+      isCompanionMaintenance: contractType === 'turnkey' ? true : isCompanionMaintenance,
+      linkedInstallContract: linkedInstallContract.trim(),
+      annualMaintFee: 1800,
+      maintStart: paidMaintStart,
+      maintEnd: paidMaintEnd,
+      maintRenew: paidMaintRenew,
       contractTotal: Number(contractTotal) || 0,
       taxMode,
       downPayment: Number(downPayment) || 0,
       installmentsCount: Math.max(0, Number(installmentsCount) || 0),
       paymentNotes: `${paymentNotes}`,
-      executionDays: Math.max(1, Number(executionDays) || 10),
-      warrantySummary: `ضمان شامل على الأعمال والتشغيل لمدة (${warrantyYears}) سنوات، إضافة للكفالات المصنعية الموضحة بملحق (1).`,
+      executionDays: contractType === 'supply' ? undefined : Math.max(1, Number(executionDays) || 10),
+      warrantySummary:
+        contractType === 'supply'
+          ? 'كفالات مصنعية أصلية حسب ملحق (1) عند التركيب وفق الأصول الفنية ومعايير التأريض.'
+          : `ضمان تركيب وتشغيل (${warrantyYears}) سنوات + 6 شهور صيانة مجانية من التشغيل، إضافة للكفالات المصنعية بملحق (1).`,
       customTerms: customTerms.trim(),
       clientNeedsSummary: needsSummary,
       selectedItems: finalItems,
@@ -572,23 +610,30 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                   {
                     id: 'turnkey' as ContractType,
                     title: 'عقد توريد وتركيب وتشغيل شامل',
-                    desc: 'شامل المعدات، التركيب، البرمجة، المتابعة 3 شهور، وملحق المواصفات (12 مادة).',
+                    desc: 'شامل المعدات والتركيب والتشغيل، مع 6 شهور صيانة مجانية ثم عقد صيانة سنوي ملازم (13 مادة).',
                   },
                   {
                     id: 'supply' as ContractType,
-                    title: 'عقد شراء وتوريد معدات فقط',
-                    desc: 'بيع وتوريد المعدات مع احتفاظ البائع بالملكية حتى تمام السداد (8 مواد قانونية).',
+                    title: 'عقد شراء وتوريد فقط (بدون تركيب)',
+                    desc: 'بيع وتوريد معدات بدون تركيب أو أجور عمالة، مع حفظ الملكية وفق القانون الفلسطيني (9 مواد).',
                   },
                   {
                     id: 'maintenance' as ContractType,
-                    title: 'عقد صيانة دورية ووقائية',
-                    desc: 'زيارات فحص مجدولة، Check List، وتحديث برمجيات العاكس والبطاريات.',
+                    title: 'عقد صيانة دورية سنوي',
+                    desc: 'عقد ملازم لعقد التركيب (أول 6 شهور مجانية ثم سنوي مدفوع) أو عقد صيانة مستقل (9 مواد).',
                   },
                 ].map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setContractType(opt.id)}
+                    onClick={() => {
+                      setContractType(opt.id);
+                      if (opt.id === 'supply') {
+                        setMountingSurface('supply_only');
+                      } else if (mountingSurface === 'supply_only') {
+                        setMountingSurface('concrete_roof');
+                      }
+                    }}
                     className={`p-4 rounded-2xl border-2 text-right transition space-y-1.5 ${
                       contractType === opt.id
                         ? 'bg-amber-500/15 border-amber-500 text-white shadow-lg'
@@ -941,15 +986,73 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
             </div>
 
             {contractType === 'maintenance' && (
-              <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <span className="font-bold text-amber-300">عدد زيارات الصيانة الدورية السنوية المشمولة بالعقد:</span>
-                <input
-                  type="number"
-                  step="any"
-                  value={visitsPerYear}
-                  onChange={(e) => setVisitsPerYear(Number(e.target.value))}
-                  className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-center font-mono"
-                />
+              <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-amber-300">إعدادات الصيانة الملازمة للتركيب (أول 6 شهور مجانية):</span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCompanionMaintenance(true);
+                        setFreeMaintMonths(6);
+                      }}
+                      className={`px-3 py-1 rounded-lg font-bold transition ${
+                        isCompanionMaintenance ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      ملازم لعقد تركيب (6 شهور مجانية)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCompanionMaintenance(false);
+                        setFreeMaintMonths(0);
+                      }}
+                      className={`px-3 py-1 rounded-lg font-bold transition ${
+                        !isCompanionMaintenance ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      عقد صيانة سنوي مستقل
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-slate-400 mb-1">عدد الزيارات السنوية:</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={visitsPerYear}
+                      onChange={(e) => setVisitsPerYear(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-center font-mono"
+                    />
+                  </div>
+                  {isCompanionMaintenance && (
+                    <>
+                      <div>
+                        <label className="block text-slate-400 mb-1">شهور الصيانة المجانية:</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={freeMaintMonths}
+                          onChange={(e) => setFreeMaintMonths(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-center font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">رقم عقد التركيب الملازم:</label>
+                        <input
+                          type="text"
+                          value={linkedInstallContract}
+                          onChange={(e) => setLinkedInstallContract(e.target.value)}
+                          placeholder="مثال: RW-2026-101"
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white font-mono"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             )}
           </div>

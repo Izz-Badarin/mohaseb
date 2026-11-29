@@ -1,17 +1,40 @@
 import React, { useState } from 'react';
-import { MaintenanceTicket } from '../types';
-import { Wrench, Plus, Phone, Calendar, UserCheck, ShieldCheck, X, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { MaintenanceTicket, Product, Project } from '../types';
+import { Wrench, Plus, Phone, Calendar, UserCheck, ShieldCheck, X, AlertTriangle, Barcode } from 'lucide-react';
 
 interface MaintenanceViewProps {
   tickets: MaintenanceTicket[];
+  projects?: Project[];
+  products?: Product[];
   onAddTicket: (ticket: MaintenanceTicket) => void;
   onUpdateStatus: (ticketId: string, status: MaintenanceTicket['status']) => void;
 }
 
-export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAddTicket, onUpdateStatus }) => {
+function addYearsIso(dateStr: string, years = 5): string {
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) {
+    const d = new Date();
+    d.setFullYear(d.getFullYear() + years);
+    return d.toISOString().split('T')[0];
+  }
+  const d = new Date(parts[0] + years, parts[1] - 1, parts[2]);
+  return d.toISOString().split('T')[0];
+}
+
+export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
+  tickets,
+  projects = [],
+  products = [],
+  onAddTicket,
+  onUpdateStatus,
+}) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [newTkt, setNewTkt] = useState({
+    projectId: '',
+    productId: '',
+    serialNumber: '',
+    warrantyEndDate: '',
     clientName: '',
     clientPhone: '',
     systemInfo: '',
@@ -19,6 +42,28 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
     priority: 'normal' as 'normal' | 'urgent',
     technician: 'م. مالك حريبات'
   });
+
+  const selectedProduct = products.find((p) => p.id === newTkt.productId);
+
+  const handleSelectProject = (projectId: string) => {
+    const proj = projects.find((p) => p.id === projectId);
+    if (!proj) {
+      setNewTkt((prev) => ({ ...prev, projectId: '' }));
+      return;
+    }
+    const firstProdId = proj.materials[0]?.productId || '';
+    const firstProd = products.find((p) => p.id === firstProdId);
+    setNewTkt((prev) => ({
+      ...prev,
+      projectId: proj.id,
+      clientName: proj.clientName,
+      clientPhone: proj.clientPhone,
+      systemInfo: proj.projectName,
+      productId: firstProdId,
+      serialNumber: firstProd?.serialNumbers[0] || '',
+      warrantyEndDate: addYearsIso(proj.startDate, 5),
+    }));
+  };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -31,11 +76,19 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
       status: 'open',
       priority: newTkt.priority,
       date: new Date().toISOString().split('T')[0],
-      technician: newTkt.technician
+      technician: newTkt.technician,
+      projectId: newTkt.projectId || undefined,
+      productId: newTkt.productId || undefined,
+      serialNumber: newTkt.serialNumber.trim() || undefined,
+      warrantyEndDate: newTkt.warrantyEndDate || undefined,
     };
     onAddTicket(tkt);
     setIsModalOpen(false);
     setNewTkt({
+      projectId: '',
+      productId: '',
+      serialNumber: '',
+      warrantyEndDate: '',
       clientName: '',
       clientPhone: '',
       systemInfo: '',
@@ -45,6 +98,8 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
     });
   };
 
+  const todayIso = new Date().toISOString().split('T')[0];
+
   return (
     <div className="space-y-6">
       
@@ -53,9 +108,9 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
         <div>
           <h2 className="text-xl font-bold text-white flex items-center gap-2">
             <Wrench className="w-6 h-6 text-amber-400" />
-            نظام الصيانة الدورية وتذاكر الأعطال (Maintenance & Support Tickets)
+            نظام الصيانة الدورية وتذاكر الأعطال والضمان (Maintenance & Warranty)
           </h2>
-          <p className="text-xs text-slate-400 mt-1">متابعة بلاغات الصيانة، ضمانات المنظومات المركبة، وجدولة زيارات الفنيين الدورية للعملاء.</p>
+          <p className="text-xs text-slate-400 mt-1">متابعة بلاغات الصيانة، ربط الأرقام التسلسلية بالمشاريع، والتحقق الفوري من سريان الضمان.</p>
         </div>
         <button
           onClick={() => setIsModalOpen(true)}
@@ -79,6 +134,8 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
             tkt.status === 'resolved' ? 'تمت الصيانة والحل' :
             tkt.status === 'in_progress' ? 'قيد المعالجة' : 'تذكرة جديدة مفتوحة';
 
+          const isUnderWarranty = tkt.warrantyEndDate ? tkt.warrantyEndDate >= todayIso : false;
+
           return (
             <div key={tkt.id} className="bg-slate-900/90 rounded-2xl border border-slate-800 p-5 shadow-lg flex flex-col justify-between hover:border-amber-500/40 transition">
               <div className="space-y-3">
@@ -97,6 +154,28 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
                   <h3 className="font-bold text-white text-base">{tkt.clientName}</h3>
                   <p className="text-xs text-amber-400 font-medium mt-0.5">{tkt.systemInfo}</p>
                 </div>
+
+                {(tkt.serialNumber || tkt.warrantyEndDate) && (
+                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    {tkt.serialNumber && (
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-700 text-amber-300 font-mono flex items-center gap-1">
+                        <Barcode className="w-3 h-3" /> {tkt.serialNumber}
+                      </span>
+                    )}
+                    {tkt.warrantyEndDate && (
+                      <span
+                        className={`px-2 py-0.5 rounded-lg border font-semibold flex items-center gap-1 ${
+                          isUnderWarranty
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                            : 'bg-red-500/15 border-red-500/30 text-red-400'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3 h-3" />
+                        {isUnderWarranty ? `ضمان ساري حتى ${tkt.warrantyEndDate}` : `انتهى الضمان (${tkt.warrantyEndDate})`}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <p className="text-xs text-slate-300 bg-slate-950/60 p-3 rounded-xl border border-slate-800 leading-relaxed">
                   {tkt.issueDescription}
@@ -128,14 +207,34 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
 
       {/* Add Ticket Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-md w-full shadow-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-lg w-full shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-lg font-bold text-white">فتح تذكرة صيانة أو دعم فني</h3>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white">✕</button>
+              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
             <form onSubmit={handleCreate} className="space-y-3 text-xs">
+              {projects.length > 0 && (
+                <div>
+                  <label className="block text-amber-400 font-bold mb-1">ربط بمشروع مسجل (تعبئة تلقائية)</label>
+                  <select
+                    value={newTkt.projectId}
+                    onChange={(e) => handleSelectProject(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="">-- تذكرة عامة / إدخال يدوي --</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.projectName} ({p.clientName})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">اسم العميل</label>
@@ -172,6 +271,67 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
                   placeholder="مثال: منظومة 12kW - Deye + Jinko 720W"
                 />
               </div>
+
+              {products.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+                  <div>
+                    <label className="block text-slate-300 font-medium mb-1">الصنف المرتبط</label>
+                    <select
+                      value={newTkt.productId}
+                      onChange={(e) => {
+                        const prod = products.find((p) => p.id === e.target.value);
+                        setNewTkt({
+                          ...newTkt,
+                          productId: e.target.value,
+                          serialNumber: prod?.serialNumbers[0] || '',
+                          warrantyEndDate: newTkt.warrantyEndDate || addYearsIso(new Date().toISOString().split('T')[0], 5),
+                        });
+                      }}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"
+                    >
+                      <option value="">-- اختياري --</option>
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-medium mb-1">الرقم التسلسلي (S/N)</label>
+                    {selectedProduct && selectedProduct.serialNumbers.length > 0 ? (
+                      <select
+                        value={newTkt.serialNumber}
+                        onChange={(e) => setNewTkt({ ...newTkt, serialNumber: e.target.value })}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono"
+                      >
+                        {selectedProduct.serialNumbers.map((sn) => (
+                          <option key={sn} value={sn}>
+                            {sn}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={newTkt.serialNumber}
+                        onChange={(e) => setNewTkt({ ...newTkt, serialNumber: e.target.value })}
+                        placeholder="SN-..."
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-medium mb-1">انتهاء الضمان</label>
+                    <input
+                      type="date"
+                      value={newTkt.warrantyEndDate}
+                      onChange={(e) => setNewTkt({ ...newTkt, warrantyEndDate: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-slate-300 font-medium mb-1">وصف العطل أو طلب الصيانة</label>
