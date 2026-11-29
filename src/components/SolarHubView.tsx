@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { motion } from 'motion/react';
 import { Product, Project, SolarSystemPackage } from '../types';
 import { SolarSystemsView } from './SolarSystemsView';
 import { CalculatorView } from './CalculatorView';
@@ -33,30 +34,42 @@ export const SolarHubView: React.FC<SolarHubViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="no-print flex flex-wrap gap-2 bg-slate-900/90 p-2 rounded-2xl border border-slate-800 shadow-lg w-fit">
+      <div className="no-print flex flex-wrap gap-1.5 bg-slate-900/90 p-1.5 rounded-2xl border border-slate-800 shadow-lg w-fit">
         <button
           type="button"
           onClick={() => setSubTab('systems')}
-          className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            subTab === 'systems'
-              ? 'bg-amber-500 text-slate-950 shadow-md'
-              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          style={subTab === 'systems' ? { color: 'var(--t-on-accent)' } : undefined}
+          className={`relative px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+            subTab === 'systems' ? '' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <Sun className="w-4 h-4" />
-          باقات الأنظمة والأسعار ({systems.length})
+          {subTab === 'systems' && (
+            <motion.span
+              layoutId="solar-subtab-pill"
+              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+              className="absolute inset-0 rounded-xl bg-amber-500 shadow-md"
+            />
+          )}
+          <Sun className="relative z-10 w-4 h-4" />
+          <span className="relative z-10 tabular-nums">باقات الأنظمة والأسعار ({systems.length})</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('calculator')}
-          className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            subTab === 'calculator'
-              ? 'bg-amber-500 text-slate-950 shadow-md'
-              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          style={subTab === 'calculator' ? { color: 'var(--t-on-accent)' } : undefined}
+          className={`relative px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+            subTab === 'calculator' ? '' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <Calculator className="w-4 h-4" />
-          الحاسبة الهندسية الذكية
+          {subTab === 'calculator' && (
+            <motion.span
+              layoutId="solar-subtab-pill"
+              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+              className="absolute inset-0 rounded-xl bg-amber-500 shadow-md"
+            />
+          )}
+          <Calculator className="relative z-10 w-4 h-4" />
+          <span className="relative z-10">الحاسبة الهندسية الذكية</span>
         </button>
       </div>
 

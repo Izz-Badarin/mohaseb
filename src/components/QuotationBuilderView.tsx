@@ -687,8 +687,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-800 print:border-slate-300 pb-4 gap-3">
             <div className="flex items-center gap-3">
-              <div className="bg-white rounded-xl p-1.5 shadow border border-slate-200">
-                <RawafidLogo variant="full" width={96} height={60} customSrc={settings.logoDataUrl || undefined} />
+              <div className="bg-white rounded-xl p-1.5 shadow border border-slate-200 shrink-0">
+                <RawafidLogo variant="full" width={92} height={62} customSrc={settings.logoDataUrl || undefined} />
               </div>
               <div>
                 <h3 className="text-xl font-bold text-white print:text-slate-950">{settings.companyNameAr}</h3>

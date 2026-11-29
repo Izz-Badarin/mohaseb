@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   initialProducts,
   initialProjects,
@@ -15,6 +16,9 @@ import {
   initialCurrencies,
   initialPartners,
   initialPartnerMovements,
+  DEFAULT_CONTRACT_CATALOG,
+  DEFAULT_CONTRACT_SUPPLIERS,
+  initialDailyGoals,
 } from './mockData';
 import {
   Project,
@@ -36,6 +40,12 @@ import {
   Currency,
   Partner,
   PartnerMovement,
+  ContractEquipmentItem,
+  ContractSupplierDirectoryItem,
+  PaymentTermType,
+  PowerType,
+  SavedContract,
+  DailyGoal,
 } from './types';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
@@ -43,6 +53,7 @@ import { DashboardView } from './components/DashboardView';
 import { ProjectsView } from './components/ProjectsView';
 import { InventoryView } from './components/InventoryView';
 import { ClientsView } from './components/ClientsView';
+import { UnifiedSuppliersView } from './components/UnifiedSuppliersView';
 import { MaintenanceView } from './components/MaintenanceView';
 import { ContractsView, ContractsSubTab, ContractPipelinePayload } from './components/ContractsView';
 import { SalesHubView, SalesSubTab } from './components/SalesHubView';
@@ -127,8 +138,7 @@ function AppContent() {
       setContractsSubTab('quotations');
       setActiveTab('contracts');
     } else if (tab === 'suppliers') {
-      setContractsSubTab('suppliers');
-      setActiveTab('contracts');
+      setActiveTab('suppliers');
     } else if (tab === 'contracts') {
       setContractsSubTab('editor');
       setActiveTab('contracts');
@@ -288,6 +298,57 @@ function AppContent() {
     return saved ? JSON.parse(saved) : initialJournalEntries;
   });
 
+  const [contractCatalog, setContractCatalog] = useState<ContractEquipmentItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('rawafid_catalog_v3');
+      return saved ? JSON.parse(saved) : DEFAULT_CONTRACT_CATALOG;
+    } catch {
+      return DEFAULT_CONTRACT_CATALOG;
+    }
+  });
+
+  const [suppliersDirectory, setSuppliersDirectory] = useState<ContractSupplierDirectoryItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('rawafid_suppliers_v1');
+      return saved ? JSON.parse(saved) : DEFAULT_CONTRACT_SUPPLIERS;
+    } catch {
+      return DEFAULT_CONTRACT_SUPPLIERS;
+    }
+  });
+
+  const [savedContracts, setSavedContracts] = useState<SavedContract[]>(() => {
+    try {
+      const saved = localStorage.getItem('rawafid_saved_contracts_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
+  const [dailyGoals, setDailyGoals] = useState<DailyGoal[]>(() => {
+    try {
+      const saved = localStorage.getItem('rawafid_daily_goals_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return initialDailyGoals;
+  });
+
+  useEffect(() => {
+    if (activeTab !== 'dashboard') return;
+    try {
+      const saved = localStorage.getItem('rawafid_saved_contracts_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) setSavedContracts(parsed);
+      }
+    } catch {}
+  }, [activeTab]);
+
   useEffect(() => {
     localStorage.setItem('rawafid_projects', JSON.stringify(projects));
   }, [projects]);
@@ -348,6 +409,57 @@ function AppContent() {
     localStorage.setItem('rawafid_journal', JSON.stringify(journalEntries));
   }, [journalEntries]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('rawafid_catalog_v3', JSON.stringify(contractCatalog));
+    } catch {}
+  }, [contractCatalog]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('rawafid_suppliers_v1', JSON.stringify(suppliersDirectory));
+    } catch {}
+  }, [suppliersDirectory]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('rawafid_daily_goals_v1', JSON.stringify(dailyGoals));
+    } catch {}
+  }, [dailyGoals]);
+
+  // Keep suppliersDirectory synchronized with ERP suppliers
+  useEffect(() => {
+    setSuppliersDirectory((prev) => {
+      const byId = new Map(prev.map((d) => [d.id, d]));
+      let changed = false;
+      suppliers.forEach((sup) => {
+        const existing = byId.get(sup.id);
+        const mapped: ContractSupplierDirectoryItem = {
+          id: sup.id,
+          name: sup.name,
+          companyName: sup.companyName || sup.name,
+          contactPerson: sup.contactPerson,
+          phone: sup.phone,
+          term: sup.paymentTerm || 'credit',
+          days: sup.paymentDays ?? 30,
+        };
+        if (
+          !existing ||
+          existing.name !== mapped.name ||
+          existing.companyName !== mapped.companyName ||
+          existing.contactPerson !== mapped.contactPerson ||
+          existing.phone !== mapped.phone ||
+          existing.term !== mapped.term ||
+          existing.days !== mapped.days
+        ) {
+          byId.set(sup.id, mapped);
+          changed = true;
+        }
+      });
+      return changed ? Array.from(byId.values()) : prev;
+    });
+  }, [suppliers]);
+
   const syncUpsert = (col: ErpCollectionName, item: Record<string, any>) => {
     if (canSyncCloud && profile?.workspaceId) {
       void upsertErpDoc(col, profile.workspaceId, item);
@@ -386,6 +498,7 @@ function AppContent() {
     uploadedCount += await pushCollectionDataset('partners', wsId, partners);
     uploadedCount += await pushCollectionDataset('partnerMovements', wsId, partnerMovements);
     uploadedCount += await pushCollectionDataset('journalEntries', wsId, journalEntries);
+    uploadedCount += await pushCollectionDataset('contractCatalog', wsId, contractCatalog);
     await saveWorkspaceSettings(wsId, settings);
 
     return { uploadedCount };
@@ -469,6 +582,14 @@ function AppContent() {
       }),
       subscribeWorkspaceCollection<JournalEntry>('journalEntries', wsId, (items) => {
         if (items.length > 0 || initialSyncSettled) setJournalEntries(items);
+      }),
+      subscribeWorkspaceCollection<ContractEquipmentItem>('contractCatalog', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) setContractCatalog(items);
+      }),
+      subscribeWorkspaceCollection<SavedContract>('savedContracts', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) {
+          setSavedContracts(items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')));
+        }
       }),
     ];
 
@@ -994,6 +1115,139 @@ function AppContent() {
   const handleDeleteSupplier = (supplierId: string) => {
     setSuppliers((prev) => prev.filter((s) => s.id !== supplierId));
     syncDelete('suppliers', supplierId);
+    setSuppliersDirectory((prev) => prev.filter((d) => d.id !== supplierId));
+    setContractCatalog((prev) => {
+      const next = prev.map((eq) => ({
+        ...eq,
+        suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId),
+      }));
+      next.forEach((eq, idx) => {
+        if (eq.suppliers.length !== prev[idx]?.suppliers.length) {
+          syncUpsert('contractCatalog', eq);
+        }
+      });
+      return next;
+    });
+  };
+
+  const handleAddSupplierWithDirectory = (newSup: Supplier, dirItem: ContractSupplierDirectoryItem) => {
+    handleAddSupplier(newSup);
+    setSuppliersDirectory((prev) => [dirItem, ...prev.filter((d) => d.id !== dirItem.id)]);
+  };
+
+  const handleUpdateSupplierWithDirectory = (updatedSup: Supplier, dirItem: ContractSupplierDirectoryItem) => {
+    handleUpdateSupplier(updatedSup);
+    setSuppliersDirectory((prev) => {
+      const exists = prev.some((d) => d.id === dirItem.id);
+      return exists ? prev.map((d) => (d.id === dirItem.id ? dirItem : d)) : [dirItem, ...prev];
+    });
+  };
+
+  const handleAddOrLinkGoodToSupplier = (params: {
+    existingEqId?: string;
+    category: string;
+    name: string;
+    warranty: string;
+    powerType: PowerType;
+    power: number;
+    supplierId: string;
+    cost: number;
+    term: PaymentTermType;
+    days: number;
+  }) => {
+    const dirSup = suppliersDirectory.find((s) => s.id === params.supplierId);
+    const erpSup = suppliers.find((s) => s.id === params.supplierId);
+    const supName = dirSup?.companyName || dirSup?.name || erpSup?.companyName || erpSup?.name || 'مورد';
+
+    if (params.existingEqId) {
+      setContractCatalog((prev) =>
+        prev.map((eq) => {
+          if (eq.id !== params.existingEqId) return eq;
+          const exists = eq.suppliers.some((sp) => sp.supplierId === params.supplierId);
+          const updatedEq = exists
+            ? {
+                ...eq,
+                suppliers: eq.suppliers.map((sp) =>
+                  sp.supplierId === params.supplierId
+                    ? { ...sp, cost: params.cost, term: params.term, days: params.days }
+                    : sp
+                ),
+              }
+            : {
+                ...eq,
+                suppliers: [
+                  ...eq.suppliers,
+                  {
+                    supplierId: params.supplierId,
+                    name: supName,
+                    cost: params.cost,
+                    term: params.term,
+                    days: params.days,
+                  },
+                ],
+              };
+          syncUpsert('contractCatalog', updatedEq);
+          return updatedEq;
+        })
+      );
+      return;
+    }
+
+    const newItem: ContractEquipmentItem = {
+      id: `eq-${Date.now()}`,
+      category: params.category,
+      name: params.name,
+      warranty: params.warranty,
+      power: params.power,
+      powerType: params.powerType,
+      suppliers: [
+        {
+          supplierId: params.supplierId,
+          name: supName,
+          cost: params.cost,
+          term: params.term,
+          days: params.days,
+        },
+      ],
+    };
+    setContractCatalog((prev) => [newItem, ...prev]);
+    syncUpsert('contractCatalog', newItem);
+  };
+
+  const handleUpdateGoodSupplierTerms = (
+    eqId: string,
+    supplierId: string,
+    cost: number,
+    term: PaymentTermType,
+    days: number
+  ) => {
+    setContractCatalog((prev) =>
+      prev.map((eq) => {
+        if (eq.id !== eqId) return eq;
+        const updated = {
+          ...eq,
+          suppliers: eq.suppliers.map((sp) =>
+            sp.supplierId === supplierId ? { ...sp, cost, term, days } : sp
+          ),
+        };
+        syncUpsert('contractCatalog', updated);
+        return updated;
+      })
+    );
+  };
+
+  const handleRemoveGoodFromSupplier = (eqId: string, supplierId: string) => {
+    setContractCatalog((prev) =>
+      prev.map((eq) => {
+        if (eq.id !== eqId) return eq;
+        const updated = {
+          ...eq,
+          suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId),
+        };
+        syncUpsert('contractCatalog', updated);
+        return updated;
+      })
+    );
   };
 
   const handleAddSupplierTransaction = (supplierId: string, tx: SupplierTransaction) => {
@@ -1424,6 +1678,33 @@ function AppContent() {
     }
   };
 
+  const handleAddDailyGoal = (goal: Omit<DailyGoal, 'id'>) => {
+    const created: DailyGoal = {
+      ...goal,
+      id: `goal-${Date.now()}`,
+    };
+    setDailyGoals((prev) => [created, ...prev]);
+  };
+
+  const handleToggleDailyGoalStatus = (goalId: string) => {
+    const nowIso = new Date().toISOString();
+    setDailyGoals((prev) =>
+      prev.map((g) => {
+        if (g.id !== goalId) return g;
+        const nextStatus = g.status === 'achieved' ? 'pending' : 'achieved';
+        return {
+          ...g,
+          status: nextStatus,
+          achievedAt: nextStatus === 'achieved' ? nowIso : undefined,
+        };
+      })
+    );
+  };
+
+  const handleDeleteDailyGoal = (goalId: string) => {
+    setDailyGoals((prev) => prev.filter((g) => g.id !== goalId));
+  };
+
   const lowStockCount = products.filter((p) => p.stockQty <= p.minLimit).length;
 
   return (
@@ -1440,6 +1721,7 @@ function AppContent() {
         onThemeChange={setCurrentTheme}
         products={products}
         clients={clients}
+        suppliers={suppliers}
         projects={projects}
         invoices={invoices}
         tickets={tickets}
@@ -1452,7 +1734,6 @@ function AppContent() {
         {/* Sidebar */}
         <Sidebar
           activeTab={activeTab}
-          contractsSubTab={contractsSubTab}
           setActiveTab={navigateToTab}
           lowStockCount={lowStockCount}
         />
@@ -1460,10 +1741,19 @@ function AppContent() {
         {/* Content Area */}
         <main
           className={`theme-main flex-1 ${
-            settings.displayDensity === 'compact' ? 'p-3 md:p-5' : 'p-4 md:p-8'
+            settings.displayDensity === 'compact' ? 'p-3 md:p-5' : 'p-4 md:p-7'
           } overflow-y-auto print:p-0 print:bg-none print:bg-white print:overflow-visible`}
         >
-          <div className="max-w-7xl mx-auto print:max-w-none print:m-0">
+          <MotionConfig reducedMotion="user">
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                className="max-w-[1440px] mx-auto print:max-w-none print:m-0 print:!transform-none print:!opacity-100"
+              >
             {activeTab === 'dashboard' && (
               <DashboardView
                 projects={projects}
@@ -1478,25 +1768,45 @@ function AppContent() {
                 partnerMovements={partnerMovements}
                 expenses={expenses}
                 dailySales={dailySales}
+                savedContracts={savedContracts}
+                dailyGoals={dailyGoals}
+                onAddDailyGoal={handleAddDailyGoal}
+                onToggleDailyGoalStatus={handleToggleDailyGoalStatus}
+                onDeleteDailyGoal={handleDeleteDailyGoal}
                 onNavigateTab={navigateToTab}
               />
             )}
             {activeTab === 'contracts' && (
               <ContractsView
                 clients={clients}
-                suppliers={suppliers}
                 products={products}
+                catalog={contractCatalog}
+                onCatalogChange={setContractCatalog}
+                suppliersDirectory={suppliersDirectory}
                 initialSubTab={contractsSubTab}
                 navNonce={navNonce}
                 onRegisterProjectFromContract={(newProj) => {
                   handleAddProject(newProj);
                 }}
                 onConvertContractToPipeline={handleConvertContractToPipeline}
-                onAddSupplierToErp={handleAddSupplier}
-                onUpdateSupplierInErp={handleUpdateSupplier}
-                onDeleteSupplierInErp={handleDeleteSupplier}
-                onAddSupplierTransaction={handleAddSupplierTransaction}
+                onAddSupplierWithDirectory={handleAddSupplierWithDirectory}
+              />
+            )}
+            {activeTab === 'suppliers' && (
+              <UnifiedSuppliersView
+                suppliers={suppliers}
+                products={products}
+                catalog={contractCatalog}
+                suppliersDirectory={suppliersDirectory}
+                currency={settings.officialCurrency}
+                onAddSupplier={handleAddSupplierWithDirectory}
+                onUpdateSupplier={handleUpdateSupplierWithDirectory}
+                onDeleteSupplier={handleDeleteSupplier}
+                onAddTransaction={handleAddSupplierTransaction}
                 onSupplierOperation={handleSupplierOperation}
+                onAddOrLinkGoodToSupplier={handleAddOrLinkGoodToSupplier}
+                onUpdateGoodSupplierTerms={handleUpdateGoodSupplierTerms}
+                onRemoveGoodFromSupplier={handleRemoveGoodFromSupplier}
               />
             )}
             {activeTab === 'projects' && (
@@ -1538,6 +1848,7 @@ function AppContent() {
                 checks={checks}
                 clients={clients}
                 suppliers={suppliers}
+                currencies={currencies}
                 onAddDailySale={handleAddDailySale}
                 onAddInvoice={handleAddInvoice}
                 onAddCheck={handleAddCheck}
@@ -1600,6 +1911,7 @@ function AppContent() {
                 partners={partners}
                 partnerMovements={partnerMovements}
                 journalEntries={journalEntries}
+                currencies={currencies}
                 onAddPartner={handleAddPartner}
                 onUpdatePartner={handleUpdatePartner}
                 onDeletePartner={handleDeletePartner}
@@ -1618,7 +1930,9 @@ function AppContent() {
                 onMigrateLocalToCloud={migrateLocalToCloud}
               />
             )}
-          </div>
+              </motion.div>
+            </AnimatePresence>
+          </MotionConfig>
         </main>
       </div>
 

@@ -18,6 +18,7 @@ import {
   ContractEquipmentItem,
   ContractState,
   ContractCurrencyCode,
+  DailyGoal,
 } from './types';
 import { getCategoryFallbackImage } from './utils/productThumbnails';
 
@@ -1219,3 +1220,59 @@ export const initialJournalEntries: JournalEntry[] = [
     amount: 20000,
   },
 ];
+
+export const initialDailyGoals: DailyGoal[] = [
+  {
+    id: 'goal-1',
+    date: '2026-11-29',
+    deadline: '16:30',
+    title: 'إغلاق عرض سعر منظومة هجينة 10kW وتأكيد الدفعة الأولى',
+    assigneeName: 'م. عز الدين بدارين',
+    teamRole: 'sales',
+    category: 'sales_target',
+    targetValue: 25000,
+    unitLabel: '₪',
+    status: 'pending',
+    notes: 'متابعة عميل المنطقة الصناعية بالخليل قبل نهاية الدوام',
+  },
+  {
+    id: 'goal-2',
+    date: '2026-11-29',
+    deadline: '12:00',
+    title: 'فحص برمجيات عاكس Deye 12kW وتأريض الألواح لمشروع الكومي',
+    assigneeName: 'م. مالك حريبات',
+    teamRole: 'technician',
+    category: 'maintenance',
+    targetValue: 1,
+    unitLabel: 'زيارة',
+    status: 'achieved',
+    achievedAt: '2026-11-29T10:15:00Z',
+    notes: 'تم فحص التوصيلات وتحديث برمجيات الواي فاي بنجاح',
+  },
+  {
+    id: 'goal-3',
+    date: '2026-11-29',
+    deadline: '17:00',
+    title: 'تجهيز قواعد الألومنيوم وكوابل 6mm² لتركيب 14 لوح Jinko 720W',
+    assigneeName: 'فريق التركيب الميداني',
+    teamRole: 'technician',
+    category: 'installation',
+    targetValue: 14,
+    unitLabel: 'لوح',
+    status: 'pending',
+  },
+  {
+    id: 'goal-4',
+    date: '2026-11-29',
+    deadline: '14:00',
+    title: 'التواصل مع 3 عملاء مرشحين لعروض أنظمة الطاقة السكنية',
+    assigneeName: 'فريق المبيعات',
+    teamRole: 'sales',
+    category: 'follow_up',
+    targetValue: 3,
+    unitLabel: 'عملاء',
+    status: 'achieved',
+    achievedAt: '2026-11-29T11:30:00Z',
+  },
+];
+

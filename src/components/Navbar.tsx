@@ -337,26 +337,25 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   return (
-    <header className="no-print theme-navbar bg-slate-900 text-white shadow-md border-b border-amber-500/30 sticky top-0 z-40 transition-colors duration-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
+    <header className="no-print theme-navbar bg-slate-900/95 backdrop-blur-md text-white shadow-lg border-b border-amber-500/25 sticky top-0 z-40 transition-colors duration-200">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-3">
         {/* Company Branding */}
-        <div className="flex items-center space-x-3 space-x-reverse min-w-0">
-          <div className="w-11 h-11 rounded-xl bg-white flex items-center justify-center shadow-lg border border-amber-500/40 overflow-hidden p-0.5 shrink-0">
-            {settings.logoDataUrl ? (
-              <img src={settings.logoDataUrl} alt={settings.companyNameAr} className="w-full h-full object-contain" />
-            ) : (
-              <RawafidLogo variant="icon" width={40} height={40} />
-            )}
-          </div>
-          <div className="truncate">
-            <h1 className="font-bold text-base sm:text-lg tracking-wide text-white flex items-center gap-2 truncate">
+        <div className="flex items-center gap-3 min-w-0">
+          <RawafidLogo
+            variant="header"
+            customSrc={settings.logoDataUrl || undefined}
+            className="w-16 h-11 sm:w-[74px] sm:h-12 transition-transform duration-200 hover:scale-[1.04]"
+          />
+          <div className="min-w-0">
+            <h1 className="font-extrabold text-sm sm:text-base lg:text-lg tracking-tight text-white truncate">
               {settings.companyNameAr}
-              <span className="hidden sm:inline-block text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 font-normal">
+            </h1>
+            <p className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-400 truncate mt-0.5">
+              <span>{settings.locationAr}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-400 font-semibold tabular-nums">
                 {settings.officialCurrency} ({currencySymbol})
               </span>
-            </h1>
-            <p className="hidden lg:block text-xs text-slate-400 truncate">
-              {settings.locationAr} • {settings.taglineAr}
             </p>
           </div>
         </div>

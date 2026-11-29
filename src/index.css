@@ -3,7 +3,41 @@
 @layer base {
   body {
     font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--t-accent, #f59e0b);
+    outline-offset: 2px;
+  }
+}
+
+/* Custom Sleek Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
 }
 
 /* =========================================================
@@ -173,7 +207,7 @@
   .bg-slate-900\/95,
   .bg-slate-900\/90,
   .bg-slate-900\/80
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   background-color: var(--t-surface-90) !important;
 }
 
@@ -182,14 +216,14 @@
   .bg-slate-950\/80,
   .bg-slate-950\/60,
   .bg-slate-950\/50
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   background-color: var(--t-surface-deep-soft) !important;
 }
 
 [data-theme]:not([data-theme="slate"]) .theme-shell :is(
   .bg-slate-800,
   .bg-slate-800\/80
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   background-color: var(--t-surface-hover) !important;
 }
 
@@ -197,7 +231,7 @@
   .border-slate-800,
   .border-slate-700,
   .border-slate-700\/50
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   border-color: var(--t-border) !important;
 }
 
@@ -205,27 +239,27 @@
 [data-theme]:not([data-theme="slate"]) .theme-shell :is(
   .text-amber-400,
   .text-amber-300
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   color: var(--t-accent-text) !important;
 }
 
 [data-theme]:not([data-theme="slate"]) .theme-shell :is(
   .bg-amber-500,
   .from-amber-500
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   --tw-gradient-from: var(--t-accent) var(--tw-gradient-from-position) !important;
   background-color: var(--t-accent) !important;
   color: var(--t-on-accent) !important;
 }
 
-[data-theme]:not([data-theme="slate"]) .theme-shell .to-amber-600:not(.contract-a4-page):not(.contract-a4-page *) {
+[data-theme]:not([data-theme="slate"]) .theme-shell .to-amber-600:not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   --tw-gradient-to: var(--t-accent-strong) var(--tw-gradient-to-position) !important;
 }
 
 [data-theme]:not([data-theme="slate"]) .theme-shell :is(
   .bg-amber-500\/10,
   .bg-amber-500\/20
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   background-color: var(--t-accent-soft) !important;
 }
 
@@ -233,32 +267,32 @@
   .border-amber-500\/30,
   .border-amber-500\/40,
   .border-amber-500\/20
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   border-color: var(--t-accent-border) !important;
 }
 
 /* Light Theme High-Contrast Text Mapping */
 [data-theme="light"] .theme-shell :is(
   .text-white
-):not(.contract-a4-page):not(.contract-a4-page *):not(.theme-nav-active):not(.bg-gradient-to-r):not(.bg-gradient-to-r *):not(.bg-gradient-to-l):not(.bg-gradient-to-l *):not([class*="bg-[#"]):not([class*="bg-[#"] *):not([class*="bg-teal-"]):not([class*="bg-teal-"] *):not([class*="bg-emerald-600"]):not([class*="bg-emerald-600"] *):not([class*="bg-red-500"]):not([class*="bg-red-500"] *):not([class*="bg-amber-500"]):not([class*="bg-amber-500"] *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.theme-nav-active):not(.bg-gradient-to-r):not(.bg-gradient-to-r *):not(.bg-gradient-to-l):not(.bg-gradient-to-l *):not([class*="bg-[#"]):not([class*="bg-[#"] *):not([class*="bg-teal-"]):not([class*="bg-teal-"] *):not([class*="bg-emerald-600"]):not([class*="bg-emerald-600"] *):not([class*="bg-red-500"]):not([class*="bg-red-500"] *):not([class*="bg-amber-500"]):not([class*="bg-amber-500"] *) {
   color: var(--t-text) !important;
 }
 
 [data-theme="light"] .theme-shell :is(
   .text-slate-300,
   .text-slate-200
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   color: var(--t-text-secondary) !important;
 }
 
 [data-theme="light"] .theme-shell :is(
   .text-slate-400,
   .text-slate-500
-):not(.contract-a4-page):not(.contract-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
   color: var(--t-text-muted) !important;
 }
 
-[data-theme="light"] .theme-shell :is(input, select, textarea):not(.contract-a4-page *):not(.bg-white) {
+[data-theme="light"] .theme-shell :is(input, select, textarea):not(.contract-a4-page *):not(.official-a4-page *):not(.bg-white) {
   color: #0f172a !important;
 }
 
@@ -269,14 +303,15 @@
 }
 
 /* =========================================================
-   A4 Contract Preview & Print Rules
+   A4 Official Letterhead Preview & Print Rules
    ========================================================= */
 @page {
   size: A4 portrait;
   margin: 0;
 }
 
-.contract-a4-page {
+.contract-a4-page,
+.official-a4-page {
   width: 210mm;
   min-height: 297mm;
   background: #ffffff;
@@ -319,7 +354,8 @@
     zoom: 1 !important;
   }
 
-  .contract-a4-page {
+  .contract-a4-page,
+  .official-a4-page {
     box-shadow: none !important;
     margin: 0 !important;
     width: 210mm !important;
@@ -333,7 +369,8 @@
     break-after: page;
   }
 
-  .print-only-container .contract-a4-page:last-of-type {
+  .print-only-container .contract-a4-page:last-of-type,
+  .print-only-container .official-a4-page:last-of-type {
     page-break-after: auto !important;
     break-after: auto !important;
   }

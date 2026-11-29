@@ -1,9 +1,10 @@
 import React from 'react';
 
 export const OFFICIAL_LOGO_PATH = '/assets/aistudio/Gemini_Generated_Image_7v850s7v850s7v85_5d6d6eab.jpg';
+const PREVIOUS_GENERATED_LOGO_PATH = '/src/assets/images/rawafid_erp_logo_1795950653846.jpg';
 
 interface RawafidLogoProps {
-  variant?: 'icon' | 'full';
+  variant?: 'header' | 'hero' | 'icon' | 'full';
   width?: number;
   height?: number;
   className?: string;
@@ -17,18 +18,64 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
   className = '',
   customSrc,
 }) => {
-  const src = customSrc || OFFICIAL_LOGO_PATH;
+  const normalizedCustom =
+    customSrc && customSrc !== PREVIOUS_GENERATED_LOGO_PATH ? customSrc : undefined;
+  const src = normalizedCustom || OFFICIAL_LOGO_PATH;
+
+  if (variant === 'header') {
+    return (
+      <div
+        className={`rounded-xl bg-white px-1.5 py-1 shadow-md ring-1 ring-amber-400/40 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+        style={{
+          width: width ? `${width}px` : undefined,
+          height: height ? `${height}px` : undefined,
+        }}
+      >
+        <img
+          src={src}
+          alt="الروافد لحلول الطاقة البديلة - RAWAFED ENERGY SOLUTIONS"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain select-none"
+        />
+      </div>
+    );
+  }
+
+  if (variant === 'hero') {
+    return (
+      <div
+        className={`rounded-2xl bg-white p-2 shadow-xl ring-1 ring-amber-400/35 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
+        style={{
+          width: width ? `${width}px` : undefined,
+          height: height ? `${height}px` : undefined,
+        }}
+      >
+        <img
+          src={src}
+          alt="الروافد لحلول الطاقة البديلة - RAWAFED ENERGY SOLUTIONS"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain select-none"
+        />
+      </div>
+    );
+  }
+
   if (variant === 'icon') {
     return (
-      <img
-        src={src}
-        alt="الروافد لحلول الطاقة البديلة"
+      <div
+        className={`rounded-xl bg-white px-1.5 py-1 shadow-sm ring-1 ring-black/10 flex items-center justify-center overflow-hidden shrink-0 ${className}`}
         style={{
-          width: width ? `${width}px` : '40px',
-          height: height ? `${height}px` : '40px',
+          width: width ? `${width}px` : '68px',
+          height: height ? `${height}px` : '46px',
         }}
-        className={`object-contain bg-white rounded-lg p-0.5 ${className}`}
-      />
+      >
+        <img
+          src={src}
+          alt="الروافد لحلول الطاقة البديلة"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain select-none"
+        />
+      </div>
     );
   }
 
@@ -36,9 +83,10 @@ export const RawafidLogo: React.FC<RawafidLogoProps> = ({
     <img
       src={src}
       alt="الروافد لحلول الطاقة البديلة - RAWAFED ENERGY SOLUTIONS"
+      referrerPolicy="no-referrer"
       style={{
-        width: width ? `${width}px` : '175px',
-        height: height ? `${height}px` : '102px',
+        width: width ? `${width}px` : '144px',
+        height: height ? `${height}px` : '96px',
       }}
       className={`object-contain mix-blend-multiply ${className}`}
     />

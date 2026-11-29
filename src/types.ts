@@ -357,6 +357,8 @@ export interface ContractSelectedItem {
   supplierId: string;
 }
 
+export type ContractLifecycleStatus = 'active' | 'completed' | 'canceled' | 'archived';
+
 export interface ContractState {
   contractType: ContractType;
   currency: ContractCurrencyCode;
@@ -394,6 +396,10 @@ export interface ContractState {
   customTerms?: string;
   clientNeedsSummary?: string;
   selectedItems: ContractSelectedItem[];
+  contractStatus?: ContractLifecycleStatus;
+  archivedAt?: string;
+  expiryDate?: string;
+  renewalAlertDays?: number;
 }
 
 export interface ContractWizardTemplate {
@@ -451,5 +457,29 @@ export interface QuotationContractDraft {
   totalAmountIls: number;
   items: QuotationItem[];
   nonce: number;
+}
+
+export type DailyGoalRole = 'technician' | 'sales' | 'all';
+export type DailyGoalCategory =
+  | 'installation'
+  | 'maintenance'
+  | 'sales_target'
+  | 'collection'
+  | 'follow_up';
+export type DailyGoalStatus = 'pending' | 'achieved';
+
+export interface DailyGoal {
+  id: string;
+  date: string;
+  deadline?: string;
+  title: string;
+  assigneeName: string;
+  teamRole: DailyGoalRole;
+  category: DailyGoalCategory;
+  targetValue?: number;
+  unitLabel?: string;
+  status: DailyGoalStatus;
+  achievedAt?: string;
+  notes?: string;
 }
 

@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { Invoice, ExpenseRecord, DailySale, TechnicianPayroll, Partner, JournalEntry } from '../types';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Currency, DailySale, ExpenseRecord, Invoice, JournalEntry, OfficialCurrencyCode, Partner, TechnicianPayroll } from '../types';
 import {
   TrendingUp,
   Landmark,
@@ -15,10 +15,25 @@ import {
   CheckCircle2,
   BookOpen,
   Calendar,
+  FileDown,
+  Eye,
+  EyeOff,
+  Coins,
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from 'recharts';
 import { exportFinancialCsv, exportFinancialXlsx, ExportScope } from '../utils/financialExport';
+import { exportA4PagesToPdf } from '../utils/pdfExport';
+import {
+  CURRENCY_META,
+  convertIlsToDisplay,
+  formatMoney as formatMoneyWithSettings,
+  getCurrencySymbol,
+  getStoredExchangeRates,
+  resolveCurrencySettings,
+} from '../utils/settings';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { COMPANY_INFO } from '../mockData';
+import { RawafidLogo } from './RawafidLogo';
 
 interface ReportsViewProps {
   invoices: Invoice[];
@@ -27,6 +42,7 @@ interface ReportsViewProps {
   payrolls: TechnicianPayroll[];
   partners?: Partner[];
   journalEntries?: JournalEntry[];
+  currencies?: Currency[];
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -36,12 +52,36 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   payrolls,
   partners = [],
   journalEntries = [],
+  currencies = [],
 }) => {
-  const { settings, formatMoney, convertFromIls, currencySymbol } = useAppSettings();
+  const { settings } = useAppSettings();
+  const [reportCurrency, setReportCurrency] = useState<OfficialCurrencyCode>(settings.officialCurrency);
   const [exportScope, setExportScope] = useState<ExportScope>('all');
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [showOfficialPreview, setShowOfficialPreview] = useState(false);
+  const officialReportRef = useRef<HTMLDivElement | null>(null);
+  const effectiveLogoUrl = settings.logoDataUrl || localStorage.getItem('rawafid_logo_v1') || '';
+
+  useEffect(() => {
+    setReportCurrency(settings.officialCurrency);
+  }, [settings.officialCurrency]);
+
+  const reportCurrencySettings = useMemo(
+    () => resolveCurrencySettings(settings, reportCurrency, currencies),
+    [settings, reportCurrency, currencies]
+  );
+
+  const exchangeRates = useMemo(
+    () => getStoredExchangeRates(settings, currencies),
+    [settings, currencies]
+  );
+
+  const currencySymbol = getCurrencySymbol(reportCurrencySettings);
+  const formatMoney = (amountInIls: number) => formatMoneyWithSettings(amountInIls, reportCurrencySettings);
+  const convertChartAmount = (amountInIls: number) => convertIlsToDisplay(amountInIls, reportCurrencySettings);
 
   const isWithinDateRange = (dateStr: string) => {
     if (!dateStr) return true;
@@ -111,6 +151,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     window.print();
   };
 
+  const handleExportPdf = async () => {
+    if (isExportingPdf) return;
+    setIsExportingPdf(true);
+    try {
+      const dateStamp = new Date().toISOString().split('T')[0];
+      const scopeSuffix =
+        exportScope === 'journal'
+          ? 'journal-entries'
+          : exportScope === 'summary'
+          ? 'financial-summary'
+          : 'full-financial-report';
+      const filename = await exportA4PagesToPdf(
+        officialReportRef.current,
+        `rawafid-${scopeSuffix}-${dateStamp}.pdf`,
+        { pageSelector: '.official-a4-page' }
+      );
+      setExportFeedback(`تم تصدير التقرير المالي بصيغة PDF على الورق الرسمي (${filename}) بنجاح.`);
+      setTimeout(() => {
+        setExportFeedback((prev) => (prev && prev.includes(filename) ? null : prev));
+      }, 5000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر إنشاء ملف PDF للتقرير المالي.';
+      setExportFeedback(msg);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const hasDateFilter = Boolean(startDate || endDate);
+  const periodLabel =
+    startDate && endDate
+      ? `من ${startDate} إلى ${endDate}`
+      : startDate
+      ? `من تاريخ ${startDate}`
+      : endDate
+      ? `حتى تاريخ ${endDate}`
+      : 'كامل الفترات المسجلة';
+
   const handleExport = (format: 'csv' | 'xlsx') => {
     const payload = {
       journalEntries: filteredJournalEntries,
@@ -119,24 +197,122 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       dailySales: filteredDailySales,
       payrolls: filteredPayrolls,
       partners,
+      periodLabel,
     };
 
     const filename =
       format === 'csv'
-        ? exportFinancialCsv(payload, exportScope, settings)
-        : exportFinancialXlsx(payload, exportScope, settings);
+        ? exportFinancialCsv(payload, exportScope, reportCurrencySettings)
+        : exportFinancialXlsx(payload, exportScope, reportCurrencySettings);
 
-    setExportFeedback(`تم تصدير الملف (${filename}) بنجاح.`);
+    setExportFeedback(`تم تصدير وأرشفة الملف المالي (${filename}) بنجاح.`);
     setTimeout(() => {
       setExportFeedback((prev) => (prev && prev.includes(filename) ? null : prev));
     }, 5000);
   };
 
-  const hasDateFilter = Boolean(startDate || endDate);
+  const totalPendingPayrolls = filteredPayrolls
+    .filter((p) => p.status !== 'paid')
+    .reduce((sum, p) => sum + p.amount, 0);
+  const totalInvoiced = filteredInvoices.reduce((sum, i) => sum + i.totalAmount, 0);
+  const totalPaidInvoices = filteredInvoices
+    .filter((i) => i.status === 'paid')
+    .reduce((sum, i) => sum + i.totalAmount, 0);
+
+  const expenseBreakdownList = Object.entries(expenseCategories).map(([cat, amount]) => ({
+    label:
+      cat === 'transport'
+        ? 'نقل وشحن'
+        : cat === 'fuel'
+        ? 'وقود وسيارات'
+        : cat === 'office'
+        ? 'مكتبية وإدارية'
+        : cat === 'tools'
+        ? 'أدوات ومعدات'
+        : cat === 'salaries'
+        ? 'رواتب'
+        : cat === 'maintenance'
+        ? 'صيانة'
+        : 'أخرى',
+    amount,
+  }));
+
+  const journalChunks = useMemo(() => {
+    const chunkSize = 16;
+    const chunks: JournalEntry[][] = [];
+    for (let i = 0; i < filteredJournalEntries.length; i += chunkSize) {
+      chunks.push(filteredJournalEntries.slice(i, i + chunkSize));
+    }
+    return chunks;
+  }, [filteredJournalEntries]);
+
+  const showSummaryInA4 = exportScope === 'all' || exportScope === 'summary';
+  const showJournalInA4 = exportScope === 'all' || exportScope === 'journal';
+  const showOperationsInA4 =
+    exportScope === 'all' && (filteredDailySales.length > 0 || filteredExpenses.length > 0);
+  const effectiveJournalChunks = showJournalInA4
+    ? journalChunks.length > 0
+      ? journalChunks
+      : [[]]
+    : [];
+  const totalA4Pages =
+    (showSummaryInA4 ? 1 : 0) + effectiveJournalChunks.length + (showOperationsInA4 ? 1 : 0);
+
+  const m0 = settings.managers[0] || COMPANY_INFO.managers[0];
+  const m1 = settings.managers[1] || COMPANY_INFO.managers[1];
+  const issueDateIso = new Date().toISOString().split('T')[0];
+
+  const renderOfficialHeader = (docSubtitle: string) => (
+    <div className="flex justify-between items-center border-b-[2.5px] border-[#06294e] pb-2.5 mb-3 gap-2.5">
+      <div className="text-right flex-1">
+        <h2 className="text-[1.12rem] font-black text-[#06294e] leading-tight">{settings.companyNameAr}</h2>
+        <div className="text-[0.74rem] font-bold text-[#f37021]">{settings.taglineAr}</div>
+        <div className="text-[0.68rem] text-[#475569] mt-0.5">
+          {settings.locationAr} | إدارة: {m0.name} ({m0.phone}) {m1 ? `• ${m1.name} (${m1.phone})` : ''}
+        </div>
+      </div>
+
+      <div className="shrink-0 text-center flex flex-col items-center justify-center">
+        <RawafidLogo variant="full" width={114} height={76} customSrc={effectiveLogoUrl || undefined} />
+        <div className="text-[0.64rem] font-extrabold text-[#f37021] mt-0.5">{docSubtitle}</div>
+      </div>
+
+      <div className="text-left flex-1" dir="ltr">
+        <h2 className="text-[0.88rem] font-black text-[#06294e] tracking-wide">{settings.companyNameEn}</h2>
+        <div className="text-[0.7rem] font-bold text-[#f37021]">{settings.taglineEn}</div>
+        <div className="text-[0.68rem] text-[#475569] mt-0.5">
+          {settings.locationEn} | {settings.agentsEn}
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderOfficialWatermark = () => (
+    <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-0">
+      <div className="opacity-[0.06] -rotate-12">
+        <RawafidLogo variant="full" width={400} height={260} customSrc={effectiveLogoUrl || undefined} />
+      </div>
+    </div>
+  );
+
+  const renderOfficialFooter = (pageNum: number) => (
+    <div className="relative z-10 border-t-[1.5px] border-[#06294e] pt-1.5 mt-2.5 flex justify-between items-center text-[0.7rem] text-[#475569] font-bold">
+      <div>
+        {settings.companyNameAr} — {settings.locationAr} | {m0.phone}
+        {m1 ? ` / ${m1.phone}` : ''}
+      </div>
+      <div>وثيقة مالية رسمية صادرة من نظام المحاسبة ERP</div>
+      <div className="bg-[#06294e] text-white px-2.5 py-0.5 rounded-md font-extrabold text-[0.73rem] tabular-nums">
+        صفحة {pageNum}/{Math.max(1, totalA4Pages)}
+      </div>
+    </div>
+  );
+
+  let currentPageCursor = 0;
 
   return (
     <div className="space-y-6">
-      
+      <div className="space-y-6 no-print">
       {/* Header & Export Toolbar */}
       <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg space-y-4">
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
@@ -145,36 +321,58 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <Landmark className="w-6 h-6 text-amber-400" />
               التقارير المالية ونظام توزيع الأرباح والخسائر (P&L & Partner Distribution)
             </h2>
-            <p className="text-xs text-slate-400 mt-1">تقرير مالي متكامل مع توزيع صافي الأرباح على الشركاء وقيود اليومية وتصدير السجلات.</p>
+            <p className="text-xs text-slate-400 mt-1">تقرير مالي متكامل مع توزيع صافي الأرباح على الشركاء وقيود اليومية وتصدير PDF على الورق الرسمي A4.</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 no-print">
+          <div className="flex flex-wrap items-center gap-2 no-print">
             <button
-              onClick={() => handleExport('xlsx')}
-              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-emerald-600/20"
+              type="button"
+              disabled={isExportingPdf}
+              onClick={handleExportPdf}
+              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-current text-xs font-black transition flex items-center gap-2 shadow-lg shadow-amber-500/20 disabled:opacity-60"
             >
-              <FileSpreadsheet className="w-4 h-4" />
-              تصدير Excel (.xlsx)
+              <FileDown className="w-4 h-4" />
+              {isExportingPdf ? 'جاري التجهيز...' : 'تصدير PDF (A4 رسمي)'}
             </button>
             <button
-              onClick={() => handleExport('csv')}
-              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-amber-500/20"
-            >
-              <Download className="w-4 h-4" />
-              تصدير CSV (.csv)
-            </button>
-            <button
+              type="button"
               onClick={handlePrintReport}
-              className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30 text-xs font-bold transition flex items-center gap-2"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-bold transition flex items-center gap-2"
             >
               <Printer className="w-4 h-4" />
-              طباعة التقرير المالي
+              طباعة رسمية A4
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowOfficialPreview((v) => !v)}
+              className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition flex items-center gap-1.5"
+            >
+              {showOfficialPreview ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              {showOfficialPreview ? 'إخفاء معاينة A4' : 'معاينة الورق الرسمي'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExport('xlsx')}
+              title="تصدير وأرشفة البيانات المالية في ملف Excel متعدد الأوراق (.xlsx)"
+              className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-lg shadow-emerald-600/20"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              أرشفة Excel (.xlsx)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExport('csv')}
+              title="تصدير البيانات المالية بصيغة CSV متوافقة مع برامج الجداول"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition flex items-center gap-1.5"
+            >
+              <Download className="w-4 h-4" />
+              تصدير CSV
             </button>
           </div>
         </div>
 
-        {/* Export Scope & Date Filter Controls */}
-        <div className="pt-4 border-t border-slate-800 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 no-print">
+        {/* Export Scope, Currency Converter & Date Filter Controls */}
+        <div className="pt-4 border-t border-slate-800 flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 no-print">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-slate-400 font-semibold flex items-center gap-1.5">
               <FileText className="w-4 h-4 text-amber-400" />
@@ -189,6 +387,36 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <option value="journal">قيود اليومية المحاسبية فقط ({filteredJournalEntries.length} قيد)</option>
               <option value="summary">التقرير الملخص وتوزيع أرباح الشركاء</option>
             </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-slate-400 font-semibold flex items-center gap-1.5">
+              <Coins className="w-4 h-4 text-amber-400" />
+              عملة العرض والطباعة:
+            </span>
+            <div className="flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-xl p-1">
+              {(['ILS', 'JOD', 'USD'] as OfficialCurrencyCode[]).map((code) => {
+                const active = reportCurrency === code;
+                const meta = CURRENCY_META[code];
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => setReportCurrency(code)}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap tabular-nums ${
+                      active
+                        ? 'bg-amber-500 text-current shadow-sm'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {code} ({meta.symbol})
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+              1 USD = {exchangeRates.ilsPerUsd} ₪ · 1 JOD = {exchangeRates.ilsPerJod} ₪
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -371,7 +599,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <BarChart data={monthlySalesData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis dataKey="month" stroke="#94a3b8" fontSize={12} />
-                <YAxis stroke="#94a3b8" fontSize={12} />
+                <YAxis
+                  stroke="#94a3b8"
+                  fontSize={12}
+                  tickFormatter={(value: number) => convertChartAmount(Number(value) || 0).toLocaleString()}
+                />
                 <Tooltip
                   contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '0.75rem', color: '#fff' }}
                   formatter={(value: any) => [formatMoney(Number(value) || 0), 'المبيعات']}
@@ -428,6 +660,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
           <div className="flex items-center gap-2 no-print">
             <button
+              type="button"
               onClick={() => {
                 const payload = {
                   journalEntries: filteredJournalEntries,
@@ -436,8 +669,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   dailySales: filteredDailySales,
                   payrolls: filteredPayrolls,
                   partners,
+                  periodLabel,
                 };
-                const filename = exportFinancialXlsx(payload, 'journal', settings);
+                const filename = exportFinancialXlsx(payload, 'journal', reportCurrencySettings);
                 setExportFeedback(`تم تصدير قيود اليومية (${filename}) بنجاح.`);
               }}
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 text-[11px] font-bold transition flex items-center gap-1.5"
@@ -446,6 +680,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               تصدير القيود Excel
             </button>
             <button
+              type="button"
               onClick={() => {
                 const payload = {
                   journalEntries: filteredJournalEntries,
@@ -454,8 +689,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   dailySales: filteredDailySales,
                   payrolls: filteredPayrolls,
                   partners,
+                  periodLabel,
                 };
-                const filename = exportFinancialCsv(payload, 'journal', settings);
+                const filename = exportFinancialCsv(payload, 'journal', reportCurrencySettings);
                 setExportFeedback(`تم تصدير قيود اليومية (${filename}) بنجاح.`);
               }}
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30 text-[11px] font-bold transition flex items-center gap-1.5"
@@ -498,6 +734,442 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
       </div>
 
+      </div>
+
+      {/* Official Company A4 Letterhead Report (for Direct PDF Export, A4 Print, and Optional On-Screen Preview) */}
+      <div
+        ref={officialReportRef}
+        className={`${
+          showOfficialPreview
+            ? 'flex flex-col items-center gap-6 overflow-x-auto pb-8 pt-2 print:block'
+            : 'hidden print:block'
+        } print-only-container`}
+      >
+        {showSummaryInA4 && (() => {
+          currentPageCursor += 1;
+          const pageNo = currentPageCursor;
+          return (
+            <div className="official-a4-page">
+              {renderOfficialWatermark()}
+              <div className="relative z-10 flex-1 space-y-3">
+                {renderOfficialHeader('التقرير المالي الرسمي')}
+
+                <div className="bg-[#06294e] text-white rounded-lg px-4 py-2 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-black text-sm">التقرير المالي التنفيذي وتوزيع أرباح الشركاء</div>
+                    <div className="text-[0.7rem] text-amber-300 font-bold mt-0.5">
+                      الفترة: {periodLabel} · العملة: {reportCurrency} ({currencySymbol})
+                      {reportCurrency !== 'ILS' &&
+                        ` · سعر الصرف: 1 ${reportCurrency} = ${
+                          reportCurrency === 'USD' ? exchangeRates.ilsPerUsd : exchangeRates.ilsPerJod
+                        } ₪`}
+                    </div>
+                  </div>
+                  <div className="text-left font-mono text-[0.72rem] tabular-nums">
+                    <div>تاريخ الإصدار: {issueDateIso}</div>
+                    <div>عدد القيود: {filteredJournalEntries.length}</div>
+                  </div>
+                </div>
+
+                {/* Executive Financial Summary Grid */}
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="border border-[#cbd5e1] rounded-lg p-2 bg-slate-50">
+                    <div className="text-[0.68rem] text-[#475569] font-bold">إجمالي الإيرادات</div>
+                    <div className="text-[0.95rem] font-black text-[#047857] font-mono tabular-nums mt-0.5">
+                      {formatMoney(totalRevenue)}
+                    </div>
+                  </div>
+                  <div className="border border-[#cbd5e1] rounded-lg p-2 bg-slate-50">
+                    <div className="text-[0.68rem] text-[#475569] font-bold">المصاريف التشغيلية</div>
+                    <div className="text-[0.95rem] font-black text-[#b91c1c] font-mono tabular-nums mt-0.5">
+                      {formatMoney(totalExpenses)}
+                    </div>
+                  </div>
+                  <div className="border border-[#cbd5e1] rounded-lg p-2 bg-slate-50">
+                    <div className="text-[0.68rem] text-[#475569] font-bold">الأجور المسددة</div>
+                    <div className="text-[0.95rem] font-black text-[#06294e] font-mono tabular-nums mt-0.5">
+                      {formatMoney(totalPayrolls)}
+                    </div>
+                  </div>
+                  <div className="border-[1.5px] border-[#f37021] rounded-lg p-2 bg-[#fff5ee]">
+                    <div className="text-[0.68rem] text-[#475569] font-bold">صافي الربح التشغيلي</div>
+                    <div className="text-[0.95rem] font-black text-[#f37021] font-mono tabular-nums mt-0.5">
+                      {formatMoney(netProfit)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Detailed Financial Summary Table */}
+                <div>
+                  <h4 className="text-[0.82rem] font-black text-[#06294e] mb-1.5 border-r-4 border-[#f37021] pr-2">
+                    أولاً: ملخص قائمة الدخل والفوترة
+                  </h4>
+                  <table className="w-full border-collapse text-[0.76rem] bg-white/95">
+                    <thead>
+                      <tr>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-right">
+                          البند المالي
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-center w-[24%]">
+                          القيمة المعتمدة
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-right w-[36%]">
+                          بيان وتفاصيل
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="border border-[#94a3b8] p-1.5 font-bold">إجمالي المبيعات والإيرادات</td>
+                        <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-bold text-[#047857] tabular-nums">
+                          {formatMoney(totalRevenue)}
+                        </td>
+                        <td className="border border-[#94a3b8] p-1.5">{filteredDailySales.length} عملية بيع يومية</td>
+                      </tr>
+                      <tr>
+                        <td className="border border-[#94a3b8] p-1.5 font-bold">إجمالي المصاريف التشغيلية</td>
+                        <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-bold text-[#b91c1c] tabular-nums">
+                          {formatMoney(totalExpenses)}
+                        </td>
+                        <td className="border border-[#94a3b8] p-1.5">{filteredExpenses.length} سند مصروف</td>
+                      </tr>
+                      <tr>
+                        <td className="border border-[#94a3b8] p-1.5 font-bold">أجور الفنيين والمقاولين (المسددة)</td>
+                        <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-bold tabular-nums">
+                          {formatMoney(totalPayrolls)}
+                        </td>
+                        <td className="border border-[#94a3b8] p-1.5">
+                          أجور معلقة قيد الصرف: {formatMoney(totalPendingPayrolls)}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-[#94a3b8] p-1.5 font-bold">إجمالي الفواتير الصادرة / المحصلة</td>
+                        <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-bold tabular-nums">
+                          {formatMoney(totalInvoiced)}
+                        </td>
+                        <td className="border border-[#94a3b8] p-1.5">
+                          المحصل فعلياً: {formatMoney(totalPaidInvoices)} ({filteredInvoices.length} فاتورة)
+                        </td>
+                      </tr>
+                      <tr className="bg-[#fff5ee]">
+                        <td className="border border-[#94a3b8] p-1.5 font-black text-[#06294e]">
+                          صافي الربح التشغيلي القابل للتوزيع
+                        </td>
+                        <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-black text-[#f37021] tabular-nums">
+                          {formatMoney(netProfit)}
+                        </td>
+                        <td className="border border-[#94a3b8] p-1.5 font-bold text-[#06294e]">
+                          الإيرادات − (المصاريف التشغيلية + الأجور المسددة)
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Partners Distribution Table */}
+                <div>
+                  <h4 className="text-[0.82rem] font-black text-[#06294e] mb-1.5 border-r-4 border-[#f37021] pr-2">
+                    ثانياً: جدول توزيع صافي الأرباح وحقوق ملكية الشركاء
+                  </h4>
+                  <table className="w-full border-collapse text-[0.75rem] bg-white/95">
+                    <thead>
+                      <tr>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-right">
+                          الشريك
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                          الحصة
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                          رأس المال
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                          حصة الربح الصافي
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                          إجمالي حقوق الملكية
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {partners.map((partner) => {
+                        const partnerProfit = Math.round((netProfit * partner.sharePercentage) / 100);
+                        const totalPartnerEquity = partner.investedCapital + partnerProfit;
+                        return (
+                          <tr key={`a4-part-${partner.id}`}>
+                            <td className="border border-[#94a3b8] p-1.5 font-bold text-[#06294e]">
+                              {partner.name}
+                              {partner.phone ? (
+                                <span className="text-[0.68rem] text-[#475569] font-normal block font-mono">
+                                  {partner.phone}
+                                </span>
+                              ) : null}
+                            </td>
+                            <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-bold tabular-nums">
+                              {partner.sharePercentage}%
+                            </td>
+                            <td className="border border-[#94a3b8] p-1.5 text-center font-mono tabular-nums">
+                              {formatMoney(partner.investedCapital)}
+                            </td>
+                            <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-bold text-[#047857] tabular-nums">
+                              {partnerProfit >= 0 ? `+${formatMoney(partnerProfit)}` : formatMoney(partnerProfit)}
+                            </td>
+                            <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-black text-[#06294e] tabular-nums">
+                              {formatMoney(totalPartnerEquity)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Expense Categories Breakdown */}
+                {expenseBreakdownList.length > 0 && (
+                  <div>
+                    <h4 className="text-[0.82rem] font-black text-[#06294e] mb-1.5 border-r-4 border-[#f37021] pr-2">
+                      ثالثاً: تحليل المصاريف التشغيلية حسب الفئة
+                    </h4>
+                    <table className="w-full border-collapse text-[0.74rem] bg-white/95">
+                      <thead>
+                        <tr>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-right">
+                            فئة المصروف
+                          </th>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-center w-[28%]">
+                            المبلغ
+                          </th>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-center w-[20%]">
+                            النسبة
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {expenseBreakdownList.map((row) => (
+                          <tr key={`a4-expcat-${row.label}`}>
+                            <td className="border border-[#94a3b8] p-1 font-bold">{row.label}</td>
+                            <td className="border border-[#94a3b8] p-1 text-center font-mono tabular-nums">
+                              {formatMoney(row.amount)}
+                            </td>
+                            <td className="border border-[#94a3b8] p-1 text-center font-mono tabular-nums">
+                              {totalExpenses > 0 ? `${((row.amount / totalExpenses) * 100).toFixed(1)}%` : '0%'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Official Approval & Signatures */}
+                <div className="grid grid-cols-2 gap-4 pt-3 mt-2 border-t border-[#cbd5e1] text-[0.76rem]">
+                  <div className="border border-[#cbd5e1] rounded-lg p-2.5 bg-slate-50 min-h-[74px]">
+                    <div className="font-extrabold text-[#06294e] mb-1">اعتماد الإدارة المالية / المحاسب</div>
+                    <div className="text-[#475569]">الاسم والتوقيع: ...................................................</div>
+                  </div>
+                  <div className="border border-[#cbd5e1] rounded-lg p-2.5 bg-slate-50 min-h-[74px]">
+                    <div className="font-extrabold text-[#06294e] mb-1">مصادقة الشركاء / الإدارة العامة</div>
+                    <div className="text-[#475569]">الختم والتوقيع: ...................................................</div>
+                  </div>
+                </div>
+              </div>
+              {renderOfficialFooter(pageNo)}
+            </div>
+          );
+        })()}
+
+        {/* Paginated Journal Entries Ledger A4 Pages */}
+        {effectiveJournalChunks.map((chunk, chunkIdx) => {
+          currentPageCursor += 1;
+          const pageNo = currentPageCursor;
+          const isLastJournalChunk = chunkIdx === effectiveJournalChunks.length - 1;
+          return (
+            <div key={`a4-je-page-${chunkIdx}`} className="official-a4-page">
+              {renderOfficialWatermark()}
+              <div className="relative z-10 flex-1 space-y-3">
+                {renderOfficialHeader('سجل قيود اليومية')}
+
+                <div className="bg-[#06294e] text-white rounded-lg px-4 py-2 flex items-center justify-between text-xs">
+                  <div>
+                    <div className="font-black text-sm">
+                      دفتر قيود اليومية المحاسبية
+                      {effectiveJournalChunks.length > 1
+                        ? ` (${chunkIdx + 1} من ${effectiveJournalChunks.length})`
+                        : ''}
+                    </div>
+                    <div className="text-[0.7rem] text-amber-300 font-bold mt-0.5">
+                      الفترة: {periodLabel} · إجمالي القيود: {filteredJournalEntries.length}
+                    </div>
+                  </div>
+                  <div className="font-mono text-[0.75rem] font-bold tabular-nums">
+                    إجمالي الحركة: {formatMoney(totalJournalVolume)}
+                  </div>
+                </div>
+
+                {chunk.length === 0 ? (
+                  <div className="border border-[#cbd5e1] rounded-lg p-6 text-center text-xs text-[#475569]">
+                    لا توجد قيود يومية مسجلة ضمن الفترة المحددة ({periodLabel}).
+                  </div>
+                ) : (
+                  <table className="w-full border-collapse text-[0.72rem] bg-white/95">
+                    <thead>
+                      <tr>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold w-[12%] text-center">
+                          التاريخ
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold text-right">
+                          البيان (الوصف)
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold w-[22%] text-right">
+                          الحساب المدين
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold w-[22%] text-right">
+                          الحساب الدائن
+                        </th>
+                        <th className="border border-[#94a3b8] p-1.5 bg-slate-100 text-[#06294e] font-extrabold w-[15%] text-center">
+                          المبلغ
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {chunk.map((je) => (
+                        <tr key={`a4-je-${je.id}`}>
+                          <td className="border border-[#94a3b8] p-1.5 text-center font-mono tabular-nums whitespace-nowrap">
+                            {je.date}
+                          </td>
+                          <td className="border border-[#94a3b8] p-1.5 font-semibold">{je.description}</td>
+                          <td className="border border-[#94a3b8] p-1.5 text-[#047857]">{je.debitAccount}</td>
+                          <td className="border border-[#94a3b8] p-1.5 text-[#4338ca]">{je.creditAccount}</td>
+                          <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-bold text-[#06294e] tabular-nums">
+                            {formatMoney(je.amount)}
+                          </td>
+                        </tr>
+                      ))}
+                      {isLastJournalChunk && (
+                        <tr className="bg-[#fff5ee]">
+                          <td colSpan={4} className="border border-[#94a3b8] p-1.5 font-black text-[#06294e]">
+                            الإجمالي العام لقيود اليومية ({filteredJournalEntries.length} قيد)
+                          </td>
+                          <td className="border border-[#94a3b8] p-1.5 text-center font-mono font-black text-[#f37021] tabular-nums">
+                            {formatMoney(totalJournalVolume)}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              {renderOfficialFooter(pageNo)}
+            </div>
+          );
+        })}
+
+        {/* Operations Detail Page (Daily Sales & Operating Expenses) for Scope === 'all' */}
+        {showOperationsInA4 && (() => {
+          currentPageCursor += 1;
+          const pageNo = currentPageCursor;
+          return (
+            <div className="official-a4-page">
+              {renderOfficialWatermark()}
+              <div className="relative z-10 flex-1 space-y-3">
+                {renderOfficialHeader('سجل المبيعات والمصاريف')}
+
+                <div className="bg-[#06294e] text-white rounded-lg px-4 py-2 flex items-center justify-between text-xs">
+                  <div className="font-black text-sm">ملحق حركة المبيعات اليومية والمصاريف التشغيلية</div>
+                  <div className="text-[0.7rem] text-amber-300 font-bold">الفترة: {periodLabel}</div>
+                </div>
+
+                {filteredDailySales.length > 0 && (
+                  <div>
+                    <h4 className="text-[0.8rem] font-black text-[#06294e] mb-1 border-r-4 border-[#f37021] pr-2">
+                      حركة المبيعات اليومية (أحدث {Math.min(10, filteredDailySales.length)} سجلات)
+                    </h4>
+                    <table className="w-full border-collapse text-[0.72rem] bg-white/95">
+                      <thead>
+                        <tr>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                            التاريخ
+                          </th>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-right">
+                            رقم الفاتورة / العميل
+                          </th>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-right">
+                            المشروع / البيان
+                          </th>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                            المبلغ
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredDailySales.slice(0, 10).map((s) => (
+                          <tr key={`a4-sale-${s.id}`}>
+                            <td className="border border-[#94a3b8] p-1 text-center font-mono tabular-nums">{s.date}</td>
+                            <td className="border border-[#94a3b8] p-1 font-bold">
+                              {s.invoiceNumber} — {s.clientName}
+                            </td>
+                            <td className="border border-[#94a3b8] p-1">{s.projectName}</td>
+                            <td className="border border-[#94a3b8] p-1 text-center font-mono font-bold text-[#047857] tabular-nums">
+                              {formatMoney(s.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {filteredExpenses.length > 0 && (
+                  <div>
+                    <h4 className="text-[0.8rem] font-black text-[#06294e] mb-1 border-r-4 border-[#f37021] pr-2">
+                      سجل المصاريف التشغيلية (أحدث {Math.min(10, filteredExpenses.length)} سجلات)
+                    </h4>
+                    <table className="w-full border-collapse text-[0.72rem] bg-white/95">
+                      <thead>
+                        <tr>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                            التاريخ
+                          </th>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-right">
+                            البيان
+                          </th>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                            الجهة المسددة
+                          </th>
+                          <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold text-center">
+                            المبلغ
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredExpenses.slice(0, 10).map((exp) => (
+                          <tr key={`a4-exp-${exp.id}`}>
+                            <td className="border border-[#94a3b8] p-1 text-center font-mono tabular-nums">
+                              {exp.date}
+                            </td>
+                            <td className="border border-[#94a3b8] p-1 font-semibold">{exp.description}</td>
+                            <td className="border border-[#94a3b8] p-1 text-center">
+                              {exp.paidSource === 'partner' && exp.paidByPartnerName
+                                ? `شريك: ${exp.paidByPartnerName}`
+                                : exp.paidSource === 'bank'
+                                ? 'الحساب البنكي'
+                                : 'الصندوق الرئيسي'}
+                            </td>
+                            <td className="border border-[#94a3b8] p-1 text-center font-mono font-bold text-[#b91c1c] tabular-nums">
+                              {formatMoney(exp.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              {renderOfficialFooter(pageNo)}
+            </div>
+          );
+        })()}
+      </div>
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import { AppSettings, OfficialCurrencyCode } from '../types';
+import { AppSettings, Currency, OfficialCurrencyCode } from '../types';
 import { COMPANY_INFO } from '../mockData';
 
 export const APP_SETTINGS_STORAGE_KEY = 'rawafid_app_settings_v1';
@@ -39,9 +39,15 @@ export function loadAppSettings(): AppSettings {
     const raw = localStorage.getItem(APP_SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_APP_SETTINGS;
     const parsed = JSON.parse(raw);
+    const previousGeneratedLogo = '/src/assets/images/rawafid_erp_logo_1795950653846.jpg';
+    const migratedLogo =
+      !parsed?.logoDataUrl || parsed.logoDataUrl === previousGeneratedLogo
+        ? DEFAULT_APP_SETTINGS.logoDataUrl
+        : parsed.logoDataUrl;
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      logoDataUrl: migratedLogo,
       managers:
         Array.isArray(parsed?.managers) && parsed.managers.length > 0
           ? parsed.managers
@@ -55,6 +61,38 @@ export function loadAppSettings(): AppSettings {
 export function getCurrencySymbol(settings?: AppSettings): string {
   const code = settings?.officialCurrency || 'ILS';
   return CURRENCY_META[code]?.symbol || '₪';
+}
+
+export function getStoredExchangeRates(
+  baseSettings: AppSettings,
+  currencies?: Currency[]
+): { ilsPerUsd: number; ilsPerJod: number } {
+  const ilsFromStore = currencies?.find((c) => c.code === 'ILS')?.rateToUSD;
+  const jodFromStore = currencies?.find((c) => c.code === 'JOD')?.rateToUSD;
+  const ilsPerUsd =
+    ilsFromStore && ilsFromStore > 0 ? ilsFromStore : baseSettings.ilsPerUsd > 0 ? baseSettings.ilsPerUsd : 3.65;
+  const ilsPerJod =
+    baseSettings.ilsPerJod > 0
+      ? baseSettings.ilsPerJod
+      : jodFromStore && jodFromStore > 0
+      ? Number((ilsPerUsd / jodFromStore).toFixed(2))
+      : 5.15;
+  return { ilsPerUsd, ilsPerJod };
+}
+
+export function resolveCurrencySettings(
+  baseSettings: AppSettings,
+  targetCurrency: OfficialCurrencyCode,
+  currencies?: Currency[]
+): AppSettings {
+  const { ilsPerUsd, ilsPerJod } = getStoredExchangeRates(baseSettings, currencies);
+  return {
+    ...baseSettings,
+    officialCurrency: targetCurrency,
+    ilsPerUsd,
+    ilsPerJod,
+    convertDisplayByRate: true,
+  };
 }
 
 export function convertIlsToDisplay(amountInIls: number, settings?: AppSettings): number {

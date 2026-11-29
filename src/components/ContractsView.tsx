@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { motion } from 'motion/react';
 import {
   CheckRecord,
   Client,
   ContractAccessoryLine,
   ContractCurrencyCode,
   ContractEquipmentItem,
+  ContractLifecycleStatus,
   ContractMountingSurface,
   ContractState,
   ContractSupplierDirectoryItem,
@@ -20,20 +22,15 @@ import {
   QuotationContractDraft,
   SavedContract,
   Supplier,
-  SupplierOperationPayload,
-  SupplierTransaction,
 } from '../types';
 import {
   COMPANY_INFO,
   CONTRACT_CURRENCY_META,
-  DEFAULT_CONTRACT_CATALOG,
   DEFAULT_CONTRACT_STATE,
-  DEFAULT_CONTRACT_SUPPLIERS,
 } from '../mockData';
 import { RawafidLogo } from './RawafidLogo';
 import { ContractQuestionWizard } from './ContractQuestionWizard';
 import { QuotationBuilderView } from './QuotationBuilderView';
-import { UnifiedSuppliersView } from './UnifiedSuppliersView';
 import {
   buildPaymentNotesFromSplit,
   calculateContractPricingSummary,
@@ -57,7 +54,6 @@ import {
   Sparkles,
   BookmarkCheck,
   FileText,
-  Truck,
   Copy,
   FolderOpen,
   Search,
@@ -70,17 +66,27 @@ import {
   Wrench,
   Coins,
   Sun,
+  Archive,
+  ArchiveRestore,
+  Ban,
+  CalendarClock,
+  BellRing,
+  FileDown,
+  Clock,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
-import { buildWhatsAppUrl } from '../utils/whatsapp';
+import { buildWhatsAppUrl, normalizeWhatsAppPhone } from '../utils/whatsapp';
+import { exportA4PagesToPdf } from '../utils/pdfExport';
+import { buildContractWhatsAppTableMessage } from '../utils/contractWhatsAppFormatter';
+import { ContractWhatsAppShareModal } from './ContractWhatsAppShareModal';
 import {
   deleteErpDoc,
   subscribeWorkspaceCollection,
   upsertErpDoc,
 } from '../services/firestoreErp';
 
-export type ContractsSubTab = 'editor' | 'wizard' | 'saved' | 'quotations' | 'suppliers';
+export type ContractsSubTab = 'editor' | 'wizard' | 'saved' | 'archive' | 'quotations';
 
 export interface ContractPipelinePayload {
   project: Project;
@@ -96,17 +102,15 @@ export interface ContractPipelinePayload {
 
 interface ContractsViewProps {
   clients: Client[];
-  suppliers: Supplier[];
   products: Product[];
+  catalog: ContractEquipmentItem[];
+  onCatalogChange: React.Dispatch<React.SetStateAction<ContractEquipmentItem[]>>;
+  suppliersDirectory: ContractSupplierDirectoryItem[];
   onRegisterProjectFromContract?: (project: Project) => void;
   onConvertContractToPipeline?: (payload: ContractPipelinePayload) => void;
   incomingQuotationDraft?: QuotationContractDraft | null;
   onClearQuotationDraft?: () => void;
-  onAddSupplierToErp?: (supplier: Supplier) => void;
-  onUpdateSupplierInErp?: (supplier: Supplier) => void;
-  onDeleteSupplierInErp?: (supplierId: string) => void;
-  onAddSupplierTransaction?: (supplierId: string, tx: SupplierTransaction) => void;
-  onSupplierOperation?: (op: SupplierOperationPayload) => void;
+  onAddSupplierWithDirectory?: (sup: Supplier, dirItem: ContractSupplierDirectoryItem) => void;
   initialSubTab?: ContractsSubTab;
   navNonce?: number;
 }
@@ -237,19 +241,82 @@ const recalcMaintDates = (startOrInstIso: string, freeMonths: number) => {
   return { maintStart, maintEnd, maintRenew };
 };
 
+const getContractLifecycleStatus = (contractState: ContractState): ContractLifecycleStatus =>
+  contractState.contractStatus || 'active';
+
+const isContractArchived = (contractState: ContractState): boolean =>
+  getContractLifecycleStatus(contractState) !== 'active';
+
+const isContractOlderThanDays = (contractState: ContractState, days = 90): boolean => {
+  if (!contractState.contractDate) return false;
+  const parsed = new Date(contractState.contractDate);
+  if (Number.isNaN(parsed.getTime())) return false;
+  const diffMs = Date.now() - parsed.getTime();
+  return diffMs >= days * 24 * 60 * 60 * 1000;
+};
+
+const DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS = 30;
+
+const parseLocalIsoDate = (iso?: string): Date | null => {
+  if (!iso) return null;
+  const parts = iso.trim().split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+};
+
+const getDaysUntilIso = (iso?: string): number | null => {
+  const target = parseLocalIsoDate(iso);
+  if (!target) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+};
+
+const getContractExpiryDate = (contractState: ContractState): string | null => {
+  const explicit = (contractState.expiryDate || '').trim();
+  if (explicit) return explicit;
+  if (contractState.contractType === 'maintenance') {
+    const maintEnd = (contractState.maintEnd || '').trim();
+    return maintEnd || null;
+  }
+  return null;
+};
+
+const getContractAlertWindowDays = (contractState: ContractState, globalWindowDays: number): number => {
+  const custom = Number(contractState.renewalAlertDays);
+  if (Number.isFinite(custom) && custom > 0) return Math.round(custom);
+  return globalWindowDays;
+};
+
+const formatExpiryCountdown = (daysLeft: number): string => {
+  if (daysLeft < 0) return `منتهي منذ ${Math.abs(daysLeft)} يوم`;
+  if (daysLeft === 0) return 'ينتهي اليوم';
+  if (daysLeft === 1) return 'ينتهي غداً';
+  if (daysLeft === 2) return 'ينتهي بعد يومين';
+  return `متبقي ${daysLeft} يوم`;
+};
+
+const buildRenewalContractNumber = (currentNum: string): string => {
+  const trimmed = (currentNum || 'RW-2026').trim();
+  const match = trimmed.match(/^(.*)-R(\d+)$/i);
+  if (match) {
+    const nextIdx = (parseInt(match[2], 10) || 1) + 1;
+    return `${match[1]}-R${nextIdx}`;
+  }
+  return `${trimmed}-R1`;
+};
+
 export const ContractsView: React.FC<ContractsViewProps> = ({
   clients,
-  suppliers,
   products,
+  catalog,
+  onCatalogChange,
+  suppliersDirectory,
   onRegisterProjectFromContract,
   onConvertContractToPipeline,
   incomingQuotationDraft = null,
   onClearQuotationDraft,
-  onAddSupplierToErp,
-  onUpdateSupplierInErp,
-  onDeleteSupplierInErp,
-  onAddSupplierTransaction,
-  onSupplierOperation,
+  onAddSupplierWithDirectory,
   initialSubTab = 'editor',
   navNonce = 0,
 }) => {
@@ -258,6 +325,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [subTab, setSubTab] = useState<ContractsSubTab>(initialSubTab);
   const lastHandledDraftNonceRef = useRef<number | null>(null);
   const cloudSyncDebounceRef = useRef<number | null>(null);
+  const contractPrintRef = useRef<HTMLDivElement | null>(null);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const setCatalog = onCatalogChange;
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -268,24 +338,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       return saved ? { ...DEFAULT_CONTRACT_STATE, ...JSON.parse(saved) } : DEFAULT_CONTRACT_STATE;
     } catch {
       return DEFAULT_CONTRACT_STATE;
-    }
-  });
-
-  const [catalog, setCatalog] = useState<ContractEquipmentItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_catalog_v3');
-      return saved ? JSON.parse(saved) : DEFAULT_CONTRACT_CATALOG;
-    } catch {
-      return DEFAULT_CONTRACT_CATALOG;
-    }
-  });
-
-  const [suppliersDirectory, setSuppliersDirectory] = useState<ContractSupplierDirectoryItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('rawafid_suppliers_v1');
-      return saved ? JSON.parse(saved) : DEFAULT_CONTRACT_SUPPLIERS;
-    } catch {
-      return DEFAULT_CONTRACT_SUPPLIERS;
     }
   });
 
@@ -328,11 +380,82 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   });
 
   const [savedSearch, setSavedSearch] = useState('');
+  const [savedFilterMode, setSavedFilterMode] = useState<'all' | 'expiring'>('all');
+  const [archiveSearch, setArchiveSearch] = useState('');
+  const [archiveStatusFilter, setArchiveStatusFilter] = useState<'all' | 'completed' | 'canceled' | 'archived'>('all');
+  const [expiryAlertWindowDays, setExpiryAlertWindowDays] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('rawafid_contract_alert_window_v1');
+      const parsed = saved ? parseInt(saved, 10) : DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS;
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    } catch {}
+    return DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS;
+  });
+  const [showExpiryAlertsPanel, setShowExpiryAlertsPanel] = useState<boolean>(true);
+  const [isScheduleModalOpen, setIsScheduleModalOpen] = useState<boolean>(false);
+  const [waScheduleConfig, setWaScheduleConfig] = useState<{
+    enabled: boolean;
+    triggerDaysBefore: number;
+    sendTime: string;
+    repeatEveryDays: number;
+    templateKey: 'friendly' | 'urgent' | 'maintenance';
+  }>(() => {
+    try {
+      const saved = localStorage.getItem('rawafid_wa_schedule_config_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          enabled: parsed.enabled !== false,
+          triggerDaysBefore: Number(parsed.triggerDaysBefore) > 0 ? Number(parsed.triggerDaysBefore) : 30,
+          sendTime: typeof parsed.sendTime === 'string' && parsed.sendTime ? parsed.sendTime : '09:00',
+          repeatEveryDays: Number(parsed.repeatEveryDays) > 0 ? Number(parsed.repeatEveryDays) : 7,
+          templateKey:
+            parsed.templateKey === 'urgent' || parsed.templateKey === 'maintenance'
+              ? parsed.templateKey
+              : 'friendly',
+        };
+      }
+    } catch {}
+    return {
+      enabled: true,
+      triggerDaysBefore: 30,
+      sendTime: '09:00',
+      repeatEveryDays: 7,
+      templateKey: 'friendly',
+    };
+  });
+  const [waReminderLogs, setWaReminderLogs] = useState<
+    Record<string, { lastSentAt: string; sentCount: number; lastPhone: string }>
+  >(() => {
+    try {
+      const saved = localStorage.getItem('rawafid_wa_reminder_logs_v1');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return {};
+  });
+  const [reminderDraft, setReminderDraft] = useState<{
+    contractId: string;
+    contractNumber: string;
+    clientName: string;
+    phone: string;
+    expiryDate: string;
+    daysLeft: number | null;
+    contractTypeLabel: string;
+    templateKey: 'friendly' | 'urgent' | 'maintenance';
+    message: string;
+  } | null>(null);
+  const [reminderCopied, setReminderCopied] = useState(false);
+  const [waShareDraft, setWaShareDraft] = useState<{
+    contractId: string;
+    phone: string;
+    introNote?: string;
+    mode?: 'image' | 'table';
+  } | null>(null);
 
   // Quick Add Bar state
-  const [quickEqId, setQuickEqId] = useState<string>(() => DEFAULT_CONTRACT_CATALOG[0]?.id || '');
+  const [quickEqId, setQuickEqId] = useState<string>(() => catalog[0]?.id || '');
   const [quickQty, setQuickQty] = useState<number>(1);
-  const [quickSupId, setQuickSupId] = useState<string>(() => DEFAULT_CONTRACT_CATALOG[0]?.suppliers[0]?.supplierId || '');
+  const [quickSupId, setQuickSupId] = useState<string>(() => catalog[0]?.suppliers[0]?.supplierId || '');
 
   // Catalog Modal & Preview state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -377,54 +500,27 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
   useEffect(() => {
     try {
-      localStorage.setItem('rawafid_catalog_v3', JSON.stringify(catalog));
-    } catch {}
-  }, [catalog]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('rawafid_suppliers_v1', JSON.stringify(suppliersDirectory));
-    } catch {}
-  }, [suppliersDirectory]);
-
-  // Keep contract suppliers directory synchronized with ERP suppliers
-  useEffect(() => {
-    setSuppliersDirectory((prev) => {
-      const byId = new Map(prev.map((d) => [d.id, d]));
-      let changed = false;
-      suppliers.forEach((sup) => {
-        const existing = byId.get(sup.id);
-        const mapped: ContractSupplierDirectoryItem = {
-          id: sup.id,
-          name: sup.name,
-          companyName: sup.companyName || sup.name,
-          contactPerson: sup.contactPerson,
-          phone: sup.phone,
-          term: sup.paymentTerm || 'credit',
-          days: sup.paymentDays ?? 30,
-        };
-        if (
-          !existing ||
-          existing.name !== mapped.name ||
-          existing.companyName !== mapped.companyName ||
-          existing.contactPerson !== mapped.contactPerson ||
-          existing.phone !== mapped.phone ||
-          existing.term !== mapped.term ||
-          existing.days !== mapped.days
-        ) {
-          byId.set(sup.id, mapped);
-          changed = true;
-        }
-      });
-      return changed ? Array.from(byId.values()) : prev;
-    });
-  }, [suppliers]);
-
-  useEffect(() => {
-    try {
       localStorage.setItem('rawafid_wizard_templates_v1', JSON.stringify(wizardTemplates));
     } catch {}
   }, [wizardTemplates]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('rawafid_contract_alert_window_v1', String(expiryAlertWindowDays));
+    } catch {}
+  }, [expiryAlertWindowDays]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('rawafid_wa_schedule_config_v1', JSON.stringify(waScheduleConfig));
+    } catch {}
+  }, [waScheduleConfig]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('rawafid_wa_reminder_logs_v1', JSON.stringify(waReminderLogs));
+    } catch {}
+  }, [waReminderLogs]);
 
   // Keep quickSupId synced with selected quickEqId
   useEffect(() => {
@@ -445,7 +541,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       (profile.role !== 'pending' || profile.workspaceId === `ws-${profile.uid}`)
   );
 
-  // Sync saved contracts & catalog from Firestore when cloud workspace is active
+  // Sync saved contracts from Firestore when cloud workspace is active
   useEffect(() => {
     if (!canSyncCloud || !profile?.workspaceId) return;
     const wsId = profile.workspaceId;
@@ -454,14 +550,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         setSavedContracts(remote.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
       }
     });
-    const unsubCatalog = subscribeWorkspaceCollection<ContractEquipmentItem>('contractCatalog', wsId, (remote) => {
-      if (remote.length > 0) {
-        setCatalog(remote);
-      }
-    });
     return () => {
       unsubContracts();
-      unsubCatalog();
     };
   }, [canSyncCloud, profile?.workspaceId]);
 
@@ -620,6 +710,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
     if (newCatalogAdditions.length > 0) {
       setCatalog((prev) => [...newCatalogAdditions, ...prev]);
+      if (canSyncCloud && profile?.workspaceId) {
+        newCatalogAdditions.forEach((it) => void upsertErpDoc('contractCatalog', profile.workspaceId, it));
+      }
     }
 
     const newContractNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
@@ -639,6 +732,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       installmentsCount: 2,
       clientNeedsSummary: incomingQuotationDraft.projectName,
       selectedItems: selectedFromQuote,
+      contractStatus: 'active',
+      archivedAt: undefined,
     };
 
     setActiveContractId(`sc-${Date.now()}`);
@@ -651,6 +746,23 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const showNotice = (msg: string) => {
     setStatusMessage(msg);
     setTimeout(() => setStatusMessage(null), 4000);
+  };
+
+  const handleExportContractPdf = async () => {
+    if (isExportingPdf) return;
+    setIsExportingPdf(true);
+    try {
+      const safeNum = (state.contractNumber || 'contract').replace(/[^0-9A-Za-z\u0600-\u06FF_-]/g, '_');
+      const savedName = await exportA4PagesToPdf(contractPrintRef.current, `rawafid-contract-${safeNum}.pdf`, {
+        pageSelector: '.contract-a4-page',
+      });
+      showNotice(`تم تصدير العقد بصيغة PDF على الورق الرسمي للشركة (${savedName}).`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'تعذر إنشاء ملف PDF.';
+      showNotice(message);
+    } finally {
+      setIsExportingPdf(false);
+    }
   };
 
   const formatMoney = (amount: number, currency: ContractCurrencyCode = state.currency) => {
@@ -743,6 +855,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         visitsPerYear: prev.visitsPerYear || 4,
         includeAppendix2: false,
         laborCost: 0,
+        expiryDate: dates.maintEnd,
         ...dates,
       };
     });
@@ -792,6 +905,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       maintStart: dates.maintStart,
       maintEnd: dates.maintEnd,
       maintRenew: dates.maintRenew,
+      expiryDate: dates.maintEnd,
+      renewalAlertDays: DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS,
       executionDays: undefined,
       clientNeedsSummary: `صيانة دورية ووقائية لنظام العقد المرجعي رقم ${state.contractNumber}`,
       warrantySummary: `فترة مجانية مدتها ${freeM} شهور من تاريخ التشغيل الفعلي (${instDate})، يتلوها عقد صيانة سنوي (${visits} زيارات/سنة).`,
@@ -1084,6 +1199,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       clientNeedsSummary: '',
       customTerms: '',
       selectedItems: [],
+      contractStatus: 'active',
+      archivedAt: undefined,
+      expiryDate: undefined,
+      renewalAlertDays: DEFAULT_CONTRACT_EXPIRY_ALERT_DAYS,
     };
     setActiveContractId(newId);
     setState(blankState);
@@ -1143,8 +1262,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         term: inlineSupTerm,
         days,
       };
-      setSuppliersDirectory((prev) => [...prev, newDirSup]);
-      onAddSupplierToErp?.({
+      const newSup: Supplier = {
         id: newSupId,
         name: compName,
         companyName: compName,
@@ -1156,16 +1274,17 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         paymentTerm: inlineSupTerm,
         paymentDays: days,
         transactions: [],
-      });
+      };
+      onAddSupplierWithDirectory?.(newSup, newDirSup);
       supObj = { supplierId: newSupId, name: compName, cost: Number(newEqCost) || 0, term: inlineSupTerm, days };
     } else {
       const dirSup = suppliersDirectory.find((s) => s.id === newEqSupplierVal) || suppliersDirectory[0];
       supObj = {
-        supplierId: dirSup.id,
-        name: dirSup.companyName || dirSup.name,
+        supplierId: dirSup?.id || 'sup-default',
+        name: dirSup?.companyName || dirSup?.name || 'مورد',
         cost: Number(newEqCost) || 0,
-        term: dirSup.term,
-        days: dirSup.days,
+        term: dirSup?.term || 'credit',
+        days: dirSup?.days ?? 30,
       };
     }
 
@@ -1181,6 +1300,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     };
 
     setCatalog((prev) => [newItem, ...prev]);
+    if (canSyncCloud && profile?.workspaceId) {
+      void upsertErpDoc('contractCatalog', profile.workspaceId, newItem);
+    }
     setState((prev) => ({
       ...prev,
       selectedItems: [...prev.selectedItems, { eqId: newId, qty: 1, supplierId: supObj.supplierId }],
@@ -1190,122 +1312,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     setInlineSupCompany('');
     setInlineSupPerson('');
     showNotice('تم حفظ البضاعة الجديدة وإضافتها إلى العقد.');
-  };
-
-  const handleAddOrLinkGoodFromHub = (params: {
-    existingEqId?: string;
-    category: string;
-    name: string;
-    warranty: string;
-    powerType: PowerType;
-    power: number;
-    supplierId: string;
-    cost: number;
-    term: PaymentTermType;
-    days: number;
-  }) => {
-    const dirSup = suppliersDirectory.find((s) => s.id === params.supplierId);
-    const erpSup = suppliers.find((s) => s.id === params.supplierId);
-    const supName = dirSup?.companyName || dirSup?.name || erpSup?.companyName || erpSup?.name || 'مورد';
-
-    if (params.existingEqId) {
-      setCatalog((prev) =>
-        prev.map((eq) => {
-          if (eq.id !== params.existingEqId) return eq;
-          const exists = eq.suppliers.some((sp) => sp.supplierId === params.supplierId);
-          if (exists) {
-            return {
-              ...eq,
-              suppliers: eq.suppliers.map((sp) =>
-                sp.supplierId === params.supplierId
-                  ? { ...sp, cost: params.cost, term: params.term, days: params.days }
-                  : sp
-              ),
-            };
-          }
-          return {
-            ...eq,
-            suppliers: [
-              ...eq.suppliers,
-              {
-                supplierId: params.supplierId,
-                name: supName,
-                cost: params.cost,
-                term: params.term,
-                days: params.days,
-              },
-            ],
-          };
-        })
-      );
-      showNotice(`تم ربط البضاعة وتحديث سعرها (${supName}) بنجاح.`);
-      return;
-    }
-
-    const newEqId = `eq-${Date.now()}`;
-    const newItem: ContractEquipmentItem = {
-      id: newEqId,
-      category: params.category,
-      name: params.name,
-      warranty: params.warranty,
-      power: params.power,
-      powerType: params.powerType,
-      suppliers: [
-        {
-          supplierId: params.supplierId,
-          name: supName,
-          cost: params.cost,
-          term: params.term,
-          days: params.days,
-        },
-      ],
-    };
-    setCatalog((prev) => [newItem, ...prev]);
-    showNotice(`تمت إضافة "${params.name}" إلى بضائع ${supName} بنجاح.`);
-  };
-
-  const handleUpdateGoodSupplierTerms = (
-    eqId: string,
-    supplierId: string,
-    cost: number,
-    term: PaymentTermType,
-    days: number
-  ) => {
-    setCatalog((prev) =>
-      prev.map((eq) =>
-        eq.id === eqId
-          ? {
-              ...eq,
-              suppliers: eq.suppliers.map((sp) =>
-                sp.supplierId === supplierId ? { ...sp, cost, term, days } : sp
-              ),
-            }
-          : eq
-      )
-    );
-  };
-
-  const handleRemoveGoodFromSupplier = (eqId: string, supplierId: string) => {
-    setCatalog((prev) =>
-      prev.map((eq) =>
-        eq.id === eqId
-          ? { ...eq, suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId) }
-          : eq
-      )
-    );
-    showNotice('تم فك ارتباط البضاعة بهذا المورد.');
-  };
-
-  const handleDeleteSupplierFromHub = (supplierId: string) => {
-    onDeleteSupplierInErp?.(supplierId);
-    setSuppliersDirectory((prev) => prev.filter((d) => d.id !== supplierId));
-    setCatalog((prev) =>
-      prev.map((eq) => ({
-        ...eq,
-        suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId),
-      }))
-    );
-    showNotice('تم حذف المورد وفك ارتباط بضائعه بنجاح.');
   };
 
   const handleUpdateEquipmentSupplierCost = (eqId: string, supplierId: string, newCost: number) => {
@@ -1518,12 +1524,183 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       clientName: `نسخة عميل جديد (من ${sc.state.clientName})`,
       clientId: '',
       clientPhone: '',
+      contractStatus: 'active',
+      archivedAt: undefined,
     };
     setActiveContractId(newId);
     setState(clonedState);
     setSubTab('editor');
     showNotice(
       `تم نسخ مواصفات العقد (${sc.state.contractNumber}) لعقد جديد برقم ${nextNum} — يمكنك الآن تعديل اسم وبيانات الزبون الجديد.`
+    );
+  };
+
+  const handleSetContractStatus = (
+    id: string,
+    nextStatus: ContractLifecycleStatus,
+    switchAwayIfArchived = true
+  ) => {
+    const nowIso = new Date().toISOString();
+    const target = savedContracts.find((c) => c.id === id);
+    if (!target) return;
+
+    const updatedContract: SavedContract = {
+      ...target,
+      updatedAt: nowIso,
+      state: {
+        ...target.state,
+        contractStatus: nextStatus,
+        archivedAt: nextStatus === 'active' ? undefined : target.state.archivedAt || nowIso,
+      },
+    };
+
+    const nextContracts = savedContracts.map((c) => (c.id === id ? updatedContract : c));
+    setSavedContracts(nextContracts);
+    try {
+      localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(nextContracts));
+    } catch {}
+    if (canSyncCloud && profile?.workspaceId) {
+      void upsertErpDoc('savedContracts', profile.workspaceId, updatedContract);
+    }
+
+    if (activeContractId === id) {
+      if (nextStatus !== 'active' && switchAwayIfArchived) {
+        const nextActive = nextContracts.find((c) => c.id !== id && !isContractArchived(c.state));
+        if (nextActive) {
+          setActiveContractId(nextActive.id);
+          setState(nextActive.state);
+        } else {
+          setState(updatedContract.state);
+        }
+      } else {
+        setState(updatedContract.state);
+      }
+    }
+
+    const statusNotices: Record<ContractLifecycleStatus, string> = {
+      active: `تمت استعادة العقد رقم ${target.state.contractNumber} إلى قائمة العقود النشطة.`,
+      completed: `تم تمييز العقد رقم ${target.state.contractNumber} كمكتمل ونقله إلى الأرشيف.`,
+      canceled: `تم تمييز العقد رقم ${target.state.contractNumber} كملغي ونقله إلى الأرشيف.`,
+      archived: `تم نقل العقد رقم ${target.state.contractNumber} إلى الأرشيف.`,
+    };
+    showNotice(statusNotices[nextStatus]);
+  };
+
+  const handleArchiveOlderContracts = (days = 90) => {
+    const olderTargets = savedContracts.filter(
+      (sc) => !isContractArchived(sc.state) && isContractOlderThanDays(sc.state, days)
+    );
+    if (olderTargets.length === 0) {
+      showNotice(`لا توجد عقود نشطة أقدم من ${days} يوماً للأرشفة حالياً.`);
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const olderIds = new Set(olderTargets.map((c) => c.id));
+    const nextContracts = savedContracts.map((sc) => {
+      if (!olderIds.has(sc.id)) return sc;
+      return {
+        ...sc,
+        updatedAt: nowIso,
+        state: {
+          ...sc.state,
+          contractStatus: 'archived' as ContractLifecycleStatus,
+          archivedAt: sc.state.archivedAt || nowIso,
+        },
+      };
+    });
+
+    setSavedContracts(nextContracts);
+    try {
+      localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(nextContracts));
+    } catch {}
+    if (canSyncCloud && profile?.workspaceId) {
+      nextContracts
+        .filter((c) => olderIds.has(c.id))
+        .forEach((c) => void upsertErpDoc('savedContracts', profile.workspaceId, c));
+    }
+
+    if (olderIds.has(activeContractId)) {
+      const firstActive = nextContracts.find((c) => !isContractArchived(c.state));
+      if (firstActive) {
+        setActiveContractId(firstActive.id);
+        setState(firstActive.state);
+      } else {
+        const updatedSelf = nextContracts.find((c) => c.id === activeContractId);
+        if (updatedSelf) setState(updatedSelf.state);
+      }
+    }
+
+    showNotice(`تم نقل ${olderTargets.length} عقد أقدم من ${days} يوماً إلى قسم الأرشيف بنجاح.`);
+  };
+
+  const handleRenewContract = (targetContract: SavedContract, archivePrevious = true) => {
+    const nowIso = new Date().toISOString();
+    const todayIso = formatLocalIso(new Date());
+    const currentExpiry = getContractExpiryDate(targetContract.state) || todayIso;
+    const nextExpiry = addMonthsIso(currentExpiry, 12);
+    const alertDays = getContractAlertWindowDays(targetContract.state, expiryAlertWindowDays);
+    const nextContractNumber = buildRenewalContractNumber(targetContract.state.contractNumber);
+    const nextId = `sc-${Date.now()}`;
+
+    const renewedState: ContractState = {
+      ...targetContract.state,
+      contractNumber: nextContractNumber,
+      contractDate: todayIso,
+      expiryDate: nextExpiry,
+      renewalAlertDays: alertDays,
+      contractStatus: 'active',
+      archivedAt: undefined,
+      ...(targetContract.state.contractType === 'maintenance'
+        ? {
+            isCompanionMaintenance: false,
+            freeMaintMonths: 0,
+            maintStart: currentExpiry,
+            maintEnd: nextExpiry,
+            maintRenew: addDaysIso(nextExpiry, -alertDays),
+          }
+        : {}),
+    };
+
+    const renewedSaved: SavedContract = {
+      id: nextId,
+      updatedAt: nowIso,
+      state: renewedState,
+    };
+
+    const updatedOld: SavedContract | null = archivePrevious
+      ? {
+          ...targetContract,
+          updatedAt: nowIso,
+          state: {
+            ...targetContract.state,
+            contractStatus: 'completed',
+            archivedAt: targetContract.state.archivedAt || nowIso,
+          },
+        }
+      : null;
+
+    const nextContracts = [
+      renewedSaved,
+      ...savedContracts.map((c) => (updatedOld && c.id === targetContract.id ? updatedOld : c)),
+    ];
+
+    setSavedContracts(nextContracts);
+    try {
+      localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(nextContracts));
+    } catch {}
+    if (canSyncCloud && profile?.workspaceId) {
+      void upsertErpDoc('savedContracts', profile.workspaceId, renewedSaved);
+      if (updatedOld) {
+        void upsertErpDoc('savedContracts', profile.workspaceId, updatedOld);
+      }
+    }
+
+    setActiveContractId(nextId);
+    setState(renewedState);
+    setSubTab('editor');
+    showNotice(
+      `تم تجديد العقد (${targetContract.state.contractNumber}) بعقد جديد رقم ${nextContractNumber} ساري حتى ${nextExpiry}${archivePrevious ? ' وأرشفة العقد السابق كمكتمل' : ''}.`
     );
   };
 
@@ -1540,11 +1717,14 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     try {
       localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(remaining));
     } catch {}
-    if (activeContractId === id && remaining[0]) {
-      setActiveContractId(remaining[0].id);
-      setState(remaining[0].state);
+    if (activeContractId === id) {
+      const nextTarget = remaining.find((c) => !isContractArchived(c.state)) || remaining[0];
+      if (nextTarget) {
+        setActiveContractId(nextTarget.id);
+        setState(nextTarget.state);
+      }
     }
-    showNotice('تم حذف العقد من السجل المحفوظ.');
+    showNotice('تم حذف العقد نهائياً من السجل.');
   };
 
   const handleSelectExistingClient = (clientId: string) => {
@@ -1556,6 +1736,171 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       clientPhone: c.phone,
       clientAddress: c.address,
     }));
+  };
+
+  const getContractTypeArabicLabel = (contractType: ContractType) =>
+    contractType === 'turnkey'
+      ? 'توريد وتركيب وتشغيل'
+      : contractType === 'supply'
+      ? 'شراء وتوريد'
+      : 'صيانة سنوية';
+
+  const buildRenewalReminderMessage = (
+    contractState: ContractState,
+    templateKey: 'friendly' | 'urgent' | 'maintenance',
+    expiryDate: string,
+    daysLeft: number | null
+  ): string => {
+    const typeLabel = getContractTypeArabicLabel(contractState.contractType);
+    const clientGreeting = `مرحباً ${contractState.clientName || 'عميلنا الكريم'}،`;
+    const m0 = settings.managers[0] || COMPANY_INFO.managers[0];
+    const companySign = `${settings.companyNameAr} — للتواصل: ${m0.phone}`;
+    const timingNote =
+      daysLeft !== null
+        ? `${expiryDate} (${formatExpiryCountdown(daysLeft)})`
+        : expiryDate || 'الموعد المحدد للتجديد';
+
+    if (templateKey === 'urgent') {
+      return [
+        clientGreeting,
+        `تنبيه بخصوص تجديد العقد رقم (${contractState.contractNumber}) — ${typeLabel}.`,
+        `موعد الانتهاء المجدول: ${timingNote}.`,
+        `يرجى المبادرة بالتواصل معنا لاعتماد التجديد وضمان استمرارية الضمان والدعم الفني دون انقطاع.`,
+        companySign,
+      ].join('\n');
+    }
+
+    if (templateKey === 'maintenance') {
+      return [
+        clientGreeting,
+        `نذكركم بقرب موعد تجديد العقد رقم (${contractState.contractNumber}) — ${typeLabel} بتاريخ ${timingNote}.`,
+        `يسعدنا تجديد العقد مع جدولة زيارة فحص وقائي شاملة للألواح والعاكس والبطاريات لضمان أعلى كفاءة إنتاجية.`,
+        companySign,
+      ].join('\n');
+    }
+
+    return [
+      clientGreeting,
+      `نود تذكيركم بلطف بموعد تجديد العقد رقم (${contractState.contractNumber}) — ${typeLabel}، حيث يوافق تاريخ الانتهاء ${timingNote}.`,
+      `يسعدنا تواصلكم لتأكيد التجديد أو تعديل أي بنود تحتاجونها.`,
+      companySign,
+    ].join('\n');
+  };
+
+  const openWhatsAppReminderModal = (sc: SavedContract) => {
+    const matchedClient = clients.find(
+      (c) =>
+        (c.name || '').trim().toLowerCase() === (sc.state.clientName || '').trim().toLowerCase()
+    );
+    const resolvedPhone = (sc.state.clientPhone || matchedClient?.phone || '').trim();
+    const expiryDate =
+      getContractExpiryDate(sc.state) ||
+      sc.state.maintRenew ||
+      sc.state.maintEnd ||
+      formatLocalIso(new Date());
+    const daysLeft = getDaysUntilIso(expiryDate);
+    const defaultTemplate: 'friendly' | 'urgent' | 'maintenance' =
+      daysLeft !== null && daysLeft <= 7
+        ? 'urgent'
+        : sc.state.contractType === 'maintenance'
+        ? 'maintenance'
+        : 'friendly';
+
+    setReminderCopied(false);
+    setReminderDraft({
+      contractId: sc.id,
+      contractNumber: sc.state.contractNumber,
+      clientName: sc.state.clientName || 'عميلنا الكريم',
+      phone: resolvedPhone,
+      expiryDate,
+      daysLeft,
+      contractTypeLabel: getContractTypeArabicLabel(sc.state.contractType),
+      templateKey: defaultTemplate,
+      message: buildRenewalReminderMessage(sc.state, defaultTemplate, expiryDate, daysLeft),
+    });
+  };
+
+  const openContractWhatsAppShareModal = (
+    sc: SavedContract,
+    options?: { introNote?: string; mode?: 'image' | 'table' }
+  ) => {
+    const matchedClient = clients.find(
+      (c) =>
+        (c.name || '').trim().toLowerCase() === (sc.state.clientName || '').trim().toLowerCase()
+    );
+    const resolvedPhone = (sc.state.clientPhone || matchedClient?.phone || '').trim();
+    if (sc.id !== activeContractId) {
+      setActiveContractId(sc.id);
+      setState(sc.state);
+    }
+    if (subTab !== 'editor') {
+      setSubTab('editor');
+    }
+    setWaShareDraft({
+      contractId: sc.id,
+      phone: resolvedPhone,
+      introNote: options?.introNote,
+      mode: options?.mode || 'image',
+    });
+  };
+
+  const handleApplyReminderTemplate = (templateKey: 'friendly' | 'urgent' | 'maintenance') => {
+    if (!reminderDraft) return;
+    const targetContract =
+      savedContracts.find((c) => c.id === reminderDraft.contractId) || {
+        id: activeContractId,
+        updatedAt: new Date().toISOString(),
+        state,
+      };
+    setReminderDraft({
+      ...reminderDraft,
+      templateKey,
+      message: buildRenewalReminderMessage(
+        targetContract.state,
+        templateKey,
+        reminderDraft.expiryDate,
+        reminderDraft.daysLeft
+      ),
+    });
+  };
+
+  const handleSyncReminderPhoneToContract = (contractId: string, newPhone: string) => {
+    const trimmed = newPhone.trim();
+    if (!trimmed) return;
+    const nowIso = new Date().toISOString();
+    setSavedContracts((prev) => {
+      const next = prev.map((c) =>
+        c.id === contractId
+          ? { ...c, updatedAt: nowIso, state: { ...c.state, clientPhone: trimmed } }
+          : c
+      );
+      try {
+        localStorage.setItem('rawafid_saved_contracts_v1', JSON.stringify(next));
+      } catch {}
+      if (canSyncCloud && profile?.workspaceId) {
+        const updated = next.find((c) => c.id === contractId);
+        if (updated) void upsertErpDoc('savedContracts', profile.workspaceId, updated);
+      }
+      return next;
+    });
+    if (contractId === activeContractId) {
+      setState((prev) => ({ ...prev, clientPhone: trimmed }));
+    }
+  };
+
+  const recordWhatsAppReminderSent = (contractId: string, phone: string) => {
+    const nowIso = new Date().toISOString();
+    setWaReminderLogs((prev) => {
+      const existing = prev[contractId];
+      return {
+        ...prev,
+        [contractId]: {
+          lastSentAt: nowIso,
+          sentCount: (existing?.sentCount || 0) + 1,
+          lastPhone: phone.trim(),
+        },
+      };
+    });
   };
 
   const getTermBadge = (term: PaymentTermType, days: number) => {
@@ -1583,17 +1928,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   // A4 Document Shared Renderers
   const renderPageWatermark = () => (
     <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-0">
-      {effectiveLogoUrl ? (
-        <img
-          src={effectiveLogoUrl}
-          alt=""
-          className="w-[145mm] max-w-[76%] h-auto opacity-[0.085] -rotate-10 object-contain"
-        />
-      ) : (
-        <div className="opacity-[0.085] -rotate-10">
-          <RawafidLogo variant="full" width={480} height={280} />
-        </div>
-      )}
+      <div className="opacity-[0.085] -rotate-10">
+        <RawafidLogo variant="full" width={420} height={280} customSrc={effectiveLogoUrl || undefined} />
+      </div>
     </div>
   );
 
@@ -1611,11 +1948,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         </div>
 
         <div className="shrink-0 text-center flex flex-col items-center justify-center">
-          {effectiveLogoUrl ? (
-            <img src={effectiveLogoUrl} alt={settings.companyNameAr} className="w-[165px] h-[95px] object-contain block" />
-          ) : (
-            <RawafidLogo variant="full" width={165} height={95} />
-          )}
+          <RawafidLogo variant="full" width={118} height={80} customSrc={effectiveLogoUrl || undefined} />
           <div className="text-[0.65rem] font-extrabold text-[#f37021] mt-0.5">{copyLabel}</div>
         </div>
 
@@ -2413,7 +2746,112 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       c.suppliers.some((s) => s.name.toLowerCase().includes(q));
     return matchCat && matchSearch;
   });
-  const filteredSavedContracts = savedContracts.filter((sc) => {
+  const activeContracts = useMemo(
+    () => savedContracts.filter((sc) => !isContractArchived(sc.state)),
+    [savedContracts]
+  );
+
+  const archivedContracts = useMemo(
+    () => savedContracts.filter((sc) => isContractArchived(sc.state)),
+    [savedContracts]
+  );
+
+  const olderActiveContracts = useMemo(
+    () => activeContracts.filter((sc) => isContractOlderThanDays(sc.state, 90)),
+    [activeContracts]
+  );
+
+  type ContractExpirationSeverity = 'expired' | 'urgent' | 'upcoming';
+  interface ContractExpirationAlert {
+    contract: SavedContract;
+    expiryDate: string;
+    daysLeft: number;
+    thresholdDays: number;
+    severity: ContractExpirationSeverity;
+  }
+
+  const contractExpirationAlerts = useMemo<ContractExpirationAlert[]>(() => {
+    const items: ContractExpirationAlert[] = [];
+    activeContracts.forEach((sc) => {
+      const expiryDate = getContractExpiryDate(sc.state);
+      if (!expiryDate) return;
+      const daysLeft = getDaysUntilIso(expiryDate);
+      if (daysLeft === null) return;
+      const thresholdDays = getContractAlertWindowDays(sc.state, expiryAlertWindowDays);
+      if (daysLeft <= thresholdDays) {
+        const severity: ContractExpirationSeverity =
+          daysLeft < 0 ? 'expired' : daysLeft <= 7 ? 'urgent' : 'upcoming';
+        items.push({ contract: sc, expiryDate, daysLeft, thresholdDays, severity });
+      }
+    });
+    return items.sort((a, b) => a.daysLeft - b.daysLeft);
+  }, [activeContracts, expiryAlertWindowDays]);
+
+  const expiringAlertById = useMemo(() => {
+    const map = new Map<string, ContractExpirationAlert>();
+    contractExpirationAlerts.forEach((a) => map.set(a.contract.id, a));
+    return map;
+  }, [contractExpirationAlerts]);
+
+  const expiredContractsCount = contractExpirationAlerts.filter((a) => a.severity === 'expired').length;
+  const urgentContractsCount = contractExpirationAlerts.filter((a) => a.severity === 'urgent').length;
+
+  const scheduledWhatsAppQueue = useMemo(() => {
+    const now = new Date();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const [schedH, schedM] = (waScheduleConfig.sendTime || '09:00').split(':').map(Number);
+    const schedMinutes = (Number.isFinite(schedH) ? schedH : 9) * 60 + (Number.isFinite(schedM) ? schedM : 0);
+    const cooldownMs = Math.max(1, waScheduleConfig.repeatEveryDays) * 24 * 60 * 60 * 1000;
+
+    return activeContracts
+      .map((sc) => {
+        const expiryDate = getContractExpiryDate(sc.state);
+        if (!expiryDate) return null;
+        const daysLeft = getDaysUntilIso(expiryDate);
+        if (daysLeft === null || daysLeft >= waScheduleConfig.triggerDaysBefore) return null;
+
+        const matchedClient = clients.find(
+          (c) => (c.name || '').trim().toLowerCase() === (sc.state.clientName || '').trim().toLowerCase()
+        );
+        const phone = (sc.state.clientPhone || matchedClient?.phone || '').trim();
+        const hasValidPhone = Boolean(normalizeWhatsAppPhone(phone));
+        const log = waReminderLogs[sc.id];
+        const sentRecently = Boolean(
+          log && now.getTime() - new Date(log.lastSentAt).getTime() < cooldownMs
+        );
+
+        const status: 'missing_phone' | 'sent' | 'due_now' | 'scheduled' = !hasValidPhone
+          ? 'missing_phone'
+          : sentRecently
+          ? 'sent'
+          : waScheduleConfig.enabled && nowMinutes >= schedMinutes
+          ? 'due_now'
+          : 'scheduled';
+
+        const tplKey = daysLeft <= 7 ? 'urgent' : waScheduleConfig.templateKey;
+        const message = buildRenewalReminderMessage(sc.state, tplKey, expiryDate, daysLeft);
+        const waUrl = buildWhatsAppUrl(phone, message);
+
+        return {
+          contract: sc,
+          expiryDate,
+          daysLeft,
+          phone,
+          hasValidPhone,
+          log,
+          status,
+          message,
+          waUrl,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((a, b) => a.daysLeft - b.daysLeft);
+  }, [activeContracts, clients, waScheduleConfig, waReminderLogs]);
+
+  const dueWhatsAppRemindersCount = scheduledWhatsAppQueue.filter((item) => item.status === 'due_now').length;
+
+  const filteredSavedContracts = activeContracts.filter((sc) => {
+    if (savedFilterMode === 'expiring' && !expiringAlertById.has(sc.id)) return false;
     const q = savedSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -2423,30 +2861,107 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     );
   });
 
-  const subTabsConfig: { id: ContractsSubTab; label: string; count?: number; icon: React.FC<{ className?: string }> }[] = [
+  const filteredArchivedContracts = archivedContracts.filter((sc) => {
+    const lifecycle = getContractLifecycleStatus(sc.state);
+    if (archiveStatusFilter !== 'all' && lifecycle !== archiveStatusFilter) return false;
+    const q = archiveSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      sc.state.clientName.toLowerCase().includes(q) ||
+      sc.state.contractNumber.toLowerCase().includes(q) ||
+      sc.state.clientAddress.toLowerCase().includes(q)
+    );
+  });
+
+  const archivedCompletedCount = archivedContracts.filter(
+    (sc) => getContractLifecycleStatus(sc.state) === 'completed'
+  ).length;
+  const archivedCanceledCount = archivedContracts.filter(
+    (sc) => getContractLifecycleStatus(sc.state) === 'canceled'
+  ).length;
+  const archivedOnlyCount = archivedContracts.filter(
+    (sc) => getContractLifecycleStatus(sc.state) === 'archived'
+  ).length;
+
+  const subTabsConfig: {
+    id: ContractsSubTab;
+    label: string;
+    count?: number;
+    alertCount?: number;
+    icon: React.FC<{ className?: string }>;
+  }[] = [
     { id: 'editor', label: 'محرر العقد و A4', icon: FileSignature },
     { id: 'wizard', label: 'معالج العقود والقوالب', count: wizardTemplates.length, icon: Sparkles },
-    { id: 'saved', label: 'العقود المحفوظة', count: savedContracts.length, icon: BookmarkCheck },
+    {
+      id: 'saved',
+      label: 'العقود النشطة',
+      count: activeContracts.length,
+      alertCount: contractExpirationAlerts.length,
+      icon: BookmarkCheck,
+    },
+    { id: 'archive', label: 'الأرشيف', count: archivedContracts.length, icon: Archive },
     { id: 'quotations', label: 'عروض الأسعار', icon: FileText },
-    { id: 'suppliers', label: 'الموردين وبضائعهم', count: suppliers.length, icon: Truck },
   ];
 
-  const contractWhatsAppText = [
-    `مرحباً ${state.clientName || 'عميلنا الكريم'}،`,
-    `ملخص عقد رقم: ${state.contractNumber} (${settings.companyNameAr})`,
-    `• القدرة: عاكس ${metrics.inverterKw.toFixed(1)} kW | ألواح ${metrics.solarKwp.toFixed(2)} kWp${metrics.windKw > 0 ? ` | رياح ${metrics.windKw.toFixed(1)} kW` : ''}`,
-    `• القيمة الإجمالية: ${formatMoney(state.contractTotal)}`,
-    `• الدفعة الأولى: ${formatMoney(state.downPayment)} | الأقساط: ${state.installmentsCount}`,
-    state.paymentNotes ? `• آلية السداد: ${state.paymentNotes}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const contractWhatsAppText = useMemo(
+    () =>
+      buildContractWhatsAppTableMessage({
+        state,
+        metrics,
+        companyNameAr: settings.companyNameAr,
+        catalog,
+        includeEquipmentRows: true,
+      }),
+    [state, metrics, settings.companyNameAr, catalog]
+  );
 
   return (
     <div className="space-y-4">
-      {/* Unified Hub Sub-Navigation (Hidden in Print) */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-slate-900/95 p-2.5 rounded-2xl border border-slate-800 shadow-lg">
-        <div className="flex flex-wrap gap-1.5">
+      {/* Dedicated Contracts Module Header & Sub-Navigation (Hidden in Print) */}
+      <div className="no-print bg-slate-900/95 p-4 sm:p-5 rounded-2xl border border-slate-800 shadow-lg space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+              <FileSignature className="w-5 h-5 text-amber-400" />
+              إدارة عقود المشاريع وعروض الأسعار
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              وحدة متخصصة لتحرير العقود القانونية A4، معالج الأنظمة الذكي، أرشيف العقود المحفوظة، وعروض الأسعار — بمعزل تام عن حسابات الموردين والمشتريات.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsScheduleModalOpen(true)}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/35 font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+              title="جدولة إرسال رسائل WhatsApp التذكيرية تلقائياً للعقود القريبة من الانتهاء"
+            >
+              <Clock className="w-4 h-4" />
+              جدولة واتساب التلقائي ({dueWhatsAppRemindersCount > 0 ? `${dueWhatsAppRemindersCount} مستحق` : scheduledWhatsAppQueue.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('wizard')}
+              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-xs shadow-md shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Sparkles className="w-4 h-4" />
+              معالج عقد جديد
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleCreateBlankContract();
+                setSubTab('editor');
+              }}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              عقد فارغ A4
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800/80">
           {subTabsConfig.map((t) => {
             const Icon = t.icon;
             const active = subTab === t.id;
@@ -2455,21 +2970,40 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id)}
-                className={`px-3.5 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-                  active
-                    ? 'bg-amber-500 text-slate-950 shadow-md'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                style={active ? { color: 'var(--t-on-accent)' } : undefined}
+                className={`relative px-3.5 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+                  active ? '' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                <span>{t.label}</span>
+                {active && (
+                  <motion.span
+                    layoutId="contracts-subtab-pill"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    className="absolute inset-0 rounded-xl bg-amber-500 shadow-md"
+                  />
+                )}
+                <Icon className="relative z-10 w-4 h-4" />
+                <span className="relative z-10">{t.label}</span>
                 {t.count !== undefined && (
                   <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                      active ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-amber-400'
+                    className={`relative z-10 text-[10px] px-1.5 py-0.5 rounded-md font-mono tabular-nums ${
+                      active ? 'bg-black/20 text-current' : 'bg-slate-800 text-amber-400'
                     }`}
                   >
                     {t.count}
+                  </span>
+                )}
+                {t.alertCount !== undefined && t.alertCount > 0 && (
+                  <span
+                    title={`${t.alertCount} عقد يقترب انتهاؤه أو منتهي الصلاحية`}
+                    className={`relative z-10 text-[10px] px-1.5 py-0.5 rounded-md font-mono tabular-nums flex items-center gap-1 ${
+                      active
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-rose-500/20 text-rose-300 border border-rose-500/35'
+                    }`}
+                  >
+                    <BellRing className="w-2.5 h-2.5" />
+                    {t.alertCount}
                   </span>
                 )}
               </button>
@@ -2477,6 +3011,174 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           })}
         </div>
       </div>
+
+      {/* Contract Expiration & Renewal Alerts Panel (Hidden in Print) */}
+      {contractExpirationAlerts.length > 0 && (
+        <div className="no-print bg-slate-900/95 border border-amber-500/40 rounded-2xl shadow-lg overflow-hidden">
+          <div className="px-4 py-3 bg-gradient-to-l from-amber-500/10 via-rose-500/10 to-slate-900 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center shrink-0">
+                <BellRing className="w-4 h-4 text-amber-400" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-black text-white">
+                    تنبيهات انتهاء وتجديد العقود ({contractExpirationAlerts.length})
+                  </h3>
+                  <span className="text-[11px] font-bold text-slate-300">
+                    {expiredContractsCount > 0 && (
+                      <span className="text-rose-300">{expiredContractsCount} منتهي الصلاحية</span>
+                    )}
+                    {expiredContractsCount > 0 && urgentContractsCount > 0 && ' · '}
+                    {urgentContractsCount > 0 && (
+                      <span className="text-amber-300">{urgentContractsCount} خلال 7 أيام</span>
+                    )}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  عقود نشطة تقترب من تاريخ انتهاء الصلاحية أو تجاوزته — جدّد العقد أو أرسل تذكيراً للعميل في وقته.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 bg-slate-950/90 border border-slate-700 rounded-xl px-2.5 py-1 text-[11px]">
+                <span className="text-slate-400 font-bold">نافذة التنبيه:</span>
+                {[15, 30, 60].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setExpiryAlertWindowDays(d)}
+                    className={`px-2 py-0.5 rounded-lg font-mono font-bold transition tabular-nums ${
+                      expiryAlertWindowDays === d
+                        ? 'bg-amber-500 text-current'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {d} يوم
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSavedFilterMode('expiring');
+                  setSubTab('saved');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-bold transition"
+              >
+                تصفية في القائمة
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowExpiryAlertsPanel((v) => !v)}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold flex items-center gap-1 transition"
+              >
+                {showExpiryAlertsPanel ? (
+                  <>
+                    إخفاء
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    عرض ({contractExpirationAlerts.length})
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {showExpiryAlertsPanel && (
+            <div className="p-3 sm:p-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-[300px] overflow-y-auto">
+              {contractExpirationAlerts.map(({ contract: sc, expiryDate, daysLeft, severity }) => {
+                const isExpired = severity === 'expired';
+                const isUrgent = severity === 'urgent';
+                const typeLabel =
+                  sc.state.contractType === 'turnkey'
+                    ? 'توريد وتركيب'
+                    : sc.state.contractType === 'supply'
+                    ? 'شراء وتوريد'
+                    : 'صيانة سنوية';
+
+                return (
+                  <div
+                    key={sc.id}
+                    className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition ${
+                      isExpired
+                        ? 'bg-rose-950/35 border-rose-500/45'
+                        : isUrgent
+                        ? 'bg-amber-950/30 border-amber-500/45'
+                        : 'bg-slate-950/75 border-slate-700'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold text-amber-400 tabular-nums">
+                            {sc.state.contractNumber}
+                          </span>
+                          {daysLeft < 30 && (
+                            <button
+                              type="button"
+                              onClick={() => openWhatsAppReminderModal(sc)}
+                              title="متبقي أقل من 30 يوماً — إرسال تذكير WhatsApp"
+                              aria-label={`تذكير واتساب للعقد ${sc.state.contractNumber}`}
+                              className="p-1 rounded-md bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/35 border border-emerald-500/35 transition"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        <span
+                          className={`font-bold tabular-nums flex items-center gap-1 ${
+                            isExpired ? 'text-rose-300' : isUrgent ? 'text-amber-300' : 'text-sky-300'
+                          }`}
+                        >
+                          <CalendarClock className="w-3.5 h-3.5" />
+                          {formatExpiryCountdown(daysLeft)}
+                        </span>
+                      </div>
+                      <div className="text-xs font-black text-white truncate">{sc.state.clientName}</div>
+                      <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                        <span>{typeLabel}</span>
+                        <span className="font-mono tabular-nums text-slate-300">ينتهي: {expiryDate}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-2 border-t border-slate-800/80 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => handleRenewContract(sc, true)}
+                        className="flex-1 py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-current font-black flex items-center justify-center gap-1 transition"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        تجديد العقد
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openWhatsAppReminderModal(sc)}
+                        title="تخصيص وإرسال تذكير التجديد عبر واتساب"
+                        className="py-1.5 px-2.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/35 font-bold flex items-center justify-center gap-1 transition"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        تذكير واتساب
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleLoadSavedContract(sc)}
+                        className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold transition"
+                      >
+                        فتح
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {statusMessage && (
         <div className="no-print bg-emerald-950/80 border border-emerald-500/40 text-emerald-200 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between">
@@ -2522,14 +3224,14 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
       {subTab === 'saved' && (
         <div className="no-print space-y-5">
-          <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
               <h2 className="text-xl font-bold text-white flex items-center gap-2">
                 <BookmarkCheck className="w-6 h-6 text-amber-400" />
-                سجل العقود المحفوظة تلقائياً وإعادة الاستخدام
+                العقود النشطة في مسار العمل ({activeContracts.length})
               </h2>
               <p className="text-xs text-slate-400 mt-1">
-                يُحفظ كل عقد تلقائياً أثناء العمل؛ يمكنك إعادة فتحه أو نسخ مواصفات النظام لزبون آخر بضغطة زر.
+                تظهر هنا العقود الجارية فقط؛ انقل العقود المكتملة أو الملغاة أو القديمة إلى الأرشيف لإبقاء القائمة مرتبة.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -2543,106 +3245,536 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   className="bg-slate-950 border border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-xl p-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSavedFilterMode('all')}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition tabular-nums ${
+                    savedFilterMode === 'all'
+                      ? 'bg-amber-500 text-current'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  الكل ({activeContracts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSavedFilterMode('expiring')}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition flex items-center gap-1.5 tabular-nums ${
+                    savedFilterMode === 'expiring'
+                      ? 'bg-amber-500 text-current'
+                      : contractExpirationAlerts.length > 0
+                      ? 'text-amber-300 hover:bg-slate-800'
+                      : 'text-slate-400 hover:bg-slate-800'
+                  }`}
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  قريبة الانتهاء ({contractExpirationAlerts.length})
+                </button>
+              </div>
+              {olderActiveContracts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleArchiveOlderContracts(90)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <CalendarClock className="w-4 h-4" />
+                  أرشفة الأقدم من 90 يوماً ({olderActiveContracts.length})
+                </button>
+              )}
+              {archivedContracts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSubTab('archive')}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold flex items-center gap-1.5 tabular-nums"
+                >
+                  <Archive className="w-4 h-4 text-slate-400" />
+                  فتح الأرشيف ({archivedContracts.length})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSubTab('wizard')}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current text-xs font-black flex items-center gap-1.5"
               >
                 <Sparkles className="w-4 h-4" />
-                عقد جديد (بطاقات الأسئلة)
+                عقد جديد
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredSavedContracts.map((sc) => {
-              const isCurrent = sc.id === activeContractId;
-              const typeBadge =
-                sc.state.contractType === 'turnkey'
-                  ? 'توريد وتركيب وتشغيل'
-                  : sc.state.contractType === 'supply'
-                  ? 'شراء وتوريد (بدون تركيب)'
-                  : sc.state.isCompanionMaintenance !== false
-                  ? 'صيانة سنوية (ملازم)'
-                  : 'صيانة سنوية';
-              return (
-                <div
-                  key={sc.id}
-                  className={`rounded-2xl border p-5 shadow-lg flex flex-col justify-between space-y-4 transition ${
-                    isCurrent
-                      ? 'bg-slate-900 border-amber-500 ring-1 ring-amber-500/40'
-                      : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
-                  }`}
+          {filteredSavedContracts.length === 0 ? (
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-10 text-center space-y-3">
+              <BookmarkCheck className="w-10 h-10 text-slate-500 mx-auto" />
+              <h3 className="text-base font-bold text-white">
+                {savedFilterMode === 'expiring'
+                  ? 'لا توجد عقود تقترب من انتهاء الصلاحية حالياً'
+                  : savedSearch.trim()
+                  ? 'لا توجد عقود نشطة مطابقة للبحث'
+                  : 'لا توجد عقود نشطة في المسار الحالي'}
+              </h3>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                {savedFilterMode === 'expiring'
+                  ? `جميع العقود النشطة سارية خارج نافذة التنبيه (${expiryAlertWindowDays} يوماً). يمكنك عرض الكل أو تعديل نافذة التنبيه.`
+                  : savedSearch.trim()
+                  ? 'جرّب تعديل كلمات البحث أو تصفح قسم الأرشيف للعقود المكتملة والملغاة.'
+                  : 'تم نقل العقود السابقة إلى الأرشيف لتقليل الازدحام. يمكنك بدء عقد جديد أو استعادة أي عقد من الأرشيف.'}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                {savedFilterMode === 'expiring' && (
+                  <button
+                    type="button"
+                    onClick={() => setSavedFilterMode('all')}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current text-xs font-black"
+                  >
+                    عرض كل العقود النشطة ({activeContracts.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSubTab('wizard')}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current text-xs font-black"
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-bold text-amber-400">{sc.state.contractNumber}</span>
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-semibold">
-                        {typeBadge}
-                      </span>
-                    </div>
-                    <h3 className="text-base font-black text-white">{sc.state.clientName}</h3>
-                    <p className="text-xs text-slate-400">
-                      {sc.state.clientAddress} • {sc.state.clientPhone}
-                    </p>
-                    <div className="grid grid-cols-2 gap-2 pt-2 text-xs">
-                      <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
-                        <span className="text-[10px] text-slate-400 block">قيمة العقد</span>
-                        <strong className="text-emerald-400 font-mono">
-                          {formatMoney(sc.state.contractTotal, sc.state.currency)}
-                        </strong>
+                  إنشاء عقد عبر المعالج
+                </button>
+                {archivedContracts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('archive')}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold"
+                  >
+                    عرض الأرشيف ({archivedContracts.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredSavedContracts.map((sc) => {
+                const isCurrent = sc.id === activeContractId;
+                const isOlder = isContractOlderThanDays(sc.state, 90);
+                const expiryDate = getContractExpiryDate(sc.state);
+                const daysRemaining = expiryDate ? getDaysUntilIso(expiryDate) : null;
+                const isUnder30Days = daysRemaining !== null && daysRemaining < 30;
+                const expiryAlert = expiringAlertById.get(sc.id);
+                const waLog = waReminderLogs[sc.id];
+                const typeLabel =
+                  sc.state.contractType === 'turnkey'
+                    ? 'توريد وتركيب وتشغيل'
+                    : sc.state.contractType === 'supply'
+                    ? 'شراء وتوريد (بدون تركيب)'
+                    : sc.state.isCompanionMaintenance !== false
+                    ? 'صيانة سنوية (ملازم)'
+                    : 'صيانة سنوية';
+                return (
+                  <div
+                    key={sc.id}
+                    className={`rounded-2xl border p-5 shadow-lg flex flex-col justify-between space-y-4 transition ${
+                      expiryAlert?.severity === 'expired'
+                        ? 'bg-slate-900 border-rose-500/70 ring-1 ring-rose-500/30'
+                        : expiryAlert
+                        ? 'bg-slate-900 border-amber-500/70 ring-1 ring-amber-500/30'
+                        : isCurrent
+                        ? 'bg-slate-900 border-amber-500 ring-1 ring-amber-500/40'
+                        : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-bold text-amber-400 tabular-nums">{sc.state.contractNumber}</span>
+                          {isUnder30Days && (
+                            <button
+                              type="button"
+                              onClick={() => openWhatsAppReminderModal(sc)}
+                              title={`متبقي أقل من 30 يوماً (${formatExpiryCountdown(daysRemaining)}) — إرسال تذكير WhatsApp`}
+                              aria-label={`إرسال تذكير واتساب للعقد ${sc.state.contractNumber}`}
+                              className="p-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/40 transition inline-flex items-center gap-1"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-slate-400">
+                          {typeLabel}
+                          {isOlder ? ' · قديم (>90 يوم)' : ''}
+                        </span>
                       </div>
-                      <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
-                        <span className="text-[10px] text-slate-400 block">البنود والمعدات</span>
-                        <strong className="text-white font-mono">{sc.state.selectedItems.length} أصناف</strong>
+                      <h3 className="text-base font-black text-white">{sc.state.clientName}</h3>
+                      <p className="text-xs text-slate-400">
+                        {sc.state.clientAddress} · {sc.state.clientPhone || 'بدون هاتف'}
+                        {waLog ? ` · آخر تذكير: ${new Date(waLog.lastSentAt).toLocaleDateString('ar-EG')}` : ''}
+                      </p>
+                      <div className="grid grid-cols-2 gap-2 pt-2 text-xs">
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+                          <span className="text-[10px] text-slate-400 block">قيمة العقد</span>
+                          <strong className="text-emerald-400 font-mono tabular-nums">
+                            {formatMoney(sc.state.contractTotal, sc.state.currency)}
+                          </strong>
+                        </div>
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+                          <span className="text-[10px] text-slate-400 block">البنود والمعدات</span>
+                          <strong className="text-white font-mono tabular-nums">{sc.state.selectedItems.length} أصناف</strong>
+                        </div>
+                      </div>
+                      {expiryAlert && (
+                        <div
+                          className={`rounded-xl border px-3 py-2 text-[11px] flex items-center justify-between gap-2 ${
+                            expiryAlert.severity === 'expired'
+                              ? 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                              : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                          }`}
+                        >
+                          <span className="font-bold flex items-center gap-1.5 tabular-nums">
+                            <BellRing className="w-3.5 h-3.5 shrink-0" />
+                            {formatExpiryCountdown(expiryAlert.daysLeft)}
+                          </span>
+                          <span className="font-mono tabular-nums text-[10px] opacity-90">
+                            {expiryAlert.expiryDate}
+                          </span>
+                        </div>
+                      )}
+                      <div className="text-[10px] text-slate-500 flex items-center justify-between gap-2 tabular-nums">
+                        <span>تاريخ العقد: {sc.state.contractDate}</span>
+                        <span>
+                          {expiryDate
+                            ? `ينتهي: ${expiryDate}`
+                            : `آخر تحديث: ${new Date(sc.updatedAt).toLocaleDateString('ar-EG')}`}
+                        </span>
                       </div>
                     </div>
-                    <div className="text-[10px] text-slate-500">
-                      آخر تحديث: {new Date(sc.updatedAt).toLocaleString('ar-EG')}
-                    </div>
-                  </div>
 
-                  <div className="flex flex-wrap gap-2 pt-3 border-t border-slate-800 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => handleLoadSavedContract(sc)}
-                      className="flex-1 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center justify-center gap-1.5"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5" />
-                      {isCurrent ? 'مفتوح حالياً' : 'فتح وتعديل'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleReuseContractForNewClient(sc)}
-                      className="flex-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold flex items-center justify-center gap-1.5"
-                      title="نسخ مواصفات النظام لزبون آخر"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      نسخ لزبون آخر
-                    </button>
-                    {onRegisterProjectFromContract && (
-                      <button
-                        type="button"
-                        onClick={() => handleSyncContractToProjects(sc.state)}
-                        className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
-                        title="ترحيل إلى إدارة المشاريع"
-                      >
-                        <FolderPlus className="w-4 h-4" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteSavedContract(sc.id)}
-                      className="p-2 rounded-xl bg-red-500/15 text-red-400 hover:bg-red-500/25"
-                      title="حذف من السجل"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="space-y-2 pt-3 border-t border-slate-800 text-xs">
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleLoadSavedContract(sc)}
+                          className="flex-1 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current font-bold flex items-center justify-center gap-1.5"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          {isCurrent ? 'مفتوح حالياً' : 'فتح وتعديل'}
+                        </button>
+                        {(expiryAlert || expiryDate) && (
+                          <button
+                            type="button"
+                            onClick={() => handleRenewContract(sc, true)}
+                            className="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/35 font-bold flex items-center justify-center gap-1.5 transition"
+                            title="تجديد العقد لسنة إضافية وأرشفة الحالي كمكتمل"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            تجديد
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openContractWhatsAppShareModal(sc)}
+                          className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1.5 transition"
+                          title="إرسال نسخة العقد PDF مع جدول / صورة المعلومات عبر واتساب"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          واتساب (PDF + جدول)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openWhatsAppReminderModal(sc)}
+                          className="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-bold flex items-center justify-center gap-1.5 transition"
+                          title="إرسال تذكير تجديد العقد عبر WhatsApp برسالة مخصصة"
+                        >
+                          <BellRing className="w-3.5 h-3.5" />
+                          تذكير تجديد
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReuseContractForNewClient(sc)}
+                          className="flex-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold flex items-center justify-center gap-1.5"
+                          title="نسخ مواصفات النظام لزبون آخر"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          نسخ لزبون آخر
+                        </button>
+                        {onRegisterProjectFromContract && (
+                          <button
+                            type="button"
+                            onClick={() => handleSyncContractToProjects(sc.state)}
+                            className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
+                            title="ترحيل إلى إدارة المشاريع"
+                          >
+                            <FolderPlus className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 pt-1 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => handleSetContractStatus(sc.id, 'completed')}
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/25 font-semibold flex items-center justify-center gap-1 transition"
+                          title="نقل إلى الأرشيف كعقد مكتمل"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          مكتمل
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetContractStatus(sc.id, 'archived')}
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-semibold flex items-center justify-center gap-1 transition"
+                          title="نقل إلى الأرشيف"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          أرشفة
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSetContractStatus(sc.id, 'canceled')}
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/25 font-semibold flex items-center justify-center gap-1 transition"
+                          title="نقل إلى الأرشيف كعقد ملغي"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          ملغي
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSavedContract(sc.id)}
+                          className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/20"
+                          title="حذف نهائي"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === 'archive' && (
+        <div className="no-print space-y-5">
+          <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                  <Archive className="w-6 h-6 text-amber-400" />
+                  أرشيف العقود المكتملة والملغاة والقديمة ({archivedContracts.length})
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  يُبعد هذا القسم العقود المنتهية أو الملغاة أو القديمة عن مسار العمل النشط، مع إمكانية المعاينة والطباعة أو الاستعادة في أي وقت.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={archiveSearch}
+                    onChange={(e) => setArchiveSearch(e.target.value)}
+                    placeholder="بحث في الأرشيف..."
+                    className="bg-slate-950 border border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                  />
                 </div>
-              );
-            })}
+                {olderActiveContracts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleArchiveOlderContracts(90)}
+                    className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5"
+                  >
+                    <CalendarClock className="w-4 h-4" />
+                    أرشفة العقود الأقدم من 90 يوماً ({olderActiveContracts.length})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800/80">
+              <div className="flex flex-wrap items-center gap-1.5 bg-slate-950/70 p-1 rounded-xl border border-slate-800">
+                {[
+                  { id: 'all' as const, label: 'الكل', count: archivedContracts.length },
+                  { id: 'completed' as const, label: 'مكتملة', count: archivedCompletedCount },
+                  { id: 'canceled' as const, label: 'ملغاة', count: archivedCanceledCount },
+                  { id: 'archived' as const, label: 'مؤرشفة / قديمة', count: archivedOnlyCount },
+                ].map((f) => {
+                  const isActive = archiveStatusFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setArchiveStatusFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 tabular-nums ${
+                        isActive
+                          ? 'bg-amber-500 text-slate-950 shadow-sm'
+                          : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span>{f.label}</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                          isActive ? 'bg-black/20 text-current' : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {f.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400 tabular-nums">
+                <span>
+                  إجمالي المؤرشف: <strong className="text-white font-mono">{archivedContracts.length}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  مكتملة: <strong className="text-emerald-400 font-mono">{archivedCompletedCount}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  ملغاة: <strong className="text-rose-400 font-mono">{archivedCanceledCount}</strong>
+                </span>
+              </div>
+            </div>
           </div>
+
+          {filteredArchivedContracts.length === 0 ? (
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-10 text-center space-y-3">
+              <Archive className="w-10 h-10 text-slate-500 mx-auto" />
+              <h3 className="text-base font-bold text-white">
+                {archivedContracts.length === 0
+                  ? 'الأرشيف فارغ حالياً'
+                  : 'لا توجد عقود مؤرشفة مطابقة للتصفية'}
+              </h3>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                {archivedContracts.length === 0
+                  ? 'عند تمييز أي عقد كمكتمل أو ملغي أو عند أرشفة العقود القديمة سينتقل تلقائياً إلى هنا لتخفيف الازدحام عن العقود النشطة.'
+                  : 'غيّر فئة التصفية أو ابحث برقم العقد أو اسم الزبون.'}
+              </p>
+              <div className="flex flex-wrap justify-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSubTab('saved')}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-bold"
+                >
+                  عرض العقود النشطة ({activeContracts.length})
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredArchivedContracts.map((sc) => {
+                const lifecycle = getContractLifecycleStatus(sc.state);
+                const statusMeta =
+                  lifecycle === 'completed'
+                    ? {
+                        label: 'عقد مكتمل',
+                        color: 'text-emerald-400',
+                        borderClass: 'border-emerald-500/30',
+                        Icon: CheckCircle2,
+                      }
+                    : lifecycle === 'canceled'
+                    ? {
+                        label: 'عقد ملغي',
+                        color: 'text-rose-400',
+                        borderClass: 'border-rose-500/30',
+                        Icon: Ban,
+                      }
+                    : {
+                        label: 'عقد مؤرشف',
+                        color: 'text-amber-300',
+                        borderClass: 'border-slate-700',
+                        Icon: Archive,
+                      };
+                const StatusIcon = statusMeta.Icon;
+                const typeLabel =
+                  sc.state.contractType === 'turnkey'
+                    ? 'توريد وتركيب'
+                    : sc.state.contractType === 'supply'
+                    ? 'شراء وتوريد'
+                    : 'صيانة سنوية';
+                return (
+                  <div
+                    key={sc.id}
+                    className={`rounded-2xl border bg-slate-900/80 p-5 shadow-lg flex flex-col justify-between space-y-4 ${statusMeta.borderClass}`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-bold text-slate-300 tabular-nums">
+                          {sc.state.contractNumber}
+                        </span>
+                        <span className={`flex items-center gap-1 font-bold text-[11px] ${statusMeta.color}`}>
+                          <StatusIcon className="w-3.5 h-3.5" />
+                          {statusMeta.label}
+                        </span>
+                      </div>
+                      <h3 className="text-base font-black text-white">{sc.state.clientName}</h3>
+                      <p className="text-xs text-slate-400">
+                        {typeLabel} · {sc.state.clientAddress}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2 pt-2 text-xs">
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+                          <span className="text-[10px] text-slate-400 block">قيمة العقد</span>
+                          <strong className="text-slate-200 font-mono tabular-nums">
+                            {formatMoney(sc.state.contractTotal, sc.state.currency)}
+                          </strong>
+                        </div>
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+                          <span className="text-[10px] text-slate-400 block">تاريخ العقد</span>
+                          <strong className="text-slate-300 font-mono tabular-nums">{sc.state.contractDate}</strong>
+                        </div>
+                      </div>
+
+                      {sc.state.archivedAt && (
+                        <div className="text-[10px] text-slate-500">
+                          تاريخ الأرشفة: {new Date(sc.state.archivedAt).toLocaleDateString('ar-EG')}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2 pt-3 border-t border-slate-800 text-xs">
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSetContractStatus(sc.id, 'active', false)}
+                          className="flex-1 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-bold flex items-center justify-center gap-1.5 transition"
+                        >
+                          <ArchiveRestore className="w-3.5 h-3.5" />
+                          استعادة للنشط
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleLoadSavedContract(sc)}
+                          className="flex-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold flex items-center justify-center gap-1.5 transition"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          معاينة A4
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => handleReuseContractForNewClient(sc)}
+                          className="flex-1 py-1.5 px-2.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-amber-300 font-semibold flex items-center justify-center gap-1.5 transition"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          نسخ كعقد نشط جديد
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSavedContract(sc.id)}
+                          className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/20"
+                          title="حذف نهائي"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -2686,6 +3818,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 ],
               };
               setCatalog((prev) => [createdEq, ...prev]);
+              if (canSyncCloud && profile?.workspaceId) {
+                void upsertErpDoc('contractCatalog', profile.workspaceId, createdEq);
+              }
               return {
                 eqId: newEqId,
                 qty: Math.max(1, Number(qi.qty) || 1),
@@ -2710,6 +3845,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               installmentsCount: 2,
               clientNeedsSummary: draft.projectName,
               selectedItems: mappedSelected,
+              contractStatus: 'active',
+              archivedAt: undefined,
             });
             setSubTab('editor');
             showNotice(`تم تحويل عرض السعر لـ "${draft.clientName}" إلى عقد رسمي رقم ${newContractNum}.`);
@@ -2717,43 +3854,74 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         />
       )}
 
-      {subTab === 'suppliers' && (
-        <div>
-          <UnifiedSuppliersView
-            suppliers={suppliers}
-            products={products}
-            catalog={catalog}
-            suppliersDirectory={suppliersDirectory}
-            currency={state.currency}
-            onAddSupplier={(sup, dirItem) => {
-              onAddSupplierToErp?.(sup);
-              setSuppliersDirectory((prev) => [dirItem, ...prev]);
-              showNotice(`تمت إضافة "${dirItem.companyName || dirItem.name}" (${dirItem.contactPerson}) بنجاح.`);
-            }}
-            onUpdateSupplier={(sup, dirItem) => {
-              onUpdateSupplierInErp?.(sup);
-              setSuppliersDirectory((prev) => {
-                const exists = prev.some((d) => d.id === dirItem.id);
-                return exists
-                  ? prev.map((d) => (d.id === dirItem.id ? dirItem : d))
-                  : [dirItem, ...prev];
-              });
-              showNotice(`تم تحديث بيانات المورد "${dirItem.companyName || dirItem.name}" بنجاح.`);
-            }}
-            onDeleteSupplier={handleDeleteSupplierFromHub}
-            onAddTransaction={(supId, tx) => {
-              onAddSupplierTransaction?.(supId, tx);
-            }}
-            onSupplierOperation={onSupplierOperation}
-            onAddOrLinkGoodToSupplier={handleAddOrLinkGoodFromHub}
-            onUpdateGoodSupplierTerms={handleUpdateGoodSupplierTerms}
-            onRemoveGoodFromSupplier={handleRemoveGoodFromSupplier}
-          />
-        </div>
-      )}
-
       {subTab === 'editor' && (
         <>
+          {isContractArchived(state) && (
+            <div className="no-print bg-amber-500/10 border border-amber-500/35 text-amber-200 px-4 py-2.5 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2 font-bold">
+                <Archive className="w-4 h-4 text-amber-400 shrink-0" />
+                هذا العقد موجود حالياً في الأرشيف ({getContractLifecycleStatus(state) === 'completed' ? 'مكتمل' : getContractLifecycleStatus(state) === 'canceled' ? 'ملغي' : 'مؤرشف'}).
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSetContractStatus(activeContractId, 'active', false)}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] flex items-center gap-1.5 transition"
+              >
+                <ArchiveRestore className="w-3.5 h-3.5" />
+                استعادة للعقود النشطة
+              </button>
+            </div>
+          )}
+
+          {!isContractArchived(state) && (() => {
+            const currentExpiry = getContractExpiryDate(state);
+            const daysLeft = currentExpiry ? getDaysUntilIso(currentExpiry) : null;
+            const threshold = getContractAlertWindowDays(state, expiryAlertWindowDays);
+            if (!currentExpiry || daysLeft === null || daysLeft > threshold) return null;
+            const isExpired = daysLeft < 0;
+            const activeSc = savedContracts.find((c) => c.id === activeContractId) || {
+              id: activeContractId,
+              updatedAt: new Date().toISOString(),
+              state,
+            };
+            return (
+              <div
+                className={`no-print px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2.5 ${
+                  isExpired
+                    ? 'bg-rose-950/60 border-rose-500/45 text-rose-100'
+                    : 'bg-amber-950/50 border-amber-500/45 text-amber-100'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-bold">
+                  <BellRing className={`w-4 h-4 shrink-0 ${isExpired ? 'text-rose-400' : 'text-amber-400'}`} />
+                  <span className="tabular-nums">
+                    {isExpired
+                      ? `تنبيه: هذا العقد منتهي الصلاحية (${formatExpiryCountdown(daysLeft)}) بتاريخ ${currentExpiry}.`
+                      : `تنبيه اقتراب انتهاء العقد: ${formatExpiryCountdown(daysLeft)} — تاريخ الانتهاء ${currentExpiry}.`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openWhatsAppReminderModal(activeSc)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] flex items-center gap-1.5 transition"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    تذكير العميل واتساب
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRenewContract(activeSc, true)}
+                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-current font-black text-[11px] flex items-center gap-1.5 transition"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    تجديد العقد (+12 شهر)
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Compact Editor Toolbar (Hidden in Print) */}
           <div className="no-print bg-slate-900/95 text-white p-3 rounded-2xl border border-slate-800 shadow-lg flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -2763,14 +3931,57 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   const found = savedContracts.find((sc) => sc.id === e.target.value);
                   if (found) handleLoadSavedContract(found);
                 }}
-                aria-label="التبديل بين العقود المحفوظة"
+                aria-label="التبديل بين العقود النشطة"
                 className="bg-slate-950 text-white text-xs font-bold px-3 py-2 rounded-xl border border-slate-700 focus:outline-none focus:border-amber-500 max-w-[230px]"
               >
-                {savedContracts.map((sc) => (
+                {activeContracts.map((sc) => (
                   <option key={sc.id} value={sc.id}>
                     {sc.state.contractNumber} — {sc.state.clientName}
                   </option>
                 ))}
+                {isContractArchived(state) && (
+                  <option value={activeContractId}>
+                    {state.contractNumber} — {state.clientName} (مؤرشف)
+                  </option>
+                )}
+              </select>
+
+              {(() => {
+                if (isContractArchived(state)) return null;
+                const exp = getContractExpiryDate(state);
+                const daysLeft = exp ? getDaysUntilIso(exp) : null;
+                if (daysLeft === null || daysLeft >= 30) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openWhatsAppReminderModal({
+                        id: activeContractId,
+                        updatedAt: new Date().toISOString(),
+                        state,
+                      })
+                    }
+                    title={`متبقي أقل من 30 يوماً (${formatExpiryCountdown(daysLeft)}) — تذكير واتساب`}
+                    aria-label="تذكير واتساب للعقد المفتوح"
+                    className="p-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/40 transition inline-flex items-center justify-center"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                  </button>
+                );
+              })()}
+
+              <select
+                value={getContractLifecycleStatus(state)}
+                onChange={(e) =>
+                  handleSetContractStatus(activeContractId, e.target.value as ContractLifecycleStatus, true)
+                }
+                aria-label="حالة العقد في المسار"
+                className="bg-slate-950 text-amber-300 text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-700 focus:outline-none focus:border-amber-500"
+              >
+                <option value="active">نشط (بالمسار الرئيسي)</option>
+                <option value="completed">مكتمل ← نقل للأرشيف</option>
+                <option value="archived">مؤرشف ← نقل للأرشيف</option>
+                <option value="canceled">ملغي ← نقل للأرشيف</option>
               </select>
 
               <button
@@ -2839,23 +4050,55 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 </button>
               )}
 
-              <a
-                href={buildWhatsAppUrl(state.clientPhone, contractWhatsAppText)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition inline-flex items-center gap-1.5"
+              <button
+                type="button"
+                onClick={() =>
+                  openWhatsAppReminderModal({
+                    id: activeContractId,
+                    updatedAt: new Date().toISOString(),
+                    state,
+                  })
+                }
+                title="تخصيص وإرسال تذكير تجديد العقد عبر WhatsApp"
+                className="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/35 text-xs font-bold transition inline-flex items-center gap-1.5"
+              >
+                <BellRing className="w-4 h-4" />
+                تذكير تجديد
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  openContractWhatsAppShareModal({
+                    id: activeContractId,
+                    updatedAt: new Date().toISOString(),
+                    state,
+                  })
+                }
+                title="إرسال نسخة العقد PDF مع صورة أو جدول البيانات عبر واتساب"
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition inline-flex items-center gap-1.5 shadow-md shadow-emerald-600/20"
               >
                 <MessageCircle className="w-4 h-4" />
-                واتساب
-              </a>
+                واتساب (PDF + جدول/صورة)
+              </button>
+
+              <button
+                type="button"
+                disabled={isExportingPdf}
+                onClick={handleExportContractPdf}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition inline-flex items-center gap-1.5 shadow-lg disabled:opacity-60"
+              >
+                <FileDown className="w-4 h-4" />
+                {isExportingPdf ? 'جاري التصدير...' : 'تصدير PDF (A4)'}
+              </button>
 
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition inline-flex items-center gap-1.5 shadow-lg"
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-bold transition inline-flex items-center gap-1.5"
               >
                 <Printer className="w-4 h-4" />
-                طباعة / PDF
+                طباعة رسمية
               </button>
             </div>
           </div>
@@ -2923,6 +4166,70 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                       value={state.signingLocation}
                       onChange={(e) => updateField('signingLocation', e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-bold text-slate-300">تاريخ انتهاء الصلاحية</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const base =
+                            getContractExpiryDate(state) || state.contractDate || formatLocalIso(new Date());
+                          const nextExp = addMonthsIso(base, 12);
+                          const alertDays = getContractAlertWindowDays(state, expiryAlertWindowDays);
+                          setState((prev) => ({
+                            ...prev,
+                            expiryDate: nextExp,
+                            ...(prev.contractType === 'maintenance'
+                              ? { maintEnd: nextExp, maintRenew: addDaysIso(nextExp, -alertDays) }
+                              : {}),
+                          }));
+                        }}
+                        className="text-[10px] font-bold text-amber-400 hover:text-amber-300"
+                        title="تعيين أو تمديد الصلاحية سنة (+12 شهر)"
+                      >
+                        +سنة
+                      </button>
+                    </div>
+                    <input
+                      type="date"
+                      value={getContractExpiryDate(state) || ''}
+                      onChange={(e) => {
+                        const nextExp = e.target.value;
+                        const alertDays = getContractAlertWindowDays(state, expiryAlertWindowDays);
+                        setState((prev) => ({
+                          ...prev,
+                          expiryDate: nextExp || undefined,
+                          ...(prev.contractType === 'maintenance' && nextExp
+                            ? { maintEnd: nextExp, maintRenew: addDaysIso(nextExp, -alertDays) }
+                            : {}),
+                        }));
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">تنبيه الانتهاء قبل (يوم)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={180}
+                      value={state.renewalAlertDays ?? expiryAlertWindowDays}
+                      onChange={(e) => {
+                        const daysVal = Math.max(1, Math.min(180, parseInt(e.target.value, 10) || 30));
+                        setState((prev) => {
+                          const exp = getContractExpiryDate(prev);
+                          return {
+                            ...prev,
+                            renewalAlertDays: daysVal,
+                            ...(prev.contractType === 'maintenance' && exp
+                              ? { maintRenew: addDaysIso(exp, -daysVal) }
+                              : {}),
+                          };
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono tabular-nums focus:outline-none focus:border-amber-500"
                     />
                   </div>
                 </div>
@@ -3082,12 +4389,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                             isCompanionMaintenance: true,
                             installationDate: instDate,
                             freeMaintMonths: 6,
+                            expiryDate: dates.maintEnd,
                             ...dates,
                           }));
                         }}
                         className={`py-1.5 px-2 rounded-lg border transition ${
                           isComp
-                            ? 'bg-amber-500 text-slate-950 border-amber-500'
+                            ? 'bg-amber-500 text-current border-amber-500'
                             : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
                         }`}
                       >
@@ -3102,12 +4410,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                             isCompanionMaintenance: false,
                             freeMaintMonths: 0,
                             linkedInstallContract: '',
+                            expiryDate: dates.maintEnd,
                             ...dates,
                           }));
                         }}
                         className={`py-1.5 px-2 rounded-lg border transition ${
                           !isComp
-                            ? 'bg-amber-500 text-slate-950 border-amber-500'
+                            ? 'bg-amber-500 text-current border-amber-500'
                             : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
                         }`}
                       >
@@ -3135,7 +4444,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                             onChange={(e) => {
                               const nextInst = e.target.value;
                               const dates = recalcMaintDates(nextInst, freeM);
-                              setState((prev) => ({ ...prev, installationDate: nextInst, ...dates }));
+                              setState((prev) => ({ ...prev, installationDate: nextInst, expiryDate: dates.maintEnd, ...dates }));
                             }}
                             className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px] focus:outline-none focus:border-amber-500"
                           />
@@ -3150,7 +4459,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                             onChange={(e) => {
                               const nextFree = Math.max(0, parseInt(e.target.value, 10) || 0);
                               const dates = recalcMaintDates(instDate, nextFree);
-                              setState((prev) => ({ ...prev, freeMaintMonths: nextFree, ...dates }));
+                              setState((prev) => ({ ...prev, freeMaintMonths: nextFree, expiryDate: dates.maintEnd, ...dates }));
                             }}
                             className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono text-[11px] focus:outline-none focus:border-amber-500"
                           />
@@ -3177,11 +4486,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           onChange={(e) => {
                             const nextStart = e.target.value;
                             const nextEnd = addMonthsIso(nextStart, 12);
-                            const nextRenew = addDaysIso(nextEnd, -30);
+                            const alertDays = getContractAlertWindowDays(state, expiryAlertWindowDays);
+                            const nextRenew = addDaysIso(nextEnd, -alertDays);
                             setState((prev) => ({
                               ...prev,
                               maintStart: nextStart,
                               maintEnd: nextEnd,
+                              expiryDate: nextEnd,
                               maintRenew: nextRenew,
                             }));
                           }}
@@ -3193,7 +4504,16 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                         <input
                           type="date"
                           value={state.maintEnd}
-                          onChange={(e) => updateField('maintEnd', e.target.value)}
+                          onChange={(e) => {
+                            const nextEnd = e.target.value;
+                            const alertDays = getContractAlertWindowDays(state, expiryAlertWindowDays);
+                            setState((prev) => ({
+                              ...prev,
+                              maintEnd: nextEnd,
+                              expiryDate: nextEnd || prev.expiryDate,
+                              ...(nextEnd ? { maintRenew: addDaysIso(nextEnd, -alertDays) } : {}),
+                            }));
+                          }}
                           className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
                         />
                       </div>
@@ -3775,6 +5095,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             {/* Right A4 Preview Container */}
             <main className="print-only-container flex flex-col items-center gap-4 overflow-x-auto pb-8">
               <div
+                ref={contractPrintRef}
                 className="contract-preview-stage flex flex-col items-center gap-6"
                 style={{ zoom: previewZoom }}
               >
@@ -4128,6 +5449,455 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* WhatsApp Contract Renewal Reminder Composer Modal */}
+      {reminderDraft && (
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="إرسال تذكير تجديد العقد عبر WhatsApp"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden flex flex-col">
+            <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400">
+                  <MessageCircle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-white">تذكير العميل قبل تجديد العقد عبر WhatsApp</h3>
+                  <div className="text-[11px] text-slate-400 tabular-nums">
+                    {reminderDraft.contractNumber} · {reminderDraft.clientName} · {reminderDraft.contractTypeLabel}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderDraft(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    رقم هاتف العميل (WhatsApp)
+                  </label>
+                  <input
+                    type="text"
+                    value={reminderDraft.phone}
+                    onChange={(e) => setReminderDraft({ ...reminderDraft, phone: e.target.value })}
+                    placeholder="مثال: 0599123456"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                  <div className="text-[10px] text-slate-400 mt-1 font-mono tabular-nums">
+                    {normalizeWhatsAppPhone(reminderDraft.phone)
+                      ? `الرقم الدولي: +${normalizeWhatsAppPhone(reminderDraft.phone)}`
+                      : 'أدخل رقم الهاتف لإرسال الرسالة مباشرة للعميل'}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">موعد انتهاء / تجديد العقد</label>
+                  <div className="px-3 py-2 rounded-xl border border-slate-800 bg-slate-950/70 text-slate-200 flex items-center justify-between gap-2 tabular-nums">
+                    <span className="font-mono font-bold">{reminderDraft.expiryDate}</span>
+                    {reminderDraft.daysLeft !== null && (
+                      <span
+                        className={`font-bold ${
+                          reminderDraft.daysLeft < 0
+                            ? 'text-rose-300'
+                            : reminderDraft.daysLeft <= 7
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        {formatExpiryCountdown(reminderDraft.daysLeft)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="text-[11px] font-bold text-slate-300">نموذج رسالة التذكير</label>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[
+                      { id: 'friendly' as const, label: 'تذكير ودي' },
+                      { id: 'urgent' as const, label: 'تنبيه عاجل' },
+                      { id: 'maintenance' as const, label: 'تجديد + فحص صيانة' },
+                    ].map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleApplyReminderTemplate(tpl.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                          reminderDraft.templateKey === tpl.id
+                            ? 'bg-amber-500 text-current'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                        }`}
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <textarea
+                  rows={5}
+                  value={reminderDraft.message}
+                  onChange={(e) => setReminderDraft({ ...reminderDraft, message: e.target.value })}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-700 bg-slate-950 text-white leading-relaxed focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (navigator.clipboard) {
+                      void navigator.clipboard.writeText(reminderDraft.message);
+                    }
+                    setReminderCopied(true);
+                    setTimeout(() => setReminderCopied(false), 2500);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold flex items-center gap-1.5 transition"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {reminderCopied ? 'تم النسخ' : 'نسخ النص'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReminderDraft(null)}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold transition"
+                >
+                  إلغاء
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetSc =
+                      savedContracts.find((c) => c.id === reminderDraft.contractId) || {
+                        id: activeContractId,
+                        updatedAt: new Date().toISOString(),
+                        state,
+                      };
+                    const introMsg = reminderDraft.message;
+                    setReminderDraft(null);
+                    openContractWhatsAppShareModal(targetSc, { introNote: introMsg, mode: 'image' });
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1.5 transition"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  إرفاق العقد PDF + صورة الجدول
+                </button>
+                <a
+                  href={buildWhatsAppUrl(reminderDraft.phone, reminderDraft.message)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => {
+                    if (reminderDraft.phone.trim()) {
+                      handleSyncReminderPhoneToContract(reminderDraft.contractId, reminderDraft.phone);
+                    }
+                    recordWhatsAppReminderSent(reminderDraft.contractId, reminderDraft.phone);
+                    showNotice(
+                      `تم تجهيز رسالة التذكير لعقد (${reminderDraft.contractNumber}) وفتح WhatsApp للعميل ${reminderDraft.clientName}.`
+                    );
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black flex items-center gap-2 shadow-lg shadow-emerald-600/20 transition"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  إرسال التذكير عبر WhatsApp
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Scheduled Automatic WhatsApp Reminders Modal */}
+      {isScheduleModalOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="جدولة إرسال رسائل WhatsApp التذكيرية تلقائياً"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
+            <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400">
+                  <Clock className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-white">
+                    جدولة إرسال رسائل WhatsApp التذكيرية للعقود القريبة من الانتهاء
+                  </h3>
+                  <div className="text-[11px] text-slate-400 tabular-nums">
+                    إجمالي المجدولة: {scheduledWhatsAppQueue.length} · المستحقة للإرسال الآن: {dueWhatsAppRemindersCount}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsScheduleModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Schedule Rules Bar */}
+              <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                <div className="flex flex-col justify-between gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-300">حالة الجدولة التلقائية</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWaScheduleConfig((prev) => ({ ...prev, enabled: !prev.enabled }))
+                    }
+                    className={`px-3 py-2 rounded-xl font-black text-xs border transition ${
+                      waScheduleConfig.enabled
+                        ? 'bg-emerald-600/25 text-emerald-300 border-emerald-500/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {waScheduleConfig.enabled ? 'مفعّلة تلقائياً' : 'متوقفة مؤقتاً'}
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    تفعيل قبل الانتهاء بـ
+                  </label>
+                  <select
+                    value={waScheduleConfig.triggerDaysBefore}
+                    onChange={(e) =>
+                      setWaScheduleConfig((prev) => ({
+                        ...prev,
+                        triggerDaysBefore: Number(e.target.value) || 30,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white font-bold tabular-nums focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value={30}>أقل من 30 يوماً</option>
+                    <option value={15}>أقل من 15 يوماً</option>
+                    <option value={7}>أقل من 7 أيام</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    ساعة الإرسال اليومية
+                  </label>
+                  <input
+                    type="time"
+                    value={waScheduleConfig.sendTime}
+                    onChange={(e) =>
+                      setWaScheduleConfig((prev) => ({
+                        ...prev,
+                        sendTime: e.target.value || '09:00',
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white font-mono tabular-nums focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    تكرار التذكير التلقائي
+                  </label>
+                  <select
+                    value={waScheduleConfig.repeatEveryDays}
+                    onChange={(e) =>
+                      setWaScheduleConfig((prev) => ({
+                        ...prev,
+                        repeatEveryDays: Number(e.target.value) || 7,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white font-bold tabular-nums focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value={3}>كل 3 أيام</option>
+                    <option value={7}>كل 7 أيام</option>
+                    <option value={14}>كل 14 يوماً</option>
+                    <option value={30}>مرة واحدة كل 30 يوماً</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    قالب الرسالة الافتراضي
+                  </label>
+                  <select
+                    value={waScheduleConfig.templateKey}
+                    onChange={(e) =>
+                      setWaScheduleConfig((prev) => ({
+                        ...prev,
+                        templateKey: e.target.value as 'friendly' | 'urgent' | 'maintenance',
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white font-bold focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="friendly">تذكير ودي بالتجديد</option>
+                    <option value="urgent">تنبيه عاجل بالانتهاء</option>
+                    <option value="maintenance">تجديد + فحص صيانة</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Scheduled Queue List */}
+              {scheduledWhatsAppQueue.length === 0 ? (
+                <div className="py-10 text-center border border-slate-800 rounded-xl bg-slate-950/50 text-slate-400">
+                  لا توجد عقود نشطة متبقي على انتهائها أقل من {waScheduleConfig.triggerDaysBefore} يوماً حالياً.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-800 rounded-xl">
+                  <table className="w-full text-right text-xs">
+                    <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="p-3">العقد والعميل</th>
+                        <th className="p-3">المدة المتبقية</th>
+                        <th className="p-3">رقم WhatsApp</th>
+                        <th className="p-3">حالة الجدولة</th>
+                        <th className="p-3 text-center">إجراء الإرسال</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 text-slate-200">
+                      {scheduledWhatsAppQueue.map((item) => {
+                        const statusLabel =
+                          item.status === 'due_now'
+                            ? `مستحق اليوم (${waScheduleConfig.sendTime})`
+                            : item.status === 'sent'
+                            ? `أُرسل (${item.log?.sentCount || 1}×)`
+                            : item.status === 'missing_phone'
+                            ? 'رقم الهاتف مفقود'
+                            : `مجدول الساعة ${waScheduleConfig.sendTime}`;
+                        const statusCls =
+                          item.status === 'due_now'
+                            ? 'text-emerald-300'
+                            : item.status === 'sent'
+                            ? 'text-sky-300'
+                            : item.status === 'missing_phone'
+                            ? 'text-rose-300'
+                            : 'text-amber-300';
+
+                        return (
+                          <tr key={`sched-${item.contract.id}`} className="hover:bg-slate-800/40 transition">
+                            <td className="p-3">
+                              <div className="font-mono font-bold text-amber-400 tabular-nums">
+                                {item.contract.state.contractNumber}
+                              </div>
+                              <div className="font-bold text-white">{item.contract.state.clientName}</div>
+                            </td>
+                            <td className="p-3 tabular-nums">
+                              <div
+                                className={`font-bold ${
+                                  item.daysLeft < 0 ? 'text-rose-300' : 'text-amber-300'
+                                }`}
+                              >
+                                {formatExpiryCountdown(item.daysLeft)}
+                              </div>
+                              <div className="text-[11px] text-slate-400 font-mono">{item.expiryDate}</div>
+                            </td>
+                            <td className="p-3 font-mono text-slate-300 tabular-nums">
+                              {item.hasValidPhone ? item.phone : '—'}
+                            </td>
+                            <td className="p-3">
+                              <div className={`font-bold tabular-nums ${statusCls}`}>{statusLabel}</div>
+                              {item.log && (
+                                <div className="text-[10px] text-slate-400 tabular-nums">
+                                  آخر إرسال: {new Date(item.log.lastSentAt).toLocaleDateString('ar-EG')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-3">
+                              <div className="flex items-center justify-center gap-1.5">
+                                {item.hasValidPhone && (
+                                  <a
+                                    href={item.waUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={() => {
+                                      recordWhatsAppReminderSent(item.contract.id, item.phone);
+                                      showNotice(
+                                        `تم إرسال التذكير المجدول لعقد (${item.contract.state.contractNumber}) عبر WhatsApp.`
+                                      );
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 transition"
+                                  >
+                                    <MessageCircle className="w-3.5 h-3.5" />
+                                    إرسال
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsScheduleModalOpen(false);
+                                    openWhatsAppReminderModal(item.contract);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold transition"
+                                >
+                                  تخصيص
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-400">
+                تظهر أيقونة WhatsApp تلقائياً بجانب أي عقد تقل مدته المتبقية عن 30 يوماً مع تتبع حالة الإرسال المجدول.
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsScheduleModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-current font-black"
+              >
+                حفظ وإغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* WhatsApp Contract PDF + Table/Image Share Modal */}
+      {waShareDraft && (
+        <ContractWhatsAppShareModal
+          isOpen={Boolean(waShareDraft)}
+          onClose={() => setWaShareDraft(null)}
+          contractId={activeContractId}
+          contractState={state}
+          metrics={metrics}
+          catalog={catalog}
+          initialPhone={waShareDraft.phone}
+          companyNameAr={settings.companyNameAr}
+          companyPhone={(settings.managers[0] || COMPANY_INFO.managers[0])?.phone}
+          companyAddress={settings.locationAr}
+          customLogoUrl={settings.logoDataUrl}
+          contractA4ContainerRef={contractPrintRef}
+          initialMode={waShareDraft.mode || 'image'}
+          initialIntroNote={waShareDraft.introNote}
+          onSyncPhoneToContract={handleSyncReminderPhoneToContract}
+          onRecordSent={recordWhatsAppReminderSent}
+          onNotify={showNotice}
+        />
       )}
     </div>
   );

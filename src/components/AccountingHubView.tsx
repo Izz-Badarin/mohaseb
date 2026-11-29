@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { motion } from 'motion/react';
 import {
   CheckRecord,
   Client,
@@ -81,7 +82,7 @@ export const AccountingHubView: React.FC<AccountingHubViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="no-print flex flex-wrap gap-2 bg-slate-900/90 p-2 rounded-2xl border border-slate-800 shadow-lg w-fit">
+      <div className="no-print flex flex-wrap gap-1.5 bg-slate-900/90 p-1.5 rounded-2xl border border-slate-800 shadow-lg w-fit">
         {tabs.map((t) => {
           const Icon = t.icon;
           const active = subTab === t.id;
@@ -90,18 +91,24 @@ export const AccountingHubView: React.FC<AccountingHubViewProps> = ({
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id)}
-              className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-                active
-                  ? 'bg-amber-500 text-slate-950 shadow-md'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              style={active ? { color: 'var(--t-on-accent)' } : undefined}
+              className={`relative px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+                active ? '' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              <Icon className="w-4 h-4" />
-              <span>{t.label}</span>
+              {active && (
+                <motion.span
+                  layoutId="accounting-subtab-pill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                  className="absolute inset-0 rounded-xl bg-amber-500 shadow-md"
+                />
+              )}
+              <Icon className="relative z-10 w-4 h-4" />
+              <span className="relative z-10">{t.label}</span>
               {t.count !== undefined && (
                 <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                    active ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-amber-400'
+                  className={`relative z-10 text-[10px] px-1.5 py-0.5 rounded-md font-mono tabular-nums ${
+                    active ? 'bg-black/20 text-current' : 'bg-slate-800 text-amber-400'
                   }`}
                 >
                   {t.count}

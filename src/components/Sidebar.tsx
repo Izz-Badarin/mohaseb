@@ -1,8 +1,44 @@
 import React from 'react';
-import { LayoutDashboard, FolderKanban, Package, FileSignature, Landmark, Users, ShoppingCart, Sun, Wrench, PieChart, Settings, Cloud, Truck } from 'lucide-react';
+import {
+  LayoutDashboard,
+  FolderKanban,
+  Package,
+  FileSignature,
+  Landmark,
+  Users,
+  ShoppingCart,
+  Sun,
+  Wrench,
+  PieChart,
+  Settings,
+  Cloud,
+  Truck,
+  HardDrive,
+} from 'lucide-react';
+import { motion } from 'motion/react';
 import { useAuth } from '../contexts/AuthContext';
 
-export type ActiveTab = 'dashboard' | 'contracts' | 'projects' | 'inventory' | 'clients' | 'suppliers' | 'daily-sales' | 'expenses' | 'sales' | 'calculator' | 'financials' | 'solar-systems' | 'maintenance' | 'payroll' | 'reports' | 'quote-builder' | 'checks' | 'currencies' | 'partners' | 'settings';
+export type ActiveTab =
+  | 'dashboard'
+  | 'contracts'
+  | 'projects'
+  | 'inventory'
+  | 'clients'
+  | 'suppliers'
+  | 'daily-sales'
+  | 'expenses'
+  | 'sales'
+  | 'calculator'
+  | 'financials'
+  | 'solar-systems'
+  | 'maintenance'
+  | 'payroll'
+  | 'reports'
+  | 'quote-builder'
+  | 'checks'
+  | 'currencies'
+  | 'partners'
+  | 'settings';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -10,82 +46,115 @@ interface SidebarProps {
   lowStockCount: number;
 }
 
+interface MenuItem {
+  id: ActiveTab;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+  badge?: number;
+  group: string;
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, lowStockCount }) => {
   const { isCloudActive, profile } = useAuth();
 
-  const menuItems: { id: ActiveTab; label: string; icon: React.FC<{ className?: string }>; badge?: number }[] = [
-    { id: 'dashboard', label: 'لوحة القيادة الرئيسية', icon: LayoutDashboard },
-    { id: 'contracts', label: 'العقود وعروض الأسعار', icon: FileSignature },
-    { id: 'suppliers', label: 'الموردين والمشتريات', icon: Truck },
-    { id: 'projects', label: 'إدارة المشاريع والمواقع', icon: FolderKanban },
-    { id: 'inventory', label: 'المستودع والمخزون', icon: Package, badge: lowStockCount },
-    { id: 'clients', label: 'إدارة الزبائن والديون', icon: Users },
-    { id: 'sales', label: 'المبيعات والفواتير والشيكات', icon: ShoppingCart },
-    { id: 'financials', label: 'المحاسبة والمصاريف والرواتب', icon: Landmark },
-    { id: 'solar-systems', label: 'الأنظمة الجاهزة والحاسبة الهندسية', icon: Sun },
-    { id: 'maintenance', label: 'الصيانة ودعم الأعطال', icon: Wrench },
-    { id: 'reports', label: 'التقارير المالية والشركاء', icon: PieChart },
-    { id: 'settings', label: 'إعدادات النظام والشركة', icon: Settings },
+  const menuItems: MenuItem[] = [
+    { id: 'dashboard', label: 'لوحة القيادة الرئيسية', icon: LayoutDashboard, group: 'العمليات والعقود' },
+    { id: 'contracts', label: 'عقود المشاريع وعروض الأسعار', icon: FileSignature, group: 'العمليات والعقود' },
+    { id: 'projects', label: 'إدارة المشاريع والمواقع', icon: FolderKanban, group: 'العمليات والعقود' },
+    { id: 'solar-systems', label: 'الأنظمة الجاهزة والحاسبة', icon: Sun, group: 'العمليات والعقود' },
+    { id: 'suppliers', label: 'الموردين والمشتريات', icon: Truck, group: 'التجارة والمخزون' },
+    { id: 'inventory', label: 'المستودع والمخزون', icon: Package, badge: lowStockCount, group: 'التجارة والمخزون' },
+    { id: 'clients', label: 'إدارة الزبائن والديون', icon: Users, group: 'التجارة والمخزون' },
+    { id: 'sales', label: 'المبيعات والفواتير والشيكات', icon: ShoppingCart, group: 'التجارة والمخزون' },
+    { id: 'financials', label: 'المحاسبة والمصاريف والرواتب', icon: Landmark, group: 'المالية والنظام' },
+    { id: 'reports', label: 'التقارير المالية والشركاء', icon: PieChart, group: 'المالية والنظام' },
+    { id: 'maintenance', label: 'الصيانة ودعم الأعطال', icon: Wrench, group: 'المالية والنظام' },
+    { id: 'settings', label: 'إعدادات النظام والشركة', icon: Settings, group: 'المالية والنظام' },
   ];
 
+  const groups = ['العمليات والعقود', 'التجارة والمخزون', 'المالية والنظام'];
+
   return (
-    <aside className="no-print theme-sidebar w-full md:w-64 bg-slate-900 border-l border-slate-800 p-4 shrink-0 flex md:flex-col justify-between overflow-x-auto md:overflow-visible transition-colors duration-200">
-      <div className="flex md:flex-col space-x-2 md:space-x-0 md:space-y-1.5 w-full">
-        <div className="hidden md:block px-3 py-2 text-xs font-semibold text-slate-400 uppercase tracking-wider">
-          الأقسام الرئيسية
-        </div>
-        {menuItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
+    <aside className="no-print theme-sidebar w-full md:w-68 bg-slate-900 border-l border-slate-800 p-3 md:p-4 shrink-0 flex md:flex-col justify-between overflow-x-auto md:overflow-y-auto transition-colors duration-200">
+      {/* Mobile horizontal strip + Desktop grouped vertical list */}
+      <div className="flex md:flex-col gap-1.5 md:gap-4 w-full">
+        {groups.map((groupName) => {
+          const items = menuItems.filter((m) => m.group === groupName);
           return (
-            <button
-              key={item.id}
-              onClick={() => setActiveTab(item.id)}
-              className={`flex items-center justify-between px-3.5 py-3 rounded-xl text-sm font-medium transition duration-200 group relative ${
-                isActive
-                  ? 'theme-nav-active bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-md shadow-amber-500/20 font-bold'
-                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center space-x-3 space-x-reverse">
-                <Icon className={`w-5 h-5 ${isActive ? 'theme-nav-active-icon text-slate-950' : 'text-amber-400 group-hover:scale-110 transition'}`} />
-                <span className="whitespace-nowrap">{item.label}</span>
+            <div key={groupName} className="flex md:flex-col gap-1 shrink-0 md:shrink">
+              <div className="hidden md:block px-3 pb-1 text-[11px] font-bold text-slate-400/90">
+                {groupName}
               </div>
-              {item.badge !== undefined && item.badge > 0 && (
-                <span
-                  className={`text-xs px-2 py-0.5 rounded-full font-bold tabular-nums ${
-                    isActive ? 'bg-slate-950 text-amber-400' : 'bg-red-500 text-white'
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
+              {items.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    style={isActive ? { color: 'var(--t-on-accent)' } : undefined}
+                    className={`relative flex items-center justify-between px-3.5 py-2.5 min-h-[42px] rounded-xl text-[13px] transition-colors duration-150 group shrink-0 ${
+                      isActive
+                        ? 'font-bold'
+                        : 'text-slate-300 hover:bg-slate-800/75 hover:text-white font-medium'
+                    }`}
+                  >
+                    {isActive && (
+                      <motion.span
+                        layoutId="sidebar-active-indicator"
+                        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                        className="theme-nav-active absolute inset-0 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 shadow-md shadow-amber-500/20"
+                      />
+                    )}
+                    <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-[18px] h-[18px] shrink-0 transition-transform duration-150 ${
+                          isActive
+                            ? 'text-current'
+                            : 'text-amber-400 group-hover:scale-105'
+                        }`}
+                      />
+                      <span className="whitespace-nowrap truncate">{item.label}</span>
+                    </div>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className={`relative z-10 text-[11px] px-1.5 py-0.5 rounded-md font-bold tabular-nums mr-2 ${
+                          isActive ? 'bg-black/20 text-current' : 'bg-red-500/90 text-white'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
       </div>
 
       {/* Footer quick info inside sidebar */}
-      <div className="hidden md:block mt-auto pt-4 border-t border-slate-800 p-3 bg-slate-950/50 rounded-xl">
+      <div className="hidden md:block mt-5 pt-3.5 border-t border-slate-800/80 px-3 py-2.5 bg-slate-950/40 rounded-xl">
         <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-          <span>حفظ البيانات:</span>
+          <span>حفظ البيانات</span>
           {isCloudActive && profile ? (
             <span
-              className={`flex items-center gap-1 font-medium ${
+              className={`flex items-center gap-1 font-semibold ${
                 profile.role === 'pending' ? 'text-amber-400' : 'text-sky-400'
               }`}
             >
               <Cloud className="w-3.5 h-3.5" />
-              {profile.role === 'pending' ? 'سحابي (قيد الاعتماد)' : `سحابي (${profile.workspaceId})`}
+              {profile.role === 'pending' ? 'سحابي (قيد الاعتماد)' : 'مزامنة سحابية'}
             </span>
           ) : (
-            <span className="flex items-center gap-1 text-emerald-400 font-medium">
-              <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+            <span className="flex items-center gap-1 text-emerald-400 font-semibold">
+              <HardDrive className="w-3.5 h-3.5" />
               حفظ محلي نشط
             </span>
           )}
         </div>
-        <p className="text-[11px] text-slate-500">الروافد لحلول الطاقة البديلة — الخليل © 2026</p>
+        <p className="text-[11px] text-slate-500">الروافد لحلول الطاقة البديلة — الخليل</p>
       </div>
     </aside>
   );

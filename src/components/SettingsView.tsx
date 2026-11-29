@@ -4,7 +4,7 @@ import { useAppSettings } from '../contexts/SettingsContext';
 import { BOOTSTRAP_ADMIN_EMAIL, SHARED_WORKSPACE_ID, useAuth } from '../contexts/AuthContext';
 import { CURRENCY_META } from '../utils/settings';
 import { THEME_OPTIONS } from './Navbar';
-import { RawafidLogo } from './RawafidLogo';
+import { RawafidLogo, OFFICIAL_LOGO_PATH } from './RawafidLogo';
 import {
   Settings,
   Building2,
@@ -192,16 +192,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {/* Logo preview & upload */}
           <div className="flex flex-wrap items-center gap-4 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
-            <div className="w-24 h-16 rounded-xl bg-white p-1 border border-amber-500/30 flex items-center justify-center overflow-hidden shrink-0">
-              {settings.logoDataUrl ? (
-                <img
-                  src={settings.logoDataUrl}
-                  alt="شعار الشركة"
-                  className="w-full h-full object-contain"
-                />
-              ) : (
-                <RawafidLogo variant="full" width={88} height={54} />
-              )}
+            <div className="w-28 h-20 rounded-xl bg-white p-1.5 border border-amber-500/30 flex items-center justify-center overflow-hidden shrink-0">
+              <RawafidLogo variant="full" width={96} height={64} customSrc={settings.logoDataUrl || undefined} />
             </div>
             <div className="flex-1 min-w-[180px] space-y-2">
               <p className="text-xs font-bold text-white">شعار الشركة المعتمد في النظام والعقود</p>
@@ -216,9 +208,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const defaultLogo =
-                      '/assets/aistudio/Gemini_Generated_Image_7v850s7v850s7v85_5d6d6eab.jpg';
-                    updateSettings({ logoDataUrl: defaultLogo });
+                    updateSettings({ logoDataUrl: OFFICIAL_LOGO_PATH });
                     localStorage.removeItem('rawafid_logo_v1');
                     showNotice('تمت استعادة شعار الروافد الرسمي.');
                   }}

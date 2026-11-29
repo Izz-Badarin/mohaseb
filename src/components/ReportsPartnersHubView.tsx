@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { motion } from 'motion/react';
 import {
+  Currency,
   DailySale,
   ExpenseRecord,
   Invoice,
@@ -22,6 +24,7 @@ interface ReportsPartnersHubViewProps {
   partners: Partner[];
   partnerMovements?: PartnerMovement[];
   journalEntries: JournalEntry[];
+  currencies?: Currency[];
   onAddPartner: (partner: Partner) => void;
   onUpdatePartner: (partner: Partner) => void;
   onDeletePartner?: (partnerId: string) => void;
@@ -39,6 +42,7 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
   partners,
   partnerMovements = [],
   journalEntries,
+  currencies = [],
   onAddPartner,
   onUpdatePartner,
   onDeletePartner,
@@ -60,30 +64,42 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="no-print flex flex-wrap gap-2 bg-slate-900/90 p-2 rounded-2xl border border-slate-800 shadow-lg w-fit">
+      <div className="no-print flex flex-wrap gap-1.5 bg-slate-900/90 p-1.5 rounded-2xl border border-slate-800 shadow-lg w-fit">
         <button
           type="button"
           onClick={() => setSubTab('reports')}
-          className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            subTab === 'reports'
-              ? 'bg-amber-500 text-slate-950 shadow-md'
-              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          style={subTab === 'reports' ? { color: 'var(--t-on-accent)' } : undefined}
+          className={`relative px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+            subTab === 'reports' ? '' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <PieChart className="w-4 h-4" />
-          التقارير المالية وتصدير البيانات
+          {subTab === 'reports' && (
+            <motion.span
+              layoutId="reports-subtab-pill"
+              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+              className="absolute inset-0 rounded-xl bg-amber-500 shadow-md"
+            />
+          )}
+          <PieChart className="relative z-10 w-4 h-4" />
+          <span className="relative z-10">التقارير المالية وتصدير البيانات</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('partners')}
-          className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
-            subTab === 'partners'
-              ? 'bg-amber-500 text-slate-950 shadow-md'
-              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          style={subTab === 'partners' ? { color: 'var(--t-on-accent)' } : undefined}
+          className={`relative px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+            subTab === 'partners' ? '' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <Users className="w-4 h-4" />
-          الشركاء وسجل السحب والدفع ({partners.length})
+          {subTab === 'partners' && (
+            <motion.span
+              layoutId="reports-subtab-pill"
+              transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+              className="absolute inset-0 rounded-xl bg-amber-500 shadow-md"
+            />
+          )}
+          <Users className="relative z-10 w-4 h-4" />
+          <span className="relative z-10 tabular-nums">الشركاء وسجل السحب والدفع ({partners.length})</span>
         </button>
       </div>
 
@@ -95,6 +111,7 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
           payrolls={payrolls}
           partners={partners}
           journalEntries={journalEntries}
+          currencies={currencies}
         />
       ) : (
         <PartnersView

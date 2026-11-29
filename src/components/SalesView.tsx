@@ -1,12 +1,21 @@
-import React, { useState } from 'react';
-import { Client, Invoice } from '../types';
-import { FileText, Plus, Printer, Share2, X, CheckCircle2, AlertTriangle, Copy, ExternalLink } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Client, Currency, Invoice, OfficialCurrencyCode } from '../types';
+import { FileText, Plus, Printer, Share2, X, CheckCircle2, AlertTriangle, Copy, ExternalLink, Coins } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
+import {
+  CURRENCY_META,
+  convertDisplayToIls,
+  formatMoney as formatMoneyWithSettings,
+  getCurrencySymbol,
+  getStoredExchangeRates,
+  resolveCurrencySettings,
+} from '../utils/settings';
 import { buildWhatsAppUrl } from '../utils/whatsapp';
 
 interface SalesViewProps {
   invoices: Invoice[];
   clients?: Client[];
+  currencies?: Currency[];
   onAddInvoice: (inv: Invoice) => void;
   onUpdateInvoiceStatus?: (id: string, status: Invoice['status']) => void;
 }
@@ -14,15 +23,34 @@ interface SalesViewProps {
 export const SalesView: React.FC<SalesViewProps> = ({
   invoices,
   clients = [],
+  currencies = [],
   onAddInvoice,
   onUpdateInvoiceStatus,
 }) => {
-  const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
+  const { settings } = useAppSettings();
+  const [invoiceCurrency, setInvoiceCurrency] = useState<OfficialCurrencyCode>(settings.officialCurrency);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [waPanelOpen, setWaPanelOpen] = useState(false);
   const [waPhone, setWaPhone] = useState('');
+
+  useEffect(() => {
+    setInvoiceCurrency(settings.officialCurrency);
+  }, [settings.officialCurrency]);
+
+  const invoiceCurrencySettings = useMemo(
+    () => resolveCurrencySettings(settings, invoiceCurrency, currencies),
+    [settings, invoiceCurrency, currencies]
+  );
+
+  const exchangeRates = useMemo(
+    () => getStoredExchangeRates(settings, currencies),
+    [settings, currencies]
+  );
+
+  const currencySymbol = getCurrencySymbol(invoiceCurrencySettings);
+  const formatMoney = (amountInIls: number) => formatMoneyWithSettings(amountInIls, invoiceCurrencySettings);
 
   // New invoice form
   const [newInv, setNewInv] = useState({
@@ -49,7 +77,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
       .join('\n');
     return [
       `*${settings.companyNameAr}*`,
-      `فاتورة ضريبية رقم: ${inv.invoiceNumber}`,
+      `فاتورة ضريبية رقم: ${inv.invoiceNumber} (${invoiceCurrency})`,
       `العميل: ${inv.clientName}`,
       `تاريخ الإصدار: ${inv.issueDate} | الاستحقاق: ${inv.dueDate}`,
       `---`,
@@ -64,7 +92,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    const totalInIls = convertToIls(Number(newInv.amount) || 0);
+    const totalInIls = convertDisplayToIls(Number(newInv.amount) || 0, invoiceCurrencySettings);
     const vatFactor = 1 + (settings.vatRate || 0) / 100;
     const subTotal = vatFactor > 0 ? totalInIls / vatFactor : totalInIls;
     const taxAmount = totalInIls - subTotal;
@@ -104,25 +132,59 @@ export const SalesView: React.FC<SalesViewProps> = ({
     <div className="space-y-6">
       
       {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg">
-        <div>
-          <h2 className="text-xl font-bold text-white flex items-center gap-2">
-            <FileText className="w-6 h-6 text-amber-400" />
-            المبيعات وعروض الأسعار والفوترة (Smart Invoicing & VAT)
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">إصدار الفواتير الضريبية المعتمدة، حساب القيمة المضافة {settings.vatRate}%، وإرسالها للعملاء.</p>
+      <div className={`${selectedInvoice ? 'no-print ' : ''}bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg space-y-4`}>
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+              <FileText className="w-6 h-6 text-amber-400" />
+              المبيعات وعروض الأسعار والفوترة (Smart Invoicing & VAT)
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">إصدار الفواتير الضريبية المعتمدة، حساب القيمة المضافة {settings.vatRate}%، وتحويل العملات عند العرض والطباعة.</p>
+          </div>
+          <button
+            onClick={() => setIsModalOpen(true)}
+            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-2"
+          >
+            <Plus className="w-5 h-5" />
+            إصدار فاتورة جديدة
+          </button>
         </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-2"
-        >
-          <Plus className="w-5 h-5" />
-          إصدار فاتورة جديدة
-        </button>
+
+        <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-slate-400 font-semibold flex items-center gap-1.5">
+              <Coins className="w-4 h-4 text-amber-400" />
+              تحويل عملة الفواتير للعرض والطباعة:
+            </span>
+            <div className="flex items-center gap-1 bg-slate-950 border border-slate-700 rounded-xl p-1">
+              {(['ILS', 'JOD', 'USD'] as OfficialCurrencyCode[]).map((code) => {
+                const active = invoiceCurrency === code;
+                const meta = CURRENCY_META[code];
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => setInvoiceCurrency(code)}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap tabular-nums ${
+                      active
+                        ? 'bg-amber-500 text-current shadow-sm'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    {code} ({meta.symbol})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+            سعر الصرف المخزن: 1 USD = {exchangeRates.ilsPerUsd} ₪ · 1 JOD = {exchangeRates.ilsPerJod} ₪
+          </span>
+        </div>
       </div>
 
       {/* Invoices Table */}
-      <div className="bg-slate-900/90 rounded-2xl border border-slate-800 shadow-lg overflow-hidden">
+      <div className={`${selectedInvoice ? 'no-print ' : ''}bg-slate-900/90 rounded-2xl border border-slate-800 shadow-lg overflow-hidden`}>
         <div className="overflow-x-auto">
           <table className="w-full text-right text-sm text-slate-300">
             <thead className="text-xs text-slate-400 bg-slate-950/50 uppercase border-b border-slate-800">
@@ -190,31 +252,62 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
       {/* Invoice Preview Modal */}
       {selectedInvoice && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-2xl w-full shadow-2xl p-6 space-y-6">
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0">
+          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-2xl w-full shadow-2xl p-6 space-y-6 print:border-slate-300 print:shadow-none print:max-w-none print:bg-white print:text-slate-900">
             
             {/* Invoice Header inside modal */}
-            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4 print:border-slate-300">
               <div>
-                <h3 className="text-xl font-bold text-white">{settings.companyNameAr}</h3>
-                <p className="text-xs text-slate-400">فاتورة ضريبية معتمدة (Tax Invoice) • {settings.locationAr}</p>
+                <h3 className="text-xl font-bold text-white print:text-slate-900">{settings.companyNameAr}</h3>
+                <p className="text-xs text-slate-400 print:text-slate-600">
+                  فاتورة ضريبية معتمدة (Tax Invoice) • {settings.locationAr} · العملة: {invoiceCurrency} ({currencySymbol})
+                </p>
               </div>
               <div className="text-left font-mono">
-                <p className="text-sm font-bold text-amber-400">{selectedInvoice.invoiceNumber}</p>
-                <p className="text-xs text-slate-400">التاريخ: {selectedInvoice.issueDate}</p>
+                <p className="text-sm font-bold text-amber-400 print:text-slate-900">{selectedInvoice.invoiceNumber}</p>
+                <p className="text-xs text-slate-400 print:text-slate-600">التاريخ: {selectedInvoice.issueDate}</p>
+              </div>
+            </div>
+
+            {/* Direct Invoice Currency Switcher (Preview & Print) */}
+            <div className="no-print bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-300 font-bold flex items-center gap-1.5">
+                <Coins className="w-4 h-4 text-amber-400" />
+                العملة المعروضة والمطبوعة:
+              </span>
+              <div className="flex items-center gap-1">
+                {(['ILS', 'JOD', 'USD'] as OfficialCurrencyCode[]).map((code) => (
+                  <button
+                    key={`inv-cur-${code}`}
+                    type="button"
+                    onClick={() => setInvoiceCurrency(code)}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition tabular-nums ${
+                      invoiceCurrency === code
+                        ? 'bg-amber-500 text-current'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                    }`}
+                  >
+                    {code} ({CURRENCY_META[code].symbol})
+                  </button>
+                ))}
               </div>
             </div>
 
             {/* Client info */}
-            <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 text-xs space-y-1">
-              <p><strong className="text-white">إلى العميل:</strong> {selectedInvoice.clientName}</p>
-              <p><strong className="text-white">تاريخ الاستحقاق:</strong> {selectedInvoice.dueDate}</p>
+            <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 text-xs space-y-1 print:bg-slate-50 print:border-slate-300 print:text-slate-800">
+              <p><strong className="text-white print:text-slate-900">إلى العميل:</strong> {selectedInvoice.clientName}</p>
+              <p><strong className="text-white print:text-slate-900">تاريخ الاستحقاق:</strong> {selectedInvoice.dueDate}</p>
+              {invoiceCurrency !== 'ILS' && (
+                <p className="font-mono text-[11px] text-amber-300 print:text-slate-600 tabular-nums">
+                  سعر الصرف المعتمد: 1 {invoiceCurrency} = {invoiceCurrency === 'USD' ? exchangeRates.ilsPerUsd : exchangeRates.ilsPerJod} ₪
+                </p>
+              )}
             </div>
 
             {/* Items table */}
             <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs text-slate-300">
-                <thead className="bg-slate-950 text-slate-400">
+              <table className="w-full text-right text-xs text-slate-300 print:text-slate-900">
+                <thead className="bg-slate-950 text-slate-400 print:bg-slate-100 print:text-slate-700">
                   <tr>
                     <th className="p-3">الوصف</th>
                     <th className="p-3">الكمية</th>
@@ -222,13 +315,13 @@ export const SalesView: React.FC<SalesViewProps> = ({
                     <th className="p-3">الإجمالي</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800">
+                <tbody className="divide-y divide-slate-800 print:divide-slate-300">
                   {selectedInvoice.items.map((item, idx) => (
                     <tr key={idx}>
-                      <td className="p-3 text-white">{item.description}</td>
-                      <td className="p-3">{item.qty}</td>
-                      <td className="p-3 font-mono">{formatMoney(item.price)}</td>
-                      <td className="p-3 font-bold font-mono text-amber-400">{formatMoney(item.total)}</td>
+                      <td className="p-3 text-white print:text-slate-900">{item.description}</td>
+                      <td className="p-3 tabular-nums">{item.qty}</td>
+                      <td className="p-3 font-mono tabular-nums">{formatMoney(item.price)}</td>
+                      <td className="p-3 font-bold font-mono text-amber-400 print:text-slate-900 tabular-nums">{formatMoney(item.total)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -236,18 +329,18 @@ export const SalesView: React.FC<SalesViewProps> = ({
             </div>
 
             {/* Totals */}
-            <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-2 text-xs">
-              <div className="flex justify-between text-slate-300">
+            <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-2 text-xs print:bg-slate-50 print:border-slate-300 print:text-slate-800">
+              <div className="flex justify-between text-slate-300 print:text-slate-700">
                 <span>المبلغ غير شامل الضريبة (Subtotal):</span>
-                <span className="font-mono">{formatMoney(selectedInvoice.subTotal)}</span>
+                <span className="font-mono tabular-nums">{formatMoney(selectedInvoice.subTotal)}</span>
               </div>
-              <div className="flex justify-between text-slate-300">
+              <div className="flex justify-between text-slate-300 print:text-slate-700">
                 <span>ضريبة القيمة المضافة (VAT {settings.vatRate}%):</span>
-                <span className="font-mono">{formatMoney(selectedInvoice.taxAmount)}</span>
+                <span className="font-mono tabular-nums">{formatMoney(selectedInvoice.taxAmount)}</span>
               </div>
-              <div className="flex justify-between text-white font-bold text-sm pt-2 border-t border-slate-800">
-                <span>المبلغ الإجمالي المستحق:</span>
-                <span className="font-mono text-amber-400">{formatMoney(selectedInvoice.totalAmount)}</span>
+              <div className="flex justify-between text-white print:text-slate-900 font-bold text-sm pt-2 border-t border-slate-800 print:border-slate-300">
+                <span>المبلغ الإجمالي المستحق ({invoiceCurrency}):</span>
+                <span className="font-mono text-amber-400 print:text-slate-900 tabular-nums">{formatMoney(selectedInvoice.totalAmount)}</span>
               </div>
             </div>
 
@@ -308,7 +401,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
             )}
 
             {/* Actions */}
-            <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+            <div className="no-print flex flex-wrap items-center justify-end gap-3 pt-2">
               {onUpdateInvoiceStatus && selectedInvoice.status !== 'paid' && (
                 <button
                   onClick={() => {

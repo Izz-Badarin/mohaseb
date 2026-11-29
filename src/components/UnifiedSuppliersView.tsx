@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   ContractCurrencyCode,
   ContractEquipmentItem,
@@ -840,26 +841,46 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
             <button
               type="button"
               onClick={() => setInnerView('directory')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+              style={innerView === 'directory' ? { color: 'var(--t-on-accent)' } : undefined}
+              className={`relative px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
                 innerView === 'directory'
-                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  ? ''
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              <Building2 className="w-4 h-4" />
-              الموردين وبضائعهم وأرصدتهم ({mergedSuppliers.length})
+              {innerView === 'directory' && (
+                <motion.span
+                  layoutId="suppliers-subtab-pill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                  className="absolute inset-0 rounded-xl bg-amber-500 shadow-sm"
+                />
+              )}
+              <Building2 className="relative z-10 w-4 h-4" />
+              <span className="relative z-10 tabular-nums">
+                الموردين وبضائعهم وأرصدتهم ({mergedSuppliers.length})
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setInnerView('purchases')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+              style={innerView === 'purchases' ? { color: 'var(--t-on-accent)' } : undefined}
+              className={`relative px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
                 innerView === 'purchases'
-                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  ? ''
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
-              <Receipt className="w-4 h-4" />
-              قائمة المشتريات والمدفوعات ({allTransactions.length})
+              {innerView === 'purchases' && (
+                <motion.span
+                  layoutId="suppliers-subtab-pill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                  className="absolute inset-0 rounded-xl bg-amber-500 shadow-sm"
+                />
+              )}
+              <Receipt className="relative z-10 w-4 h-4" />
+              <span className="relative z-10 tabular-nums">
+                قائمة المشتريات والمدفوعات ({allTransactions.length})
+              </span>
             </button>
           </div>
         </div>
@@ -2161,7 +2182,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
             <div className="flex items-center justify-between border-b border-slate-800 print:border-slate-300 pb-4 gap-4">
               <div className="flex items-center gap-3">
                 <div className="bg-white rounded-xl p-1 border border-slate-200 shrink-0">
-                  <RawafidLogo variant="full" width={80} height={48} customSrc={settings.logoDataUrl || undefined} />
+                  <RawafidLogo variant="full" width={84} height={56} customSrc={settings.logoDataUrl || undefined} />
                 </div>
                 <div>
                   <span className="text-xs text-amber-400 print:text-amber-700 font-bold block">
