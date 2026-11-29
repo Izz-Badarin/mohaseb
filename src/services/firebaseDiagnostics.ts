@@ -9,6 +9,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
@@ -267,10 +268,25 @@ export async function runFirebaseReadDiagnostics(params: {
         const d = mSnap.data() as Record<string, any>;
         const active = d.status === 'active';
         const authorizedRole = ['admin', 'partner', 'engineer', 'accountant'].includes(String(d.role || ''));
+        const requiredFields = ['uid', 'workspaceId', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'];
+        const allowedFields = new Set(requiredFields);
+        const missingFields = requiredFields.filter((field) => !(field in d));
+        const unexpectedFields = Object.keys(d).filter((field) => !allowedFields.has(field));
+        const invalidFields: string[] = [];
+        if (d.uid !== uid || typeof d.uid !== 'string' || d.uid.length < 1 || d.uid.length > 128) invalidFields.push('uid');
+        if (d.workspaceId !== targetWsId) invalidFields.push('workspaceId');
+        if (typeof d.email !== 'string' || d.email.length < 3 || d.email.length > 200) invalidFields.push('email');
+        if (typeof d.displayName !== 'string' || d.displayName.length < 1 || d.displayName.length > 120) invalidFields.push('displayName');
+        if (!authorizedRole) invalidFields.push('role');
+        if (!['active', 'disabled'].includes(String(d.status))) invalidFields.push('status');
+        if (!(d.createdAt instanceof Timestamp)) invalidFields.push('createdAt');
+        if (!(d.updatedAt instanceof Timestamp)) invalidFields.push('updatedAt');
+        const schemaValid = missingFields.length === 0 && unexpectedFields.length === 0 && invalidFields.length === 0;
+        const membershipValid = active && authorizedRole && d.workspaceId === targetWsId;
         membershipDocCheck = {
-          status: active && authorizedRole && d.workspaceId === targetWsId ? 'ok' : 'warning',
-          label: active && authorizedRole && d.workspaceId === targetWsId ? 'عضوية rawafid-main مستوفية لشروط الوصول المحلية' : 'العضوية لا تستوفي شرطاً محلياً واحداً أو أكثر',
-          detail: `المستند المقروء مباشرة: workspaces/${targetWsId}/members/${uid} · uid=${d.uid ?? '(مفقود)'} · email=${d.email ?? '(مفقود)'} · role=${d.role ?? '(مفقود)'} · workspaceId=${d.workspaceId ?? '(مفقود)'} · status=${d.status ?? '(مفقود)'} · approved=${d.approved ?? '(غير موجود)'} · active=${d.active ?? '(غير موجود)'}`,
+          status: membershipValid && schemaValid ? 'ok' : 'warning',
+          label: membershipValid && schemaValid ? 'العضوية تطابق شروط الوصول وبنية المستند المحلية' : 'العضوية بها حقول ناقصة/غير مطابقة أو لا تستوفي الوصول',
+          detail: `المستند المقروء مباشرة: workspaces/${targetWsId}/members/${uid} · uid=${d.uid ?? '(مفقود)'} · email=${d.email ?? '(مفقود)'} · role=${d.role ?? '(مفقود)'} · workspaceId=${d.workspaceId ?? '(مفقود)'} · status=${d.status ?? '(مفقود)'} · approved=${d.approved ?? '(غير موجود)'} · active=${d.active ?? '(غير موجود)'} · missing=${missingFields.join(',') || 'none'} · invalid=${invalidFields.join(',') || 'none'} · unexpected=${unexpectedFields.join(',') || 'none'}`,
           exists: true,
           latencyMs: Date.now() - t0,
           data: {
@@ -286,6 +302,12 @@ export async function runFirebaseReadDiagnostics(params: {
             roleAuthorized: authorizedRole,
             statusActive: active,
             workspaceMatches: d.workspaceId === targetWsId,
+            schemaValid,
+            missingFields,
+            invalidFields,
+            unexpectedFields,
+            requiredFields,
+            allowedFields: [...allowedFields],
           },
         };
       } else {
@@ -509,10 +531,7 @@ export async function runFirebaseReadDiagnostics(params: {
   const canAccessAdminPanel = Boolean(
     currentUser && emailVerified && (bootstrapAdmin || (hasActiveRole && userDocWs === SHARED_WORKSPACE_ID))
   );
-  const hasActiveMembership =
-    membershipDocCheck.status === 'ok' ||
-    (userDocCheck.status === 'ok' && userDocWs === SHARED_WORKSPACE_ID) ||
-    bootstrapAdmin;
+  const hasActiveMembership = localMembershipPredicate === true;
 
   const diagnosisSummary: string[] = [];
   let needsConsoleRulesPublish = false;
