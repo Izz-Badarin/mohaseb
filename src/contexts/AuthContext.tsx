@@ -21,6 +21,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import { UserProfile, UserRole, WorkspaceInvite } from '../types';
+import { recordFirebaseError, recordFirebaseRead, recordFirebaseWrite } from '../services/firebaseTelemetry';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'eng.izzbadarin@gmail.com';
 export const BOOTSTRAP_ADMIN_EMAILS = [
@@ -169,6 +170,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             initialPayload.photoURL = firebaseUser.photoURL.slice(0, 500);
           }
           await setDoc(userRef, initialPayload);
+          recordFirebaseWrite(`users/${firebaseUser.uid}`, 'create');
         } else if (isBootstrap) {
           const existingData = snap.data();
           effectiveRole = 'admin';
@@ -185,6 +187,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               workspaceId: SHARED_WORKSPACE_ID,
               updatedAt: serverTimestamp(),
             });
+            recordFirebaseWrite(`users/${firebaseUser.uid}`, 'update');
           }
         } else {
           const existingData = snap.data();
@@ -206,6 +209,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 displayName: effectiveDisplayName,
                 updatedAt: serverTimestamp(),
               });
+              recordFirebaseWrite(`users/${firebaseUser.uid}`, 'update');
             }
           }
         }
@@ -224,6 +228,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
+              recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}`, 'create');
             }
           } catch {
             // Non-blocking if live Firestore rules do not yet include /workspaces
@@ -243,6 +248,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
+              recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${firebaseUser.uid}`, 'create');
             } else {
               const md = memberSnap.data();
               if (md?.role !== effectiveRole || md?.status !== 'active') {
@@ -252,6 +258,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   displayName: effectiveDisplayName,
                   updatedAt: serverTimestamp(),
                 });
+                recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${firebaseUser.uid}`, 'update');
               }
             }
           } catch {
@@ -378,6 +385,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       await updateDoc(targetRef, updatePayload);
+      recordFirebaseWrite(`users/${uid}`, 'update');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
     }
@@ -409,6 +417,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           displayName: cleanName,
           updatedAt: serverTimestamp(),
         });
+        recordFirebaseWrite(`users/${matchingUser.uid}`, 'update');
         updatedExistingUser = true;
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${matchingUser.uid}`);
@@ -450,11 +459,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const targetRef = doc(db, 'users', uid);
     try {
       await deleteDoc(targetRef);
+      recordFirebaseWrite(`users/${uid}`, 'delete');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
     }
     try {
       await deleteDoc(doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', uid));
+      recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${uid}`, 'delete');
     } catch {
       // Non-blocking
     }
@@ -483,10 +494,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ).slice(0, 120);
 
     let allOk = true;
+    let userOperation = 'read';
     try {
       const userRef = doc(db, 'users', current.uid);
       const uSnap = await getDoc(userRef);
+      recordFirebaseRead(`users/${current.uid}`, 'read');
       if (!uSnap.exists()) {
+        userOperation = 'create';
         await setDoc(userRef, {
           uid: current.uid,
           email: (current.email || '').slice(0, 200),
@@ -496,6 +510,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        recordFirebaseWrite(`users/${current.uid}`, 'create');
         details.push('تم إنشاء سجل المستخدم في users/{uid}.');
       } else {
         const d = uSnap.data();
@@ -517,21 +532,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           };
           if (typeof d?.photoURL === 'string') repairedUser.photoURL = d.photoURL.slice(0, 500);
+          userOperation = 'update';
           await setDoc(userRef, repairedUser);
+          recordFirebaseWrite(`users/${current.uid}`, 'update');
           details.push('تمت إعادة بناء سجل users/{uid} بصلاحيات Bootstrap Admin.');
         } else {
           details.push(`سجل users/{uid} سليم (role=${d?.role}, workspaceId=${d?.workspaceId}).`);
         }
       }
     } catch (err: any) {
+      recordFirebaseError({ operation: userOperation, path: `users/${current.uid}`, error: err });
       allOk = false;
       details.push(`تعذر تحديث users/{uid}: ${err?.code || err?.message || 'خطأ غير معروف'}`);
     }
 
+    let workspaceOperation = 'read';
     try {
       const wsRef = doc(db, 'workspaces', SHARED_WORKSPACE_ID);
       const wsSnap = await getDoc(wsRef);
+      recordFirebaseRead(`workspaces/${SHARED_WORKSPACE_ID}`, 'read');
       if (!wsSnap.exists()) {
+        workspaceOperation = 'create';
         await setDoc(wsRef, {
           id: SHARED_WORKSPACE_ID,
           name: 'الروافد لحلول الطاقة البديلة',
@@ -540,6 +561,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}`, 'create');
         details.push('تم إنشاء مستند workspaces/rawafid-main بنجاح.');
       } else if (bootstrap && (
         wsSnap.data()?.id !== SHARED_WORKSPACE_ID ||
@@ -549,6 +571,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         !(wsSnap.data()?.createdAt instanceof Timestamp)
       )) {
         const existingWorkspace = wsSnap.data();
+        workspaceOperation = 'update';
         await setDoc(wsRef, {
           id: SHARED_WORKSPACE_ID,
           name: 'الروافد لحلول الطاقة البديلة',
@@ -557,19 +580,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           createdAt: existingWorkspace?.createdAt instanceof Timestamp ? existingWorkspace.createdAt : serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}`, 'update');
         details.push('تمت إعادة بناء بيانات workspaces/rawafid-main الأساسية.');
       } else {
         details.push('مستند workspaces/rawafid-main موجود وسليم.');
       }
     } catch (err: any) {
+      recordFirebaseError({ operation: workspaceOperation, path: `workspaces/${SHARED_WORKSPACE_ID}`, error: err });
       allOk = false;
       details.push(`تعذر تهيئة workspaces/rawafid-main: ${err?.code || err?.message || 'permission-denied'}`);
     }
 
+    let memberOperation = 'read';
     try {
       const mRef = doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', current.uid);
       const mSnap = await getDoc(mRef);
+      recordFirebaseRead(`workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, 'read');
       if (!mSnap.exists()) {
+        memberOperation = 'create';
         await setDoc(mRef, {
           uid: current.uid,
           workspaceId: SHARED_WORKSPACE_ID,
@@ -580,9 +608,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, 'create');
         details.push('تم إنشاء عضوية workspaces/rawafid-main/members/{uid} بنجاح.');
       } else if (bootstrap) {
         const existing = mSnap.data();
+        memberOperation = 'update';
         await setDoc(mRef, {
           uid: current.uid,
           workspaceId: SHARED_WORKSPACE_ID,
@@ -593,17 +623,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           createdAt: existing?.createdAt instanceof Timestamp ? existing.createdAt : serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, 'update');
         details.push('تمت إعادة بناء عضوية Bootstrap Admin في rawafid-main.');
       } else {
+        memberOperation = 'update';
         await updateDoc(mRef, {
           role: targetRole,
           status: 'active',
           displayName: targetName,
           updatedAt: serverTimestamp(),
         });
+        recordFirebaseWrite(`workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, 'update');
         details.push('تم تحديث عضوية workspaces/rawafid-main/members/{uid} بنجاح.');
       }
     } catch (err: any) {
+      recordFirebaseError({ operation: memberOperation, path: `workspaces/${SHARED_WORKSPACE_ID}/members/${current.uid}`, error: err });
       allOk = false;
       details.push(`تعذر تهيئة عضوية rawafid-main: ${err?.code || err?.message || 'permission-denied'}`);
     }

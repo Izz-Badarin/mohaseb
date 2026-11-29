@@ -14,6 +14,8 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { recordFirebaseSyncStatus, recordFirebaseWrite } from './firebaseTelemetry';
+import { putPendingFirestoreWrite, removePendingWritesForPath } from './pendingFirestoreWrites';
 import {
   COMPANY_INFO,
   initialProducts,
@@ -1115,13 +1117,39 @@ async function writePublicCatalogFirestore(snapshot: PublicShowcaseSnapshot): Pr
         updatedAt: serverTimestamp(),
       });
     }
+    recordFirebaseWrite(`publicCatalog/${snapshot.workspaceId}`, docExists ? 'update' : 'create');
+    try {
+      await removePendingWritesForPath(uid, 'publicCatalog', snapshot.workspaceId);
+    } catch (cleanupError) {
+      console.warn('Public catalog synced but local retry copy could not be cleared:', cleanupError);
+    }
   } catch (error) {
+    let preservedLocally = false;
+    try {
+      await putPendingFirestoreWrite({
+        uid,
+        operation: 'publicCatalog',
+        collection: 'publicCatalog',
+        documentId: snapshot.workspaceId,
+        workspaceId: snapshot.workspaceId,
+        payload: snapshot as unknown as Record<string, any>,
+      });
+      preservedLocally = true;
+      recordFirebaseSyncStatus('error', `تعذر نشر publicCatalog/${snapshot.workspaceId} إلى Firestore؛ حُفظت نسخة محلية لإعادة المحاولة.`);
+    } catch (queueError) {
+      console.error('Could not persist failed public catalog locally:', queueError);
+    }
     handleFirestoreError(
       error,
       docExists || cachedPublicMeta ? OperationType.UPDATE : OperationType.WRITE,
-      `publicCatalog/${snapshot.workspaceId}`
+      `publicCatalog/${snapshot.workspaceId}`,
+      preservedLocally
     );
   }
+}
+
+export async function retryPublicCatalogFirestoreSnapshot(snapshot: PublicShowcaseSnapshot): Promise<void> {
+  await writePublicCatalogFirestore(snapshot);
 }
 
 export interface PublishPublicShowcaseResult {
