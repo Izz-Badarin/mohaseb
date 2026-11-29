@@ -630,6 +630,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "name", "phone", "itemsSummary", "status", "createdAt", "updatedAt"]
+    },
+    "DiagnosticProbe": {
+      "title": "DiagnosticProbe",
+      "description": "Isolated CRUD diagnostic probe record inside a workspace for testing permissions and connectivity safely",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "probeStep": { "type": "string", "enum": ["created", "updated", "verified"] },
+        "checkedByEmail": { "type": "string", "maxLength": 200 },
+        "nonce": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "ownerId", "probeStep", "nonce", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -644,6 +660,10 @@
     "/workspaces/{workspaceId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/WorkspaceMember" },
       "description": "Explicit workspace membership records"
+    },
+    "/workspaces/{workspaceId}/diagnostics/{probeId}": {
+      "schema": { "$ref": "#/entities/DiagnosticProbe" },
+      "description": "Isolated workspace CRUD permission test probes"
     },
     "/workspaceInvites/{inviteId}": {
       "schema": { "$ref": "#/entities/WorkspaceInvite" },

@@ -237,7 +237,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     null
   );
 
-  // Sync Tailwind .dark class for root & persist choice cleanly
+  // Sync Tailwind .dark class & CSS data-theme for root & persist choice cleanly
   useEffect(() => {
     try {
       window.localStorage.setItem(PUBLIC_THEME_STORAGE_KEY, publicTheme);
@@ -246,9 +246,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     }
     const rootEl = document.documentElement;
     const prevHadDark = rootEl.classList.contains('dark');
+    const prevDataTheme = rootEl.getAttribute('data-theme');
     rootEl.classList.toggle('dark', publicTheme === 'dark');
+    rootEl.setAttribute('data-theme', publicTheme === 'dark' ? 'rawafid' : 'light');
     return () => {
       rootEl.classList.toggle('dark', prevHadDark);
+      if (prevDataTheme) rootEl.setAttribute('data-theme', prevDataTheme);
+      else rootEl.setAttribute('data-theme', 'light');
     };
   }, [publicTheme]);
 

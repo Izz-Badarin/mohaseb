@@ -28,11 +28,37 @@ service cloud.firestore {
         request.auth.token.email.lower() in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps', '24040355@arab-board.education', 'izzeldden2@gmail.com', 'izzeldden225@gmail.com'];
     }
 
+    function memberPath(wsId, uid) {
+      return /databases/$(database)/documents/workspaces/$(wsId)/members/$(uid);
+    }
+
+    function isMembershipDisabled(wsId) {
+      return exists(memberPath(wsId, request.auth.uid)) &&
+        get(memberPath(wsId, request.auth.uid)).data.status != 'active';
+    }
+
+    function isUserPending() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'pending';
+    }
+
     function isAdmin() {
       return isBootstrapAdmin() || (
         isVerified() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        !isMembershipDisabled('rawafid-main') &&
+        (
+          (
+            exists(memberPath('rawafid-main', request.auth.uid)) &&
+            get(memberPath('rawafid-main', request.auth.uid)).data.status == 'active' &&
+            get(memberPath('rawafid-main', request.auth.uid)).data.role == 'admin'
+          ) ||
+          (
+            !exists(memberPath('rawafid-main', request.auth.uid)) &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == 'rawafid-main' &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+          )
+        )
       );
     }
 
@@ -77,30 +103,39 @@ service cloud.firestore {
 
     function hasWorkspaceMembership(wsId) {
       return isVerified() &&
-        exists(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)).data.status == 'active' &&
-        get(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant'];
+        exists(memberPath(wsId, request.auth.uid)) &&
+        get(memberPath(wsId, request.auth.uid)).data.status == 'active' &&
+        get(memberPath(wsId, request.auth.uid)).data.workspaceId == wsId &&
+        get(memberPath(wsId, request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant'];
     }
 
-    function hasWorkspaceAccess(wsId, docOwnerId) {
-      return isVerified() && (
-        docOwnerId == request.auth.uid ||
-        wsId == ('ws-' + request.auth.uid) ||
-        isBootstrapAdmin() ||
-        hasWorkspaceMembership(wsId) ||
+    function hasWorkspaceAccess(wsId) {
+      return isVerified() &&
+        isValidId(wsId) &&
+        !isMembershipDisabled(wsId) &&
         (
-          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == wsId &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant']
-        )
-      );
+          wsId == ('ws-' + request.auth.uid) ||
+          (wsId == 'rawafid-main' && isBootstrapAdmin()) ||
+          (
+            !isUserPending() &&
+            (
+              hasWorkspaceMembership(wsId) ||
+              (
+                !exists(memberPath(wsId, request.auth.uid)) &&
+                exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == wsId &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant']
+              )
+            )
+          )
+        );
     }
 
     function canDeletePrivilegedDoc(data) {
-      return isVerified() && (
-        data.ownerId == request.auth.uid ||
+      return hasWorkspaceAccess(data.workspaceId) && (
         data.workspaceId == ('ws-' + request.auth.uid) ||
-        isAdmin()
+        data.ownerId == request.auth.uid ||
+        (data.workspaceId == 'rawafid-main' && isAdmin())
       );
     }
 
@@ -141,6 +176,14 @@ service cloud.firestore {
         data.status in ['active', 'disabled'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidDiagnosticProbe(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'probeStep', 'nonce', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'probeStep', 'checkedByEmail', 'nonce', 'createdAt', 'updatedAt']) &&
+        data.probeStep in ['created', 'updated', 'verified'] &&
+        isOptionalStr(data, 'checkedByEmail', 200) &&
+        isValidStr(data.nonce, 1, 80);
     }
 
     function inviteIdForCurrentUser() {
@@ -727,43 +770,42 @@ service cloud.firestore {
     }
 
     match /workspaces/{wsId} {
-      allow get: if isValidId(wsId) && isVerified() && (
-        resource == null
-          ? hasWorkspaceAccess(wsId, request.auth.uid)
-          : hasWorkspaceAccess(wsId, existing().ownerId)
-      );
-      allow list: if isVerified() && hasWorkspaceAccess(existing().id, existing().ownerId);
+      allow get: if isValidId(wsId) && hasWorkspaceAccess(wsId);
+      allow list: if isVerified() && hasWorkspaceAccess(existing().id);
       allow create: if isVerified() &&
         isValidId(wsId) &&
         isValidWorkspace(incoming(), wsId) &&
         hasCreateTimestamps(incoming()) &&
-        (isAdmin() || hasWorkspaceAccess(wsId, incoming().ownerId));
+        (
+          (wsId == 'rawafid-main' && isAdmin()) ||
+          hasWorkspaceAccess(wsId)
+        );
       allow update: if isVerified() &&
         isValidId(wsId) &&
         isValidWorkspace(incoming(), wsId) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        hasWorkspaceAccess(wsId, existing().ownerId);
+        hasWorkspaceAccess(wsId);
       allow delete: if false;
 
       match /members/{memberId} {
         allow get: if isValidId(wsId) && isVerified() && (
           request.auth.uid == memberId ||
-          hasWorkspaceAccess(wsId, request.auth.uid)
+          hasWorkspaceAccess(wsId)
         );
-        allow list: if isVerified() && hasWorkspaceAccess(wsId, request.auth.uid);
+        allow list: if isValidId(wsId) && hasWorkspaceAccess(wsId);
         allow create: if isVerified() &&
           isValidId(wsId) &&
           isValidWorkspaceMember(incoming(), wsId, memberId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           (
-            isAdmin() ||
+            (wsId == 'rawafid-main' && isAdmin()) ||
             (
               request.auth.uid == memberId &&
               (
-                isBootstrapAdmin() ||
+                (wsId == 'rawafid-main' && isBootstrapAdmin()) ||
                 hasMatchingInviteForRole(incoming().role, wsId) ||
                 (
                   exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -779,182 +821,205 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            isAdmin() ||
+            (wsId == 'rawafid-main' && isAdmin()) ||
             (
               request.auth.uid == memberId &&
               incoming().role == existing().role &&
               incoming().status == existing().status
             )
           );
-        allow delete: if isAdmin() && memberId != request.auth.uid;
+        allow delete: if wsId == 'rawafid-main' && isAdmin() && memberId != request.auth.uid;
+      }
+
+      match /diagnostics/{probeId} {
+        allow get: if isValidId(wsId) && isValidId(probeId) && hasWorkspaceAccess(wsId);
+        allow list: if isValidId(wsId) && hasWorkspaceAccess(wsId);
+        allow create: if isVerified() &&
+          isValidId(wsId) &&
+          isValidId(probeId) &&
+          hasWorkspaceAccess(wsId) &&
+          hasValidBaseEnvelope(incoming(), probeId) &&
+          incoming().workspaceId == wsId &&
+          hasCreateTimestamps(incoming()) &&
+          isValidDiagnosticProbe(incoming());
+        allow update: if isVerified() &&
+          isValidId(wsId) &&
+          isValidId(probeId) &&
+          hasWorkspaceAccess(wsId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidBaseEnvelope(incoming(), probeId) &&
+          incoming().workspaceId == wsId &&
+          hasImmutableEnvelope(incoming(), existing()) &&
+          isValidDiagnosticProbe(incoming());
+        allow delete: if isValidId(wsId) &&
+          isValidId(probeId) &&
+          hasWorkspaceAccess(wsId) &&
+          (existing().ownerId == request.auth.uid || (wsId == 'rawafid-main' && isAdmin()));
       }
     }
 
     match /projects/{projectId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(projectId) && hasValidBaseEnvelope(incoming(), projectId) && hasCreateTimestamps(incoming()) && isValidProject(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(projectId) && hasValidBaseEnvelope(incoming(), projectId) && hasImmutableEnvelope(incoming(), existing()) && isValidProject(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(projectId) && hasValidBaseEnvelope(incoming(), projectId) && hasCreateTimestamps(incoming()) && isValidProject(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(projectId) && hasValidBaseEnvelope(incoming(), projectId) && hasImmutableEnvelope(incoming(), existing()) && isValidProject(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /products/{productId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(productId) && hasValidBaseEnvelope(incoming(), productId) && hasCreateTimestamps(incoming()) && isValidProduct(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(productId) && hasValidBaseEnvelope(incoming(), productId) && hasImmutableEnvelope(incoming(), existing()) && isValidProduct(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(productId) && hasValidBaseEnvelope(incoming(), productId) && hasCreateTimestamps(incoming()) && isValidProduct(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(productId) && hasValidBaseEnvelope(incoming(), productId) && hasImmutableEnvelope(incoming(), existing()) && isValidProduct(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /clients/{clientId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(clientId) && hasValidBaseEnvelope(incoming(), clientId) && hasCreateTimestamps(incoming()) && isValidClient(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(clientId) && hasValidBaseEnvelope(incoming(), clientId) && hasImmutableEnvelope(incoming(), existing()) && isValidClient(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(clientId) && hasValidBaseEnvelope(incoming(), clientId) && hasCreateTimestamps(incoming()) && isValidClient(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(clientId) && hasValidBaseEnvelope(incoming(), clientId) && hasImmutableEnvelope(incoming(), existing()) && isValidClient(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /suppliers/{supplierId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(supplierId) && hasValidBaseEnvelope(incoming(), supplierId) && hasCreateTimestamps(incoming()) && isValidSupplier(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(supplierId) && hasValidBaseEnvelope(incoming(), supplierId) && hasImmutableEnvelope(incoming(), existing()) && isValidSupplier(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(supplierId) && hasValidBaseEnvelope(incoming(), supplierId) && hasCreateTimestamps(incoming()) && isValidSupplier(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(supplierId) && hasValidBaseEnvelope(incoming(), supplierId) && hasImmutableEnvelope(incoming(), existing()) && isValidSupplier(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /invoices/{invoiceId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(invoiceId) && hasValidBaseEnvelope(incoming(), invoiceId) && hasCreateTimestamps(incoming()) && isValidInvoice(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(invoiceId) && hasValidBaseEnvelope(incoming(), invoiceId) && hasImmutableEnvelope(incoming(), existing()) && isValidInvoice(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(invoiceId) && hasValidBaseEnvelope(incoming(), invoiceId) && hasCreateTimestamps(incoming()) && isValidInvoice(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(invoiceId) && hasValidBaseEnvelope(incoming(), invoiceId) && hasImmutableEnvelope(incoming(), existing()) && isValidInvoice(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /dailySales/{saleId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(saleId) && hasValidBaseEnvelope(incoming(), saleId) && hasCreateTimestamps(incoming()) && isValidDailySale(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(saleId) && hasValidBaseEnvelope(incoming(), saleId) && hasImmutableEnvelope(incoming(), existing()) && isValidDailySale(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(saleId) && hasValidBaseEnvelope(incoming(), saleId) && hasCreateTimestamps(incoming()) && isValidDailySale(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(saleId) && hasValidBaseEnvelope(incoming(), saleId) && hasImmutableEnvelope(incoming(), existing()) && isValidDailySale(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /expenses/{expenseId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(expenseId) && hasValidBaseEnvelope(incoming(), expenseId) && hasCreateTimestamps(incoming()) && isValidExpense(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(expenseId) && hasValidBaseEnvelope(incoming(), expenseId) && hasImmutableEnvelope(incoming(), existing()) && isValidExpense(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(expenseId) && hasValidBaseEnvelope(incoming(), expenseId) && hasCreateTimestamps(incoming()) && isValidExpense(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(expenseId) && hasValidBaseEnvelope(incoming(), expenseId) && hasImmutableEnvelope(incoming(), existing()) && isValidExpense(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /checks/{checkId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(checkId) && hasValidBaseEnvelope(incoming(), checkId) && hasCreateTimestamps(incoming()) && isValidCheck(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(checkId) && hasValidBaseEnvelope(incoming(), checkId) && hasImmutableEnvelope(incoming(), existing()) && isValidCheck(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(checkId) && hasValidBaseEnvelope(incoming(), checkId) && hasCreateTimestamps(incoming()) && isValidCheck(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(checkId) && hasValidBaseEnvelope(incoming(), checkId) && hasImmutableEnvelope(incoming(), existing()) && isValidCheck(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /payrolls/{payrollId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(payrollId) && hasValidBaseEnvelope(incoming(), payrollId) && hasCreateTimestamps(incoming()) && isValidPayroll(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(payrollId) && hasValidBaseEnvelope(incoming(), payrollId) && hasImmutableEnvelope(incoming(), existing()) && isValidPayroll(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(payrollId) && hasValidBaseEnvelope(incoming(), payrollId) && hasCreateTimestamps(incoming()) && isValidPayroll(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(payrollId) && hasValidBaseEnvelope(incoming(), payrollId) && hasImmutableEnvelope(incoming(), existing()) && isValidPayroll(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /tickets/{ticketId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(ticketId) && hasValidBaseEnvelope(incoming(), ticketId) && hasCreateTimestamps(incoming()) && isValidTicket(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(ticketId) && hasValidBaseEnvelope(incoming(), ticketId) && hasImmutableEnvelope(incoming(), existing()) && isValidTicket(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(ticketId) && hasValidBaseEnvelope(incoming(), ticketId) && hasCreateTimestamps(incoming()) && isValidTicket(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(ticketId) && hasValidBaseEnvelope(incoming(), ticketId) && hasImmutableEnvelope(incoming(), existing()) && isValidTicket(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /solarSystems/{systemId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(systemId) && hasValidBaseEnvelope(incoming(), systemId) && hasCreateTimestamps(incoming()) && isValidSolarSystem(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(systemId) && hasValidBaseEnvelope(incoming(), systemId) && hasImmutableEnvelope(incoming(), existing()) && isValidSolarSystem(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(systemId) && hasValidBaseEnvelope(incoming(), systemId) && hasCreateTimestamps(incoming()) && isValidSolarSystem(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(systemId) && hasValidBaseEnvelope(incoming(), systemId) && hasImmutableEnvelope(incoming(), existing()) && isValidSolarSystem(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /currencies/{currencyId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(currencyId) && hasValidBaseEnvelope(incoming(), currencyId) && hasCreateTimestamps(incoming()) && isValidCurrency(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(currencyId) && hasValidBaseEnvelope(incoming(), currencyId) && hasImmutableEnvelope(incoming(), existing()) && isValidCurrency(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(currencyId) && hasValidBaseEnvelope(incoming(), currencyId) && hasCreateTimestamps(incoming()) && isValidCurrency(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(currencyId) && hasValidBaseEnvelope(incoming(), currencyId) && hasImmutableEnvelope(incoming(), existing()) && isValidCurrency(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /partners/{partnerId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(partnerId) && hasValidBaseEnvelope(incoming(), partnerId) && hasCreateTimestamps(incoming()) && isValidPartner(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(partnerId) && hasValidBaseEnvelope(incoming(), partnerId) && hasImmutableEnvelope(incoming(), existing()) && isValidPartner(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(partnerId) && hasValidBaseEnvelope(incoming(), partnerId) && hasCreateTimestamps(incoming()) && isValidPartner(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(partnerId) && hasValidBaseEnvelope(incoming(), partnerId) && hasImmutableEnvelope(incoming(), existing()) && isValidPartner(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /partnerMovements/{movementId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(movementId) && hasValidBaseEnvelope(incoming(), movementId) && hasCreateTimestamps(incoming()) && isValidPartnerMovement(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(movementId) && hasValidBaseEnvelope(incoming(), movementId) && hasImmutableEnvelope(incoming(), existing()) && isValidPartnerMovement(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(movementId) && hasValidBaseEnvelope(incoming(), movementId) && hasCreateTimestamps(incoming()) && isValidPartnerMovement(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(movementId) && hasValidBaseEnvelope(incoming(), movementId) && hasImmutableEnvelope(incoming(), existing()) && isValidPartnerMovement(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /journalEntries/{entryId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(entryId) && hasValidBaseEnvelope(incoming(), entryId) && hasCreateTimestamps(incoming()) && isValidJournalEntry(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(entryId) && hasValidBaseEnvelope(incoming(), entryId) && hasImmutableEnvelope(incoming(), existing()) && isValidJournalEntry(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(entryId) && hasValidBaseEnvelope(incoming(), entryId) && hasCreateTimestamps(incoming()) && isValidJournalEntry(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(entryId) && hasValidBaseEnvelope(incoming(), entryId) && hasImmutableEnvelope(incoming(), existing()) && isValidJournalEntry(incoming()) && hasWorkspaceAccess(existing().workspaceId);
       allow delete: if canDeletePrivilegedDoc(existing());
     }
 
     match /savedContracts/{contractId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(contractId) && hasValidBaseEnvelope(incoming(), contractId) && hasCreateTimestamps(incoming()) && isValidSavedContract(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(contractId) && hasValidBaseEnvelope(incoming(), contractId) && hasImmutableEnvelope(incoming(), existing()) && isValidSavedContract(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(contractId) && hasValidBaseEnvelope(incoming(), contractId) && hasCreateTimestamps(incoming()) && isValidSavedContract(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(contractId) && hasValidBaseEnvelope(incoming(), contractId) && hasImmutableEnvelope(incoming(), existing()) && isValidSavedContract(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /contractCatalog/{itemId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(itemId) && hasValidBaseEnvelope(incoming(), itemId) && hasCreateTimestamps(incoming()) && isValidContractCatalogItem(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(itemId) && hasValidBaseEnvelope(incoming(), itemId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractCatalogItem(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(itemId) && hasValidBaseEnvelope(incoming(), itemId) && hasCreateTimestamps(incoming()) && isValidContractCatalogItem(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(itemId) && hasValidBaseEnvelope(incoming(), itemId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractCatalogItem(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /contractAttachments/{attachmentId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasCreateTimestamps(incoming()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasCreateTimestamps(incoming()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /dailyGoals/{goalId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(goalId) && hasValidBaseEnvelope(incoming(), goalId) && hasCreateTimestamps(incoming()) && isValidDailyGoal(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(goalId) && hasValidBaseEnvelope(incoming(), goalId) && hasImmutableEnvelope(incoming(), existing()) && isValidDailyGoal(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(goalId) && hasValidBaseEnvelope(incoming(), goalId) && hasCreateTimestamps(incoming()) && isValidDailyGoal(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(goalId) && hasValidBaseEnvelope(incoming(), goalId) && hasImmutableEnvelope(incoming(), existing()) && isValidDailyGoal(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /quotations/{quotationId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(quotationId) && hasValidBaseEnvelope(incoming(), quotationId) && hasCreateTimestamps(incoming()) && isValidQuotation(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(quotationId) && hasValidBaseEnvelope(incoming(), quotationId) && hasImmutableEnvelope(incoming(), existing()) && isValidQuotation(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(quotationId) && hasValidBaseEnvelope(incoming(), quotationId) && hasCreateTimestamps(incoming()) && isValidQuotation(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(quotationId) && hasValidBaseEnvelope(incoming(), quotationId) && hasImmutableEnvelope(incoming(), existing()) && isValidQuotation(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /wizardTemplates/{templateId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow create: if isVerified() && isValidId(templateId) && hasValidBaseEnvelope(incoming(), templateId) && hasCreateTimestamps(incoming()) && isValidWizardTemplate(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
-      allow update: if isVerified() && isValidId(templateId) && hasValidBaseEnvelope(incoming(), templateId) && hasImmutableEnvelope(incoming(), existing()) && isValidWizardTemplate(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
+      allow create: if isVerified() && isValidId(templateId) && hasValidBaseEnvelope(incoming(), templateId) && hasCreateTimestamps(incoming()) && isValidWizardTemplate(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
+      allow update: if isVerified() && isValidId(templateId) && hasValidBaseEnvelope(incoming(), templateId) && hasImmutableEnvelope(incoming(), existing()) && isValidWizardTemplate(incoming()) && hasWorkspaceAccess(existing().workspaceId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId);
     }
 
     match /appSettings/{wsId} {
-      allow get: if isValidId(wsId) && isVerified() && (
-        resource == null
-          ? hasWorkspaceAccess(wsId, request.auth.uid)
-          : hasWorkspaceAccess(existing().workspaceId, existing().ownerId)
-      );
-      allow list: if isVerified() && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow get: if isValidId(wsId) && hasWorkspaceAccess(wsId) && (resource == null || existing().workspaceId == wsId);
+      allow list: if isVerified() && hasWorkspaceAccess(existing().workspaceId);
       allow create: if isVerified() &&
         isValidId(wsId) &&
         incoming().workspaceId == wsId &&
         hasCreateTimestamps(incoming()) &&
         isValidAppSettings(incoming()) &&
-        (wsId == ('ws-' + request.auth.uid) || hasWorkspaceAccess(wsId, incoming().ownerId));
+        hasWorkspaceAccess(wsId);
       allow update: if isVerified() &&
         isValidId(wsId) &&
+        incoming().workspaceId == wsId &&
         hasImmutableEnvelope(incoming(), existing()) &&
         isValidAppSettings(incoming()) &&
-        hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+        hasWorkspaceAccess(existing().workspaceId);
       allow delete: if false;
     }
 
@@ -966,17 +1031,18 @@ service cloud.firestore {
         incoming().workspaceId == wsId &&
         hasCreateTimestamps(incoming()) &&
         isValidPublicCatalog(incoming()) &&
-        hasWorkspaceAccess(wsId, incoming().ownerId);
+        hasWorkspaceAccess(wsId);
       allow update: if isVerified() &&
         isValidId(wsId) &&
+        incoming().workspaceId == wsId &&
         hasImmutableEnvelope(incoming(), existing()) &&
         isValidPublicCatalog(incoming()) &&
-        hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+        hasWorkspaceAccess(existing().workspaceId);
       allow delete: if false;
     }
 
     match /publicInquiries/{inquiryId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, 'public-visitor');
+      allow read: if hasWorkspaceAccess(existing().workspaceId);
       allow create: if isValidId(inquiryId) &&
         isValidPublicInquiry(incoming(), inquiryId) &&
         incoming().status == 'new' &&
@@ -988,9 +1054,9 @@ service cloud.firestore {
         incoming().workspaceId == existing().workspaceId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        hasWorkspaceAccess(existing().workspaceId, 'public-visitor');
+        hasWorkspaceAccess(existing().workspaceId);
       allow delete: if isVerified() &&
-        hasWorkspaceAccess(existing().workspaceId, 'public-visitor');
+        hasWorkspaceAccess(existing().workspaceId);
     }
   }
 }

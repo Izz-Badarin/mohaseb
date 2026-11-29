@@ -17,6 +17,8 @@ import {
   Loader2,
   Truck,
   Globe,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { RawafidLogo } from './RawafidLogo';
 import {
@@ -42,12 +44,12 @@ export interface ThemeOption {
 }
 
 export const THEME_OPTIONS: ThemeOption[] = [
+  { id: 'light', label: 'الوضع النهاري الفاتح (الافتراضي)', dotColor: '#ffffff' },
+  { id: 'rawafid', label: 'أزرق الروافد الداكن', dotColor: '#f37021' },
   { id: 'slate', label: 'رمادي داكن وذهبي', dotColor: '#f59e0b' },
-  { id: 'rawafid', label: 'أزرق الروافد وبرتقالي', dotColor: '#f37021' },
   { id: 'emerald', label: 'أخضر واحة الطاقة', dotColor: '#10b981' },
   { id: 'midnight', label: 'أزرق ملكي ليلي', dotColor: '#38bdf8' },
   { id: 'solar', label: 'برونزي شمسي دافئ', dotColor: '#eab308' },
-  { id: 'light', label: 'الوضع النهاري الفاتح', dotColor: '#ffffff' },
 ];
 
 interface SearchResultItem {
@@ -586,9 +588,28 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Search className="w-4 h-4" />
           </button>
 
-          {/* Interactive Theme Switcher */}
-          <div className="flex items-center gap-2 bg-slate-800/80 px-2.5 py-1.5 rounded-xl border border-slate-700">
-            <Palette className="w-4 h-4 text-amber-400 shrink-0" />
+          {/* Quick Light / Dark Toggle + Theme Palette Switcher */}
+          <div className="flex items-center gap-1.5 bg-slate-800/80 px-2 py-1 rounded-xl border border-slate-700">
+            <button
+              type="button"
+              onClick={() => onThemeChange(currentTheme === 'light' ? 'rawafid' : 'light')}
+              title={currentTheme === 'light' ? 'التبديل إلى الوضع الليلي' : 'التبديل إلى الوضع النهاري الفاتح'}
+              aria-label={currentTheme === 'light' ? 'التبديل إلى الوضع الليلي' : 'التبديل إلى الوضع النهاري الفاتح'}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900/70 hover:bg-slate-700 text-amber-400 text-[11px] font-bold border border-slate-700/80 transition shrink-0"
+            >
+              {currentTheme === 'light' ? (
+                <>
+                  <Moon className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">ليلي</span>
+                </>
+              ) : (
+                <>
+                  <Sun className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">نهاري</span>
+                </>
+              )}
+            </button>
+            <Palette className="w-4 h-4 text-amber-400 shrink-0 hidden sm:block" />
             <div className="hidden xl:flex items-center gap-1.5">
               {THEME_OPTIONS.map((t) => (
                 <button
