@@ -1,14 +1,33 @@
-export type UserRole = 'manager' | 'accountant' | 'sales' | 'warehouse' | 'technician';
+export type ProjectStatus = 'survey' | 'quotation' | 'active' | 'installed' | 'warranty';
 
-export interface User {
-  id: string;
+export type OfficialCurrencyCode = 'ILS' | 'USD' | 'JOD';
+
+export interface CompanyManager {
   name: string;
-  role: UserRole;
-  roleTitle: string;
-  avatar: string;
+  phone: string;
 }
 
-export type ProjectStatus = 'survey' | 'quotation' | 'active' | 'installed' | 'warranty';
+export interface AppSettings {
+  companyNameAr: string;
+  companyNameEn: string;
+  taglineAr: string;
+  taglineEn: string;
+  locationAr: string;
+  locationEn: string;
+  agentsAr: string;
+  agentsEn: string;
+  managers: CompanyManager[];
+  logoDataUrl: string;
+  officialCurrency: OfficialCurrencyCode;
+  ilsPerUsd: number;
+  ilsPerJod: number;
+  vatRate: number;
+  displayDensity: 'comfortable' | 'compact';
+  allowUncappedInputs: boolean;
+  showPriceWarnings: boolean;
+  showEngineeringWarnings: boolean;
+  convertDisplayByRate: boolean;
+}
 
 export interface Currency {
   code: string;
@@ -20,10 +39,33 @@ export interface Currency {
 export interface Partner {
   id: string;
   name: string;
+  role?: string;
   sharePercentage: number; // نسبة الحصة %
-  investedCapital: number; // رأس المال المستثمر ($)
+  investedCapital: number; // رأس المال المستثمر (بالعملة الأساسية - شيكل)
   phone: string;
   notes: string;
+}
+
+export type PartnerMovementType =
+  | 'capital_deposit'
+  | 'withdrawal'
+  | 'profit_payout'
+  | 'expense_paid_by_partner'
+  | 'reimbursement';
+
+export type FundAccountType = 'cashbox' | 'bank' | 'partner_pocket';
+
+export interface PartnerMovement {
+  id: string;
+  date: string;
+  partnerId: string;
+  partnerName: string;
+  type: PartnerMovementType;
+  fundAccount: FundAccountType;
+  amount: number;
+  description: string;
+  relatedExpenseId?: string;
+  recordedBy?: string;
 }
 
 export interface Client {
@@ -46,14 +88,19 @@ export interface SupplierTransaction {
   referenceNumber: string;
 }
 
+export type PaymentTermType = 'cash' | 'cheque' | 'credit';
+
 export interface Supplier {
   id: string;
   name: string;
+  companyName?: string;
   contactPerson: string;
   phone: string;
   email: string;
   balance: number;
   country: string;
+  paymentTerm?: PaymentTermType;
+  paymentDays?: number;
   transactions?: SupplierTransaction[];
 }
 
@@ -65,6 +112,9 @@ export interface ExpenseRecord {
   description: string;
   paymentMethod: 'cash' | 'bank_transfer';
   recordedBy: string;
+  paidSource?: 'cashbox' | 'bank' | 'partner';
+  paidByPartnerId?: string;
+  paidByPartnerName?: string;
 }
 
 export interface DailySale {
@@ -78,6 +128,7 @@ export interface DailySale {
   paymentMethod: 'cash' | 'bank_transfer' | 'check' | 'credit';
   status: 'paid' | 'partial' | 'unpaid';
   salesRep: string;
+  collectedTo?: 'cashbox' | 'bank' | 'receivable';
 }
 
 export interface SolarSystemPackage {
@@ -134,7 +185,7 @@ export interface QuotationItem {
 export interface Product {
   id: string;
   name: string;
-  category: 'panels' | 'inverters' | 'batteries' | 'cables' | 'mounting' | 'accessories';
+  category: 'panels' | 'inverters' | 'batteries' | 'wind' | 'breakers' | 'cables' | 'mounting' | 'accessories';
   brand: string;
   model: string;
   costPrice: number;
@@ -145,6 +196,9 @@ export interface Product {
   serialNumbers: string[];
   supplierName: string;
   supplierPrice: number;
+  imageUrl?: string;
+  specs?: string;
+  sku?: string;
 }
 
 export interface ProjectMaterial {
@@ -203,4 +257,101 @@ export interface JournalEntry {
   debitAccount: string;
   creditAccount: string;
   amount: number;
+}
+
+export type ContractType = 'supply' | 'turnkey' | 'maintenance';
+export type ContractCurrencyCode = 'ILS' | 'USD' | 'JOD';
+export type PowerType = 'none' | 'solar_w' | 'inverter_kw' | 'wind_kw';
+
+export interface ContractEquipmentSupplier {
+  supplierId: string;
+  name: string;
+  cost: number;
+  term: PaymentTermType;
+  days: number;
+}
+
+export interface ContractEquipmentItem {
+  id: string;
+  category: string;
+  name: string;
+  warranty: string;
+  power: number;
+  powerType: PowerType;
+  suppliers: ContractEquipmentSupplier[];
+}
+
+export interface ContractSupplierDirectoryItem {
+  id: string;
+  name: string;
+  companyName?: string;
+  contactPerson?: string;
+  phone?: string;
+  term: PaymentTermType;
+  days: number;
+}
+
+export interface ContractSelectedItem {
+  eqId: string;
+  qty: number;
+  supplierId: string;
+}
+
+export interface ContractState {
+  contractType: ContractType;
+  currency: ContractCurrencyCode;
+  copies: number;
+  contractNumber: string;
+  contractDate: string;
+  signingLocation: string;
+  clientName: string;
+  clientId: string;
+  clientPhone: string;
+  clientAddress: string;
+  visitsPerYear: number;
+  maintStart: string;
+  maintEnd: string;
+  maintRenew: string;
+  contractTotal: number;
+  taxMode: 'inclusive' | 'exclusive';
+  downPayment: number;
+  installmentsCount: number;
+  paymentNotes: string;
+  executionDays?: number;
+  warrantySummary?: string;
+  customTerms?: string;
+  clientNeedsSummary?: string;
+  selectedItems: ContractSelectedItem[];
+}
+
+export interface ContractWizardTemplate {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  isBuiltIn?: boolean;
+  contractType: ContractType;
+  siteType: 'residential' | 'commercial' | 'industrial' | 'agricultural';
+  targetKw: number;
+  phaseType: '1p' | '3p';
+  batteryOption: 'none' | '16kwh' | '32kwh' | '48kwh';
+  includeWind: boolean;
+  includeProtectionAndMounting: boolean;
+  mountingSurface: 'concrete_roof' | 'metal_roof' | 'ground' | 'supply_only';
+  priorityNeed: 'bill_saving' | 'backup_power' | 'off_grid' | 'agricultural_pump';
+  currency: ContractCurrencyCode;
+  taxMode: 'inclusive' | 'exclusive';
+  downPaymentPercent: number;
+  installmentsCount: number;
+  executionDays: number;
+  warrantyYears: number;
+  paymentNotes: string;
+  customTerms: string;
+  selectedItems: ContractSelectedItem[];
+}
+
+export interface SavedContract {
+  id: string;
+  updatedAt: string;
+  state: ContractState;
 }

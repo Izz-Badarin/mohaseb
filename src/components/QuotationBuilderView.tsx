@@ -1,17 +1,21 @@
 import React, { useState } from 'react';
 import { Product, QuotationItem } from '../types';
-import { FileText, Plus, Printer, Share2, Trash2, DollarSign, Check, X } from 'lucide-react';
+import { FileText, Plus, Printer, Share2, Trash2, CheckCircle2 } from 'lucide-react';
+import { RawafidLogo } from './RawafidLogo';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface QuotationBuilderViewProps {
   products: Product[];
 }
 
 export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({ products }) => {
-  const [clientName, setClientName] = useState('شركة النور للمواد الغذائية');
-  const [projectName, projectNameSet] = useState('مشروع منظومة طاقة شمسية 30kW');
+  const { settings, formatMoney } = useAppSettings();
+  const [clientName, setClientName] = useState('أبو محمد منير الكومي');
+  const [shareToast, setShareToast] = useState<string | null>(null);
+  const [projectName, projectNameSet] = useState('مشروع منظومة هجينة Deye 12kW + Jinko 720W');
   const [items, setItems] = useState<QuotationItem[]>([
-    { productId: products[0]?.id || 'p1', name: products[0]?.name || 'لوح شمسي 550W', qty: 54, price: 185 },
-    { productId: products[1]?.id || 'p2', name: products[1]?.name || 'إنفرتر Growatt 10kW', qty: 3, price: 1650 }
+    { productId: products[0]?.id || 'p1', name: products[0]?.name || 'لوح شمسي Jinko 720W', qty: 14, price: products[0]?.sellingPrice || 460 },
+    { productId: products[1]?.id || 'p2', name: products[1]?.name || 'عاكس هجين Deye 12kW', qty: 1, price: products[1]?.sellingPrice || 7200 }
   ]);
 
   const [selectedProdId, setSelectedProdId] = useState(products[0]?.id || '');
@@ -37,7 +41,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({ prod
   };
 
   const subTotal = items.reduce((sum, item) => sum + (item.qty * item.price), 0);
-  const taxAmount = subTotal * 0.15;
+  const taxRate = (settings.vatRate ?? 16) / 100;
+  const taxAmount = subTotal * taxRate;
   const totalAmount = subTotal + taxAmount;
 
   return (
@@ -50,11 +55,14 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({ prod
             <FileText className="w-6 h-6 text-amber-400" />
             منشئ عروض الأسعار التفاعلي المتقدم (Interactive Quotation Builder)
           </h2>
-          <p className="text-xs text-slate-400 mt-1">إنشاء عروض أسعار رسمية واحترافية بشعار شركة الروافد، إضافة الأجزاء، حساب الضريبة، والطباعة والتصدير.</p>
+          <p className="text-xs text-slate-400 mt-1">إنشاء عروض أسعار رسمية واحترافية بشعار {settings.companyNameAr}، إضافة الأجزاء، حساب الضريبة، والطباعة والتصدير.</p>
         </div>
         <div className="flex gap-2">
           <button
-            onClick={() => alert(`تم نسخ رابط عرض السعر لـ "${clientName}" للإرسال عبر الواتساب!`)}
+            onClick={() => {
+              setShareToast(`تم تجهيز عرض السعر لـ "${clientName}" بقيمة ${formatMoney(totalAmount)} للإرسال عبر الواتساب!`);
+              setTimeout(() => setShareToast(null), 4000);
+            }}
             className="px-4 py-2.5 rounded-xl bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 font-bold text-xs hover:bg-emerald-600/30 transition flex items-center gap-1.5"
           >
             <Share2 className="w-4 h-4" /> إرسال واتساب
@@ -67,6 +75,13 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({ prod
           </button>
         </div>
       </div>
+
+      {shareToast && (
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{shareToast}</span>
+        </div>
+      )}
 
       {/* Builder Form & Preview */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -105,17 +120,17 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({ prod
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
                 >
                   {products.map(p => (
-                    <option key={p.id} value={p.id}>{p.name} (${p.sellingPrice})</option>
+                    <option key={p.id} value={p.id}>{p.name} ({formatMoney(p.sellingPrice)})</option>
                   ))}
                 </select>
               </div>
               <div className="flex gap-2">
                 <input
                   type="number"
-                  min="1"
+                  step="any"
                   value={addQty}
                   onChange={(e) => setAddQty(Number(e.target.value))}
-                  className="w-24 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-center"
+                  className="w-24 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-center font-mono"
                 />
                 <button
                   type="submit"
@@ -132,10 +147,15 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({ prod
         <div className="lg:col-span-2 bg-slate-900 rounded-2xl border border-amber-500/30 p-6 shadow-2xl space-y-6">
           
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-            <div>
-              <h3 className="text-xl font-bold text-white">شركة الروافد للطاقة الشمسية</h3>
-              <p className="text-xs text-slate-400">عرض سعر رسمي معتمد (Official Quotation)</p>
+          <div className="flex items-center justify-between border-b border-slate-800 pb-4 gap-3">
+            <div className="flex items-center gap-3">
+              <div className="bg-white rounded-xl p-1.5 shadow">
+                <RawafidLogo variant="full" width={96} height={60} customSrc={settings.logoDataUrl || undefined} />
+              </div>
+              <div>
+                <h3 className="text-xl font-bold text-white">{settings.companyNameAr}</h3>
+                <p className="text-xs text-slate-400">عرض سعر رسمي معتمد (Official Quotation) — {settings.locationAr}</p>
+              </div>
             </div>
             <div className="text-left font-mono text-xs text-slate-300">
               <p><strong className="text-white">التاريخ:</strong> {new Date().toISOString().split('T')[0]}</p>
@@ -168,8 +188,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({ prod
                     <td className="p-3 text-slate-400 font-mono">{idx + 1}</td>
                     <td className="p-3 text-white font-medium">{item.name}</td>
                     <td className="p-3">{item.qty}</td>
-                    <td className="p-3">${item.price}</td>
-                    <td className="p-3 font-bold font-mono text-amber-400">${item.qty * item.price}</td>
+                    <td className="p-3 font-mono">{formatMoney(item.price)}</td>
+                    <td className="p-3 font-bold font-mono text-amber-400">{formatMoney(item.qty * item.price)}</td>
                     <td className="p-3 text-center">
                       <button
                         onClick={() => handleRemoveItem(idx)}
@@ -189,15 +209,15 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({ prod
           <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-2 text-xs">
             <div className="flex justify-between text-slate-300">
               <span>المجموع الفرعي (Subtotal):</span>
-              <span className="font-mono">${subTotal.toLocaleString()}</span>
+              <span className="font-mono">{formatMoney(subTotal)}</span>
             </div>
             <div className="flex justify-between text-slate-300">
-              <span>ضريبة القيمة المضافة (VAT 15%):</span>
-              <span className="font-mono">${taxAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+              <span>ضريبة القيمة المضافة (VAT {settings.vatRate}%):</span>
+              <span className="font-mono">{formatMoney(taxAmount)}</span>
             </div>
             <div className="flex justify-between text-white font-bold text-sm pt-2 border-t border-slate-800">
               <span>إجمالي عرض السعر النهائي:</span>
-              <span className="font-mono text-amber-400">${totalAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
+              <span className="font-mono text-amber-400">{formatMoney(totalAmount)}</span>
             </div>
           </div>
 

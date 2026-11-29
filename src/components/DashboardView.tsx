@@ -1,41 +1,136 @@
 import React from 'react';
-import { Project, Product, Invoice } from '../types';
-import { TrendingUp, FolderKanban, PackageOpen, Wallet, ArrowUpRight, Clock, MapPin, AlertTriangle, Users, Truck, ShoppingCart, ReceiptText, Wrench, UserCheck, PieChart, CreditCard, Coins, Sun, FileText, Calculator } from 'lucide-react';
+import { Project, Product, Invoice, Partner, PartnerMovement, ExpenseRecord, DailySale } from '../types';
+import {
+  TrendingUp,
+  FolderKanban,
+  PackageOpen,
+  Wallet,
+  ArrowUpRight,
+  Clock,
+  AlertTriangle,
+  Users,
+  ShoppingCart,
+  Wrench,
+  PieChart,
+  Sun,
+  FileSignature,
+  Landmark,
+  Settings,
+} from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface DashboardViewProps {
   projects: Project[];
   products: Product[];
   invoices: Invoice[];
+  partners?: Partner[];
+  partnerMovements?: PartnerMovement[];
+  expenses?: ExpenseRecord[];
+  dailySales?: DailySale[];
   onNavigateTab: (tab: any) => void;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ projects, products, invoices, onNavigateTab }) => {
-  const totalRevenue = invoices.filter(i => i.status === 'paid').reduce((sum, i) => sum + i.totalAmount, 0);
-  const activeProjectsCount = projects.filter(p => p.status === 'active' || p.status === 'survey').length;
-  const lowStockItems = products.filter(p => p.stockQty <= p.minLimit);
-  const unpaidInvoicesTotal = invoices.filter(i => i.status !== 'paid').reduce((sum, i) => sum + i.totalAmount, 0);
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  projects,
+  products,
+  invoices,
+  partners = [],
+  partnerMovements = [],
+  expenses = [],
+  dailySales = [],
+  onNavigateTab,
+}) => {
+  const { settings, formatMoney } = useAppSettings();
+
+  const totalRevenue = invoices.filter((i) => i.status === 'paid').reduce((sum, i) => sum + i.totalAmount, 0);
+  const activeProjectsCount = projects.filter((p) => p.status === 'active' || p.status === 'survey').length;
+  const lowStockItems = products.filter((p) => p.stockQty <= p.minLimit);
+  const unpaidInvoicesTotal = invoices.filter((i) => i.status !== 'paid').reduce((sum, i) => sum + i.totalAmount, 0);
+
+  const totalCapital = partners.reduce((s, p) => s + p.investedCapital, 0);
+  const totalSalesCash = dailySales.filter((s) => s.status !== 'unpaid').reduce((s, x) => s + x.amount, 0);
+  const totalOutExpenses = expenses.filter((e) => e.paidSource !== 'partner').reduce((s, e) => s + e.amount, 0);
+  const totalWithdrawals = partnerMovements
+    .filter((m) => m.type === 'withdrawal' || m.type === 'profit_payout' || m.type === 'reimbursement')
+    .reduce((s, m) => s + m.amount, 0);
+  const safeCashEstimate = totalCapital + totalSalesCash - totalOutExpenses - totalWithdrawals;
 
   const sections = [
-    { id: 'projects', label: 'إدارة المشاريع والمواقع', desc: 'تتبع حالة التركيب والمواد والأرباح', icon: FolderKanban, color: 'from-blue-500/20 to-blue-600/10 text-blue-400 border-blue-500/30' },
-    { id: 'inventory', label: 'المستودع والمخزون والسيريال', desc: 'الألواح، الإنفرترات، وتتبع الضمان', icon: PackageOpen, color: 'from-amber-500/20 to-amber-600/10 text-amber-400 border-amber-500/30' },
-    { id: 'solar-systems', label: 'أنظمة الطاقة والأسعار', desc: 'باقات الأنظمة مع الطباعة والـ PDF', icon: Sun, color: 'from-yellow-500/20 to-yellow-600/10 text-yellow-400 border-yellow-500/30' },
-    { id: 'quote-builder', label: 'منشئ عروض الأسعار التفاعلي', desc: 'إصدار عروض أسعار رسمية للعملاء', icon: FileText, color: 'from-emerald-500/20 to-emerald-600/10 text-emerald-400 border-emerald-500/30' },
-    { id: 'clients', label: 'إدارة الزبائن والديون (AR)', desc: 'تتبّع أرصدة وحسابات العملاء', icon: Users, color: 'from-purple-500/20 to-purple-600/10 text-purple-400 border-purple-500/30' },
-    { id: 'suppliers', label: 'إدارة الموردين والديون (AP)', desc: 'ذمم الموردين والمعاملات الدولية', icon: Truck, color: 'from-cyan-500/20 to-cyan-600/10 text-cyan-400 border-cyan-500/30' },
-    { id: 'daily-sales', label: 'دفتر المبيعات اليومي', desc: 'سجل مبيعات الشركة والضرائب', icon: ShoppingCart, color: 'from-rose-500/20 to-rose-600/10 text-rose-400 border-rose-500/30' },
-    { id: 'checks', label: 'إدارة الشيكات البنكية', desc: 'الشيكات الواردة والصادرة والتحصيل', icon: CreditCard, color: 'from-indigo-500/20 to-indigo-600/10 text-indigo-400 border-indigo-500/30' },
-    { id: 'currencies', label: 'إدارة العملات وأسعار الصرف', desc: 'تحديد أسعار الصرف المتعددة', icon: Coins, color: 'from-teal-500/20 to-teal-600/10 text-teal-400 border-teal-500/30' },
-    { id: 'expenses', label: 'دفتر المصاريف اليومية', desc: 'نقل، وقود، ومصاريف تشغيلية', icon: ReceiptText, color: 'from-pink-500/20 to-pink-600/10 text-pink-400 border-pink-500/30' },
-    { id: 'maintenance', label: 'الصيانة ودعم الأعطال', desc: 'تذاكر الصيانة وزيارات الضمان', icon: Wrench, color: 'from-orange-500/20 to-orange-600/10 text-orange-400 border-orange-500/30' },
-    { id: 'payroll', label: 'أجور الفنيين والتركيب', desc: 'أتعاب التركيب ومقاولين الباطن', icon: UserCheck, color: 'from-violet-500/20 to-violet-600/10 text-violet-400 border-violet-500/30' },
-    { id: 'reports', label: 'التقارير المالية والأرباح', desc: 'رسوم بيانية P&L وتدفقات نقدية', icon: PieChart, color: 'from-emerald-500/20 to-emerald-600/10 text-emerald-400 border-emerald-500/30' },
-    { id: 'calculator', label: 'الحاسبة الهندسية للطاقة', desc: 'حساب القدرة وعدد الألواح', icon: Calculator, color: 'from-amber-500/20 to-amber-600/10 text-amber-400 border-amber-500/30' },
+    {
+      id: 'contracts',
+      label: 'العقود وعروض الأسعار والموردين',
+      desc: 'بطاقات أسئلة بناء النظام، حفظ العقود تلقائياً، عروض الأسعار، والموردين وبضائعهم (شيك/كاش)',
+      icon: FileSignature,
+      color: 'from-orange-500/25 to-amber-600/10 text-orange-400 border-orange-500/40',
+    },
+    {
+      id: 'projects',
+      label: 'إدارة المشاريع والمواقع',
+      desc: 'تتبع حالة التركيب والمواد والدفعات والأرباح',
+      icon: FolderKanban,
+      color: 'from-blue-500/20 to-blue-600/10 text-blue-400 border-blue-500/30',
+    },
+    {
+      id: 'inventory',
+      label: 'المستودع والمخزون والصور الذكية',
+      desc: `كتالوج شامل (${products.length} صنف) بالصور والأسعار وأرقام الضمان`,
+      icon: PackageOpen,
+      color: 'from-amber-500/20 to-amber-600/10 text-amber-400 border-amber-500/30',
+    },
+    {
+      id: 'clients',
+      label: 'إدارة الزبائن والديون (AR)',
+      desc: 'تتبّع أرصدة وحسابات العملاء والفواتير',
+      icon: Users,
+      color: 'from-purple-500/20 to-purple-600/10 text-purple-400 border-purple-500/30',
+    },
+    {
+      id: 'sales',
+      label: 'المبيعات والفواتير والشيكات',
+      desc: 'دفتر المبيعات اليومي، الفواتير الضريبية VAT، والشيكات البنكية',
+      icon: ShoppingCart,
+      color: 'from-rose-500/20 to-rose-600/10 text-rose-400 border-rose-500/30',
+    },
+    {
+      id: 'financials',
+      label: 'المحاسبة والمصاريف والرواتب',
+      desc: 'شجرة الحسابات، المصاريف اليومية (مين دفع)، أجور الفنيين، والعملات',
+      icon: Landmark,
+      color: 'from-cyan-500/20 to-cyan-600/10 text-cyan-400 border-cyan-500/30',
+    },
+    {
+      id: 'solar-systems',
+      label: 'الأنظمة الجاهزة وحاسبة الكابلات',
+      desc: 'باقات الأنظمة وحاسبة الطاقة والكابلات بدون قيود حد أعلى',
+      icon: Sun,
+      color: 'from-yellow-500/20 to-yellow-600/10 text-yellow-400 border-yellow-500/30',
+    },
+    {
+      id: 'partners',
+      label: 'الشركاء وسجل السحب والدفع',
+      desc: 'مين دفع ومين سحب، سلامة رأس المال، وحصص الأرباح',
+      icon: PieChart,
+      color: 'from-emerald-500/20 to-emerald-600/10 text-emerald-400 border-emerald-500/30',
+    },
+    {
+      id: 'maintenance',
+      label: 'الصيانة ودعم الأعطال',
+      desc: 'تذاكر الصيانة وزيارات الضمان ومتابعة الأعطال',
+      icon: Wrench,
+      color: 'from-orange-500/20 to-orange-600/10 text-orange-400 border-orange-500/30',
+    },
+    {
+      id: 'settings',
+      label: 'إعدادات النظام والشركة والعملة',
+      desc: `معلومات الشركة، العملة الرسمية (${settings.officialCurrency})، والثيم`,
+      icon: Settings,
+      color: 'from-slate-600/30 to-slate-800/40 text-amber-300 border-slate-600/50',
+    },
   ];
 
   return (
     <div className="space-y-8">
-      
-      {/* Modern Hero Banner with glowing visual effects */}
+      {/* Modern Hero Banner */}
       <div className="relative bg-gradient-to-tr from-slate-900 via-slate-800 to-slate-900 rounded-3xl p-8 border border-amber-500/30 shadow-2xl overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none animate-pulse"></div>
         <div className="absolute bottom-0 left-0 w-80 h-80 bg-blue-500/10 rounded-full blur-3xl pointer-events-none"></div>
@@ -43,29 +138,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ projects, products
         <div className="relative z-10 space-y-4 max-w-2xl text-right">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-500/10 text-amber-400 text-xs font-bold border border-amber-500/30 shadow-inner">
             <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
-            نظام إدارة شركة الروافد للطاقة الشمسية (ERP Pro)
+            {settings.companyNameAr} — {settings.locationAr} ({settings.agentsAr})
           </div>
           <h2 className="text-3xl md:text-4xl font-black text-white leading-tight">
-            لوحة القيادة المركزية والمحور الإداري الذكي
+            لوحة القيادة المركزية ونظام العقود والمحاسبة
           </h2>
           <p className="text-slate-300 text-sm leading-relaxed">
-            منظومة متكاملة لإدارة المشاريع الشمسية، المستودعات، الأرقام التسلسلية، الحسابات المالية، والمبيعات بمرونة وكفاءة عالية.
+            منظومة متكاملة لإدارة عقود الطاقة الشمسية وطاقة الرياح، المستودع المصوّر، رقابة مسحوبات ومصروفات الشركاء، وحاسبة الكابلات بدون قيود.
           </p>
 
           <div className="flex flex-wrap gap-3 pt-2">
             <button
-              onClick={() => onNavigateTab('quote-builder')}
+              onClick={() => onNavigateTab('contracts')}
+              className="px-5 py-3 rounded-xl bg-gradient-to-r from-[#f37021] to-amber-500 text-white font-bold text-sm shadow-lg shadow-orange-500/25 hover:opacity-95 transition flex items-center gap-2"
+            >
+              <FileSignature className="w-4 h-4" />
+              إصدار عقد رسمي A4
+            </button>
+            <button
+              onClick={() => onNavigateTab('partners')}
               className="px-5 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/25 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-2"
             >
               <ArrowUpRight className="w-4 h-4" />
-              إنشاء عرض سعر جديد
+              حسابات الشركاء والصندوق
             </button>
             <button
-              onClick={() => onNavigateTab('reports')}
+              onClick={() => onNavigateTab('settings')}
               className="px-5 py-3 rounded-xl bg-slate-800/90 text-amber-400 border border-slate-700 font-semibold text-sm hover:bg-slate-700 transition flex items-center gap-2"
             >
-              <PieChart className="w-4 h-4" />
-              عرض التقارير والرسوم البيانية
+              <Settings className="w-4 h-4" />
+              إعدادات العملة والشركة
             </button>
           </div>
         </div>
@@ -76,9 +178,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ projects, products
         <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
           <div className="space-y-1">
             <p className="text-xs text-slate-400 font-medium">إجمالي الإيرادات المحصلة</p>
-            <h3 className="text-2xl font-black text-white font-mono">${totalRevenue.toLocaleString()}</h3>
+            <h3 className="text-xl font-black text-white font-mono">{formatMoney(totalRevenue)}</h3>
             <span className="text-xs text-emerald-400 font-medium flex items-center gap-1">
-              <TrendingUp className="w-3.5 h-3.5" /> +18% نمو المبيعات
+              <TrendingUp className="w-3.5 h-3.5" /> العملة: {settings.officialCurrency}
             </span>
           </div>
           <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shadow-lg">
@@ -88,21 +190,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ projects, products
 
         <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
           <div className="space-y-1">
-            <p className="text-xs text-slate-400 font-medium">المشاريع القائمة والنشطة</p>
-            <h3 className="text-2xl font-black text-white font-mono">{activeProjectsCount} مشاريع</h3>
+            <p className="text-xs text-slate-400 font-medium">سلامة الصندوق ورأس المال</p>
+            <h3 className="text-xl font-black text-sky-400 font-mono">{formatMoney(safeCashEstimate)}</h3>
             <span className="text-xs text-amber-400 font-medium flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5" /> قيد التنفيذ والتركيب
+              <Clock className="w-3.5 h-3.5" /> {activeProjectsCount} مشاريع نشطة
             </span>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shadow-lg">
-            <FolderKanban className="w-6 h-6" />
+          <div className="w-12 h-12 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400 shadow-lg">
+            <Landmark className="w-6 h-6" />
           </div>
         </div>
 
         <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
           <div className="space-y-1">
             <p className="text-xs text-slate-400 font-medium">مستحقات غير محصلة (الذمم)</p>
-            <h3 className="text-2xl font-black text-white font-mono">${unpaidInvoicesTotal.toLocaleString()}</h3>
+            <h3 className="text-xl font-black text-white font-mono">{formatMoney(unpaidInvoicesTotal)}</h3>
             <span className="text-xs text-purple-400 font-medium flex items-center gap-1">
               <Wallet className="w-3.5 h-3.5" /> قيد التحصيل
             </span>
@@ -117,7 +219,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ projects, products
             <p className="text-xs text-slate-400 font-medium">تنبيهات نقص المخزون</p>
             <h3 className="text-2xl font-black text-white font-mono">{lowStockItems.length} أصناف</h3>
             <span className="text-xs text-red-400 font-medium flex items-center gap-1">
-              <AlertTriangle className="w-3.5 h-3.5" /> تتطلب إعادة طلب
+              <AlertTriangle className="w-3.5 h-3.5" /> من أصل {products.length} صنف
             </span>
           </div>
           <div className="w-12 h-12 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400 shadow-lg">
@@ -164,7 +266,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ projects, products
           })}
         </div>
       </div>
-
     </div>
   );
 };

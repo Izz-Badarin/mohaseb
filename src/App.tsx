@@ -1,36 +1,139 @@
 import React, { useState, useEffect } from 'react';
-import { currentUser as defaultUser, initialProducts, initialProjects, initialInvoices, initialJournalEntries, initialSuppliers, initialExpenses, initialClients, initialDailySales, initialSolarSystems, initialTickets, initialPayrolls, initialChecks, initialCurrencies, initialPartners } from './mockData';
-import { User, UserRole, Project, Product, Invoice, JournalEntry, ProjectStatus, Supplier, SupplierTransaction, ExpenseRecord, Client, DailySale, SolarSystemPackage, MaintenanceTicket, TechnicianPayroll, CheckRecord, Currency, Partner } from './types';
+import {
+  initialProducts,
+  initialProjects,
+  initialInvoices,
+  initialJournalEntries,
+  initialSuppliers,
+  initialExpenses,
+  initialClients,
+  initialDailySales,
+  initialSolarSystems,
+  initialTickets,
+  initialPayrolls,
+  initialChecks,
+  initialCurrencies,
+  initialPartners,
+  initialPartnerMovements,
+} from './mockData';
+import {
+  Project,
+  Product,
+  Invoice,
+  JournalEntry,
+  ProjectStatus,
+  Supplier,
+  SupplierTransaction,
+  ExpenseRecord,
+  Client,
+  DailySale,
+  SolarSystemPackage,
+  MaintenanceTicket,
+  TechnicianPayroll,
+  CheckRecord,
+  Currency,
+  Partner,
+  PartnerMovement,
+} from './types';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { ProjectsView } from './components/ProjectsView';
 import { InventoryView } from './components/InventoryView';
-import { SalesView } from './components/SalesView';
-import { CalculatorView } from './components/CalculatorView';
-import { FinancialsView } from './components/FinancialsView';
-import { SupplierLedgerView } from './components/SupplierLedgerView';
-import { DailyExpensesView } from './components/DailyExpensesView';
 import { ClientsView } from './components/ClientsView';
-import { DailySalesView } from './components/DailySalesView';
-import { SolarSystemsView } from './components/SolarSystemsView';
 import { MaintenanceView } from './components/MaintenanceView';
-import { PayrollView } from './components/PayrollView';
-import { ReportsView } from './components/ReportsView';
-import { QuotationBuilderView } from './components/QuotationBuilderView';
-import { ChecksView } from './components/ChecksView';
-import { CurrenciesView } from './components/CurrenciesView';
-import { PartnersView } from './components/PartnersView';
+import { ContractsView, ContractsSubTab } from './components/ContractsView';
+import { SalesHubView, SalesSubTab } from './components/SalesHubView';
+import { AccountingHubView, AccountingSubTab } from './components/AccountingHubView';
+import { SolarHubView, SolarSubTab } from './components/SolarHubView';
+import { ReportsPartnersHubView, ReportsSubTab } from './components/ReportsPartnersHubView';
+import { SettingsView } from './components/SettingsView';
+import { QuickActionsMenu } from './components/QuickActionsMenu';
+import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
+import { getCategoryFallbackImage } from './utils/productThumbnails';
 
-export default function App() {
-  const [currentUser, setCurrentUser] = useState<User>(defaultUser);
+function migrateInitialProducts(savedProducts: Product[]): Product[] {
+  const byId = new Map(initialProducts.map((p) => [p.id, p]));
+  const updatedExisting = savedProducts.map((p) => {
+    const seed = byId.get(p.id);
+    return {
+      ...p,
+      imageUrl: p.imageUrl || seed?.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name),
+      specs: p.specs || seed?.specs,
+      sku: p.sku || seed?.sku,
+    };
+  });
+  const existingIds = new Set(updatedExisting.map((p) => p.id));
+  const missingSeeds = initialProducts.filter((p) => !existingIds.has(p.id));
+  return [...updatedExisting, ...missingSeeds];
+}
+
+function AppContent() {
+  const { settings } = useAppSettings();
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [contractsSubTab, setContractsSubTab] = useState<ContractsSubTab>('editor');
+  const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('daily-sales');
+  const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('ledger');
+  const [solarSubTab, setSolarSubTab] = useState<SolarSubTab>('systems');
+  const [reportsSubTab, setReportsSubTab] = useState<ReportsSubTab>('reports');
+  const [navNonce, setNavNonce] = useState(0);
+
+  const navigateToTab = (tab: ActiveTab) => {
+    setNavNonce((n) => n + 1);
+    if (tab === 'quote-builder') {
+      setContractsSubTab('quotations');
+      setActiveTab('contracts');
+    } else if (tab === 'suppliers') {
+      setContractsSubTab('suppliers');
+      setActiveTab('contracts');
+    } else if (tab === 'contracts') {
+      setContractsSubTab('editor');
+      setActiveTab('contracts');
+    } else if (tab === 'daily-sales') {
+      setSalesSubTab('daily-sales');
+      setActiveTab('sales');
+    } else if (tab === 'checks') {
+      setSalesSubTab('checks');
+      setActiveTab('sales');
+    } else if (tab === 'sales') {
+      setSalesSubTab('invoices');
+      setActiveTab('sales');
+    } else if (tab === 'expenses') {
+      setAccountingSubTab('expenses');
+      setActiveTab('financials');
+    } else if (tab === 'payroll') {
+      setAccountingSubTab('payroll');
+      setActiveTab('financials');
+    } else if (tab === 'currencies') {
+      setAccountingSubTab('currencies');
+      setActiveTab('financials');
+    } else if (tab === 'financials') {
+      setAccountingSubTab('ledger');
+      setActiveTab('financials');
+    } else if (tab === 'calculator') {
+      setSolarSubTab('calculator');
+      setActiveTab('solar-systems');
+    } else if (tab === 'solar-systems') {
+      setSolarSubTab('systems');
+      setActiveTab('solar-systems');
+    } else if (tab === 'partners') {
+      setReportsSubTab('partners');
+      setActiveTab('reports');
+    } else if (tab === 'reports') {
+      setReportsSubTab('reports');
+      setActiveTab('reports');
+    } else {
+      setActiveTab(tab);
+    }
+  };
+
   const [currentTheme, setCurrentTheme] = useState<string>(() => {
     return localStorage.getItem('rawafid_theme') || 'slate';
   });
 
   useEffect(() => {
     localStorage.setItem('rawafid_theme', currentTheme);
+    document.documentElement.setAttribute('data-theme', currentTheme);
   }, [currentTheme]);
 
   // State with LocalStorage persistence
@@ -41,7 +144,19 @@ export default function App() {
 
   const [products, setProducts] = useState<Product[]>(() => {
     const saved = localStorage.getItem('rawafid_products');
-    return saved ? JSON.parse(saved) : initialProducts;
+    if (!saved) {
+      localStorage.setItem('rawafid_catalog_v2_merged', 'true');
+      return initialProducts;
+    }
+    const parsed: Product[] = JSON.parse(saved);
+    if (!localStorage.getItem('rawafid_catalog_v2_merged')) {
+      localStorage.setItem('rawafid_catalog_v2_merged', 'true');
+      return migrateInitialProducts(parsed);
+    }
+    return parsed.map((p) => ({
+      ...p,
+      imageUrl: p.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name),
+    }));
   });
 
   const [solarSystems, setSolarSystems] = useState<SolarSystemPackage[]>(() => {
@@ -51,12 +166,20 @@ export default function App() {
 
   const [currencies, setCurrencies] = useState<Currency[]>(() => {
     const saved = localStorage.getItem('rawafid_currencies');
-    return saved ? JSON.parse(saved) : initialCurrencies;
+    if (!saved) return initialCurrencies;
+    const parsed: Currency[] = JSON.parse(saved);
+    const hasIls = parsed.some((c) => c.code === 'ILS');
+    return hasIls ? parsed : [initialCurrencies[0], ...parsed];
   });
 
   const [partners, setPartners] = useState<Partner[]>(() => {
     const saved = localStorage.getItem('rawafid_partners');
     return saved ? JSON.parse(saved) : initialPartners;
+  });
+
+  const [partnerMovements, setPartnerMovements] = useState<PartnerMovement[]>(() => {
+    const saved = localStorage.getItem('rawafid_partner_movements_v1');
+    return saved ? JSON.parse(saved) : initialPartnerMovements;
   });
 
   const [checks, setChecks] = useState<CheckRecord[]>(() => {
@@ -125,6 +248,10 @@ export default function App() {
   }, [partners]);
 
   useEffect(() => {
+    localStorage.setItem('rawafid_partner_movements_v1', JSON.stringify(partnerMovements));
+  }, [partnerMovements]);
+
+  useEffect(() => {
     localStorage.setItem('rawafid_checks', JSON.stringify(checks));
   }, [checks]);
 
@@ -161,39 +288,43 @@ export default function App() {
   }, [journalEntries]);
 
   // Handlers
-  const handleRoleChange = (role: UserRole) => {
-    const roleTitles: Record<UserRole, string> = {
-      manager: 'المدير العام',
-      accountant: 'المحاسب المالي',
-      sales: 'مسؤول المبيعات',
-      warehouse: 'أمين المستودع',
-      technician: 'مهندس الموقع والفني'
-    };
-    setCurrentUser({
-      ...currentUser,
-      role,
-      roleTitle: roleTitles[role]
-    });
-  };
-
   const handleAddProject = (newProj: Project) => {
     setProjects([newProj, ...projects]);
   };
 
   const handleUpdateProjectStatus = (projId: string, status: ProjectStatus) => {
-    setProjects(projects.map(p => p.id === projId ? { ...p, status } : p));
+    setProjects(projects.map((p) => (p.id === projId ? { ...p, status } : p)));
   };
 
   const handleAddProduct = (newProd: Product) => {
-    setProducts([newProd, ...products]);
+    const withImage: Product = {
+      ...newProd,
+      imageUrl: newProd.imageUrl || getCategoryFallbackImage(newProd.category, newProd.brand || newProd.name),
+    };
+    setProducts([withImage, ...products]);
+  };
+
+  const handleUpdateProduct = (updatedProd: Product) => {
+    setProducts(products.map((p) => (p.id === updatedProd.id ? updatedProd : p)));
+  };
+
+  const handleDeleteProduct = (productId: string) => {
+    setProducts(products.filter((p) => p.id !== productId));
   };
 
   const handleUpdateStock = (productId: string, newQty: number) => {
-    setProducts(products.map(p => p.id === productId ? { ...p, stockQty: newQty } : p));
+    setProducts(products.map((p) => (p.id === productId ? { ...p, stockQty: newQty } : p)));
   };
 
   const handleUpdateSerials = (productId: string, serialNumbers: string[]) => {
-    setProducts(products.map(p => p.id === productId ? { ...p, serialNumbers } : p));
+    setProducts(products.map((p) => (p.id === productId ? { ...p, serialNumbers } : p)));
+  };
+
+  const handleReseedMissingProducts = (): number => {
+    const existingIds = new Set(products.map((p) => p.id));
+    const missing = initialProducts.filter((p) => !existingIds.has(p.id));
+    setProducts(migrateInitialProducts(products));
+    return missing.length;
   };
 
   const handleAddSolarSystem = (sys: SolarSystemPackage) => {
@@ -201,7 +332,7 @@ export default function App() {
   };
 
   const handleUpdateSolarSystem = (sys: SolarSystemPackage) => {
-    setSolarSystems(solarSystems.map(s => s.id === sys.id ? sys : s));
+    setSolarSystems(solarSystems.map((s) => (s.id === sys.id ? sys : s)));
   };
 
   const handleAddCurrency = (cur: Currency) => {
@@ -209,7 +340,18 @@ export default function App() {
   };
 
   const handleUpdateCurrency = (cur: Currency) => {
-    setCurrencies(currencies.map(c => c.code === cur.code ? cur : c));
+    setCurrencies(currencies.map((c) => (c.code === cur.code ? cur : c)));
+  };
+
+  const handleSyncCurrencyRates = (ilsPerUsd: number, ilsPerJod: number) => {
+    const jodPerUsd = ilsPerJod > 0 ? Number((ilsPerUsd / ilsPerJod).toFixed(4)) : 0.71;
+    setCurrencies((prev) =>
+      prev.map((c) => {
+        if (c.code === 'ILS') return { ...c, rateToUSD: ilsPerUsd };
+        if (c.code === 'JOD') return { ...c, rateToUSD: jodPerUsd };
+        return c;
+      })
+    );
   };
 
   const handleAddPartner = (partner: Partner) => {
@@ -217,7 +359,50 @@ export default function App() {
   };
 
   const handleUpdatePartner = (partner: Partner) => {
-    setPartners(partners.map(p => p.id === partner.id ? partner : p));
+    setPartners(partners.map((p) => (p.id === partner.id ? partner : p)));
+  };
+
+  const handleDeletePartner = (partnerId: string) => {
+    setPartners(partners.filter((p) => p.id !== partnerId));
+  };
+
+  const handleAddPartnerMovement = (mov: PartnerMovement) => {
+    setPartnerMovements((prev) => [mov, ...prev]);
+
+    const accountLabel =
+      mov.fundAccount === 'cashbox'
+        ? 'الصندوق الرئيسي (1110)'
+        : mov.fundAccount === 'bank'
+          ? 'الحساب البنكي (1120)'
+          : `جاري الشريك (${mov.partnerName})`;
+
+    let debitAccount = `جاري الشريك / مسحوبات (${mov.partnerName})`;
+    let creditAccount = accountLabel;
+
+    if (mov.type === 'capital_deposit') {
+      debitAccount = accountLabel;
+      creditAccount = `رأس مال الشركاء (${mov.partnerName})`;
+    } else if (mov.type === 'expense_paid_by_partner') {
+      debitAccount = 'مصاريف تشغيلية (5100)';
+      creditAccount = `جاري الشريك - دائن (${mov.partnerName})`;
+    } else if (mov.type === 'reimbursement') {
+      debitAccount = `جاري الشريك - تسوية (${mov.partnerName})`;
+      creditAccount = mov.fundAccount === 'bank' ? 'الحساب البنكي (1120)' : 'الصندوق الرئيسي (1110)';
+    }
+
+    const je: JournalEntry = {
+      id: `je-pm-${Date.now()}`,
+      date: mov.date,
+      description: `حركة شريك (${mov.partnerName}): ${mov.description}`,
+      debitAccount,
+      creditAccount,
+      amount: mov.amount,
+    };
+    setJournalEntries((prev) => [je, ...prev]);
+  };
+
+  const handleDeletePartnerMovement = (movId: string) => {
+    setPartnerMovements((prev) => prev.filter((m) => m.id !== movId));
   };
 
   const handleAddCheck = (chk: CheckRecord) => {
@@ -225,7 +410,7 @@ export default function App() {
   };
 
   const handleUpdateCheckStatus = (id: string, status: CheckRecord['status']) => {
-    setChecks(checks.map(c => c.id === id ? { ...c, status } : c));
+    setChecks(checks.map((c) => (c.id === id ? { ...c, status } : c)));
   };
 
   const handleAddTicket = (tkt: MaintenanceTicket) => {
@@ -233,7 +418,7 @@ export default function App() {
   };
 
   const handleUpdateTicketStatus = (ticketId: string, status: MaintenanceTicket['status']) => {
-    setTickets(tickets.map(t => t.id === ticketId ? { ...t, status } : t));
+    setTickets(tickets.map((t) => (t.id === ticketId ? { ...t, status } : t)));
   };
 
   const handleAddPayroll = (pay: TechnicianPayroll) => {
@@ -241,7 +426,7 @@ export default function App() {
   };
 
   const handleTogglePayrollStatus = (id: string) => {
-    setPayrolls(payrolls.map(p => p.id === id ? { ...p, status: p.status === 'paid' ? 'pending' : 'paid' } : p));
+    setPayrolls(payrolls.map((p) => (p.id === id ? { ...p, status: p.status === 'paid' ? 'pending' : 'paid' } : p)));
   };
 
   const handleAddSupplier = (newSup: Supplier) => {
@@ -249,21 +434,23 @@ export default function App() {
   };
 
   const handleUpdateSupplier = (updatedSup: Supplier) => {
-    setSuppliers(suppliers.map(s => s.id === updatedSup.id ? updatedSup : s));
+    setSuppliers(suppliers.map((s) => (s.id === updatedSup.id ? updatedSup : s)));
   };
 
   const handleAddSupplierTransaction = (supplierId: string, tx: SupplierTransaction) => {
-    setSuppliers(suppliers.map(sup => {
-      if (sup.id === supplierId) {
-        const newBalance = tx.type === 'payment' ? sup.balance - tx.amount : sup.balance + tx.amount;
-        return {
-          ...sup,
-          balance: newBalance,
-          transactions: [...(sup.transactions || []), tx]
-        };
-      }
-      return sup;
-    }));
+    setSuppliers(
+      suppliers.map((sup) => {
+        if (sup.id === supplierId) {
+          const newBalance = tx.type === 'payment' ? sup.balance - tx.amount : sup.balance + tx.amount;
+          return {
+            ...sup,
+            balance: newBalance,
+            transactions: [...(sup.transactions || []), tx],
+          };
+        }
+        return sup;
+      })
+    );
   };
 
   const handleAddClient = (newCli: Client) => {
@@ -271,7 +458,7 @@ export default function App() {
   };
 
   const handleUpdateClient = (updatedCli: Client) => {
-    setClients(clients.map(c => c.id === updatedCli.id ? updatedCli : c));
+    setClients(clients.map((c) => (c.id === updatedCli.id ? updatedCli : c)));
   };
 
   const handleAddDailySale = (newSale: DailySale) => {
@@ -280,24 +467,59 @@ export default function App() {
       id: `je-${Date.now()}`,
       date: newSale.date,
       description: `مبيعات يومية - فاتورة ${newSale.invoiceNumber} للعميل ${newSale.clientName}`,
-      debitAccount: newSale.paymentMethod === 'cash' ? 'الصندوق الرئيسي (1110)' : newSale.paymentMethod === 'bank_transfer' ? 'البنك الأهلي التجاري (1120)' : 'حساب العملاء - ذمم مدينة (1210)',
+      debitAccount:
+        newSale.paymentMethod === 'cash'
+          ? 'الصندوق الرئيسي (1110)'
+          : newSale.paymentMethod === 'bank_transfer'
+            ? 'الحساب البنكي - بنك فلسطين (1120)'
+            : 'حساب العملاء - ذمم مدينة (1210)',
       creditAccount: 'إيرادات عقود التركيب والبيع (4110)',
-      amount: newSale.amount
+      amount: newSale.amount,
     };
     setJournalEntries([je, ...journalEntries]);
   };
 
   const handleAddExpense = (newExp: ExpenseRecord) => {
     setExpenses([newExp, ...expenses]);
+
+    const paidByPartner =
+      newExp.paidSource === 'partner' && newExp.paidByPartnerId
+        ? partners.find((p) => p.id === newExp.paidByPartnerId)
+        : undefined;
+    const partnerDisplayName = newExp.paidByPartnerName || paidByPartner?.name || 'شريك';
+
+    const creditAccount =
+      newExp.paidSource === 'partner'
+        ? `جاري الشريك (${partnerDisplayName})`
+        : newExp.paidSource === 'bank' || newExp.paymentMethod === 'bank_transfer'
+          ? 'الحساب البنكي (1120)'
+          : 'الصندوق الرئيسي (1110)';
+
     const newJe: JournalEntry = {
       id: `je-${Date.now()}`,
       date: newExp.date,
-      description: `مصروف يومي: ${newExp.description}`,
+      description: `مصروف يومي: ${newExp.description}${newExp.paidSource === 'partner' ? ` (دفعها ${partnerDisplayName})` : ''}`,
       debitAccount: 'مصاريف تشغيلية (5100)',
-      creditAccount: newExp.paymentMethod === 'cash' ? 'الصندوق الرئيسي (1110)' : 'البنك (1120)',
-      amount: newExp.amount
+      creditAccount,
+      amount: newExp.amount,
     };
     setJournalEntries([newJe, ...journalEntries]);
+
+    if (newExp.paidSource === 'partner' && newExp.paidByPartnerId) {
+      const mov: PartnerMovement = {
+        id: `pm-exp-${Date.now()}`,
+        date: newExp.date,
+        partnerId: newExp.paidByPartnerId,
+        partnerName: partnerDisplayName,
+        type: 'expense_paid_by_partner',
+        fundAccount: 'partner_pocket',
+        amount: newExp.amount,
+        description: `دفع مصروف شركة: ${newExp.description}`,
+        relatedExpenseId: newExp.id,
+        recordedBy: newExp.recordedBy,
+      };
+      setPartnerMovements((prev) => [mov, ...prev]);
+    }
   };
 
   const handleAddInvoice = (newInv: Invoice) => {
@@ -308,7 +530,7 @@ export default function App() {
       description: `إصدار فاتورة مبيعات ${newInv.invoiceNumber} للعميل ${newInv.clientName}`,
       debitAccount: 'حساب العملاء - ذمم مدينة (1210)',
       creditAccount: 'إيرادات عقود التركيب والبيع (4110)',
-      amount: newInv.totalAmount
+      amount: newInv.totalAmount,
     };
     setJournalEntries([je, ...journalEntries]);
   };
@@ -317,42 +539,65 @@ export default function App() {
     setJournalEntries([entry, ...journalEntries]);
   };
 
-  const lowStockCount = products.filter(p => p.stockQty <= p.minLimit).length;
-
-  // Theme styling map
-  const themeClasses: Record<string, string> = {
-    slate: 'bg-slate-950 text-slate-100',
-    solar: 'bg-stone-950 text-amber-50',
-    midnight: 'bg-zinc-950 text-blue-50',
-    emerald: 'bg-teal-950 text-emerald-50'
-  };
+  const lowStockCount = products.filter((p) => p.stockQty <= p.minLimit).length;
 
   return (
-    <div className={`min-h-screen ${themeClasses[currentTheme] || themeClasses.slate} flex flex-col font-sans`} dir="rtl">
-      
+    <div
+      data-theme={currentTheme}
+      className={`theme-shell min-h-screen flex flex-col font-sans ${
+        settings.displayDensity === 'compact' ? 'text-[13px]' : ''
+      }`}
+      dir="rtl"
+    >
       {/* Top Navbar */}
       <Navbar
-        currentUser={currentUser}
-        onRoleChange={handleRoleChange}
         currentTheme={currentTheme}
         onThemeChange={setCurrentTheme}
+        products={products}
+        clients={clients}
+        projects={projects}
+        invoices={invoices}
+        tickets={tickets}
+        onNavigateTab={navigateToTab}
       />
 
       {/* Main Body Layout */}
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
-        
         {/* Sidebar */}
-        <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} lowStockCount={lowStockCount} />
+        <Sidebar activeTab={activeTab} setActiveTab={navigateToTab} lowStockCount={lowStockCount} />
 
         {/* Content Area */}
-        <main className="flex-1 p-4 md:p-8 overflow-y-auto bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
-          <div className="max-w-7xl mx-auto">
+        <main
+          className={`theme-main flex-1 ${
+            settings.displayDensity === 'compact' ? 'p-3 md:p-5' : 'p-4 md:p-8'
+          } overflow-y-auto print:p-0 print:bg-none print:bg-white print:overflow-visible`}
+        >
+          <div className="max-w-7xl mx-auto print:max-w-none print:m-0">
             {activeTab === 'dashboard' && (
               <DashboardView
                 projects={projects}
                 products={products}
                 invoices={invoices}
-                onNavigateTab={setActiveTab}
+                partners={partners}
+                partnerMovements={partnerMovements}
+                expenses={expenses}
+                dailySales={dailySales}
+                onNavigateTab={navigateToTab}
+              />
+            )}
+            {activeTab === 'contracts' && (
+              <ContractsView
+                clients={clients}
+                suppliers={suppliers}
+                products={products}
+                initialSubTab={contractsSubTab}
+                navNonce={navNonce}
+                onRegisterProjectFromContract={(newProj) => {
+                  handleAddProject(newProj);
+                }}
+                onAddSupplierToErp={handleAddSupplier}
+                onUpdateSupplierInErp={handleUpdateSupplier}
+                onAddSupplierTransaction={handleAddSupplierTransaction}
               />
             )}
             {activeTab === 'projects' && (
@@ -366,66 +611,12 @@ export default function App() {
             {activeTab === 'inventory' && (
               <InventoryView
                 products={products}
+                suppliers={suppliers}
                 onAddProduct={handleAddProduct}
+                onUpdateProduct={handleUpdateProduct}
+                onDeleteProduct={handleDeleteProduct}
                 onUpdateStock={handleUpdateStock}
                 onUpdateSerials={handleUpdateSerials}
-              />
-            )}
-            {activeTab === 'solar-systems' && (
-              <SolarSystemsView
-                systems={solarSystems}
-                onAddSystem={handleAddSolarSystem}
-                onUpdateSystem={handleUpdateSolarSystem}
-              />
-            )}
-            {activeTab === 'quote-builder' && (
-              <QuotationBuilderView
-                products={products}
-              />
-            )}
-            {activeTab === 'checks' && (
-              <ChecksView
-                checks={checks}
-                onAddCheck={handleAddCheck}
-                onUpdateStatus={handleUpdateCheckStatus}
-              />
-            )}
-            {activeTab === 'currencies' && (
-              <CurrenciesView
-                currencies={currencies}
-                onAddCurrency={handleAddCurrency}
-                onUpdateCurrency={handleUpdateCurrency}
-              />
-            )}
-            {activeTab === 'maintenance' && (
-              <MaintenanceView
-                tickets={tickets}
-                onAddTicket={handleAddTicket}
-                onUpdateStatus={handleUpdateTicketStatus}
-              />
-            )}
-            {activeTab === 'payroll' && (
-              <PayrollView
-                payrolls={payrolls}
-                onAddPayroll={handleAddPayroll}
-                onToggleStatus={handleTogglePayrollStatus}
-              />
-            )}
-            {activeTab === 'reports' && (
-              <ReportsView
-                invoices={invoices}
-                expenses={expenses}
-                dailySales={dailySales}
-                payrolls={payrolls}
-                partners={partners}
-              />
-            )}
-            {activeTab === 'partners' && (
-              <PartnersView
-                partners={partners}
-                onAddPartner={handleAddPartner}
-                onUpdatePartner={handleUpdatePartner}
-                totalNetProfit={dailySales.reduce((sum, s) => sum + s.amount, 0) - (expenses.reduce((sum, e) => sum + e.amount, 0) + payrolls.filter(p => p.status === 'paid').reduce((sum, p) => sum + p.amount, 0))}
               />
             )}
             {activeTab === 'clients' && (
@@ -436,50 +627,101 @@ export default function App() {
                 onUpdateClient={handleUpdateClient}
               />
             )}
-            {activeTab === 'suppliers' && (
-              <SupplierLedgerView
-                suppliers={suppliers}
-                products={products}
-                onAddTransaction={handleAddSupplierTransaction}
-                onAddSupplier={handleAddSupplier}
-                onUpdateSupplier={handleUpdateSupplier}
-              />
-            )}
-            {activeTab === 'daily-sales' && (
-              <DailySalesView
-                dailySales={dailySales}
-                onAddDailySale={handleAddDailySale}
-              />
-            )}
-            {activeTab === 'expenses' && (
-              <DailyExpensesView
-                expenses={expenses}
-                onAddExpense={handleAddExpense}
-              />
-            )}
             {activeTab === 'sales' && (
-              <SalesView
+              <SalesHubView
+                dailySales={dailySales}
                 invoices={invoices}
+                checks={checks}
+                onAddDailySale={handleAddDailySale}
                 onAddInvoice={handleAddInvoice}
-              />
-            )}
-            {activeTab === 'calculator' && (
-              <CalculatorView
-                products={products}
-                onAddProject={handleAddProject}
+                onAddCheck={handleAddCheck}
+                onUpdateCheckStatus={handleUpdateCheckStatus}
+                initialSubTab={salesSubTab}
               />
             )}
             {activeTab === 'financials' && (
-              <FinancialsView
+              <AccountingHubView
                 journalEntries={journalEntries}
+                expenses={expenses}
+                payrolls={payrolls}
+                currencies={currencies}
+                partners={partners}
                 onAddJournalEntry={handleAddJournalEntry}
+                onAddExpense={handleAddExpense}
+                onAddPayroll={handleAddPayroll}
+                onTogglePayrollStatus={handleTogglePayrollStatus}
+                onAddCurrency={handleAddCurrency}
+                onUpdateCurrency={handleUpdateCurrency}
+                initialSubTab={accountingSubTab}
+              />
+            )}
+            {activeTab === 'solar-systems' && (
+              <SolarHubView
+                systems={solarSystems}
+                products={products}
+                onAddSystem={handleAddSolarSystem}
+                onUpdateSystem={handleUpdateSolarSystem}
+                onAddProject={handleAddProject}
+                initialSubTab={solarSubTab}
+              />
+            )}
+            {activeTab === 'maintenance' && (
+              <MaintenanceView
+                tickets={tickets}
+                onAddTicket={handleAddTicket}
+                onUpdateStatus={handleUpdateTicketStatus}
+              />
+            )}
+            {activeTab === 'reports' && (
+              <ReportsPartnersHubView
+                invoices={invoices}
+                expenses={expenses}
+                dailySales={dailySales}
+                payrolls={payrolls}
+                partners={partners}
+                partnerMovements={partnerMovements}
+                journalEntries={journalEntries}
+                onAddPartner={handleAddPartner}
+                onUpdatePartner={handleUpdatePartner}
+                onDeletePartner={handleDeletePartner}
+                onAddPartnerMovement={handleAddPartnerMovement}
+                onDeletePartnerMovement={handleDeletePartnerMovement}
+                initialSubTab={reportsSubTab}
+              />
+            )}
+            {activeTab === 'settings' && (
+              <SettingsView
+                currentTheme={currentTheme}
+                onThemeChange={setCurrentTheme}
+                onSyncCurrencyRates={handleSyncCurrencyRates}
+                onReseedMissingProducts={handleReseedMissingProducts}
               />
             )}
           </div>
         </main>
-
       </div>
 
+      {/* Floating Quick Actions Menu */}
+      <QuickActionsMenu
+        products={products}
+        clients={clients}
+        partners={partners}
+        dailySalesCount={dailySales.length}
+        onAddDailySale={handleAddDailySale}
+        onAddExpense={handleAddExpense}
+        onAddProject={handleAddProject}
+        onAddJournalEntry={handleAddJournalEntry}
+        onAddPartnerMovement={handleAddPartnerMovement}
+        onNavigateTab={navigateToTab}
+      />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <SettingsProvider>
+      <AppContent />
+    </SettingsProvider>
   );
 }

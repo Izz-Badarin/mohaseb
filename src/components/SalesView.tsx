@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Invoice } from '../types';
-import { FileText, Plus, CheckCircle, Clock, DollarSign, Printer, Share2, X } from 'lucide-react';
+import { FileText, Plus, Printer, Share2, X, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface SalesViewProps {
   invoices: Invoice[];
@@ -8,8 +9,10 @@ interface SalesViewProps {
 }
 
 export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) => {
+  const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [shareToast, setShareToast] = useState<string | null>(null);
 
   // New invoice form
   const [newInv, setNewInv] = useState({
@@ -21,9 +24,11 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    const subTotal = Number(newInv.amount) / 1.15;
-    const taxAmount = Number(newInv.amount) - subTotal;
-    
+    const totalInIls = convertToIls(Number(newInv.amount) || 0);
+    const vatFactor = 1 + (settings.vatRate || 0) / 100;
+    const subTotal = vatFactor > 0 ? totalInIls / vatFactor : totalInIls;
+    const taxAmount = totalInIls - subTotal;
+
     const invoice: Invoice = {
       id: `inv-${Date.now()}`,
       invoiceNumber: `INV-2026-00${invoices.length + 1}`,
@@ -32,7 +37,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
       dueDate: newInv.dueDate,
       subTotal: Number(subTotal.toFixed(2)),
       taxAmount: Number(taxAmount.toFixed(2)),
-      totalAmount: Number(newInv.amount),
+      totalAmount: totalInIls,
       status: 'unpaid',
       items: [
         { description: `عقد توريد وتركيب منظومة طاقة شمسية - ${newInv.projectName}`, qty: 1, price: Number(subTotal.toFixed(2)), total: Number(subTotal.toFixed(2)) }
@@ -59,7 +64,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
             <FileText className="w-6 h-6 text-amber-400" />
             المبيعات وعروض الأسعار والفوترة (Smart Invoicing & VAT)
           </h2>
-          <p className="text-xs text-slate-400 mt-1">إصدار الفواتير الضريبية المعتمدة، حساب القيمة المضافة 15%، وإرسالها للعملاء.</p>
+          <p className="text-xs text-slate-400 mt-1">إصدار الفواتير الضريبية المعتمدة، حساب القيمة المضافة {settings.vatRate}%، وإرسالها للعملاء.</p>
         </div>
         <button
           onClick={() => setIsModalOpen(true)}
@@ -102,7 +107,7 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
                     <td className="px-5 py-4 text-white font-medium">{inv.clientName}</td>
                     <td className="px-5 py-4 text-xs text-slate-300">{inv.issueDate}</td>
                     <td className="px-5 py-4 text-xs text-slate-300">{inv.dueDate}</td>
-                    <td className="px-5 py-4 font-bold text-white font-mono">${inv.totalAmount.toLocaleString()}</td>
+                    <td className="px-5 py-4 font-bold text-white font-mono">{formatMoney(inv.totalAmount)}</td>
                     <td className="px-5 py-4">
                       <span className={`text-xs px-2.5 py-1 rounded-full border ${statusBadge}`}>
                         {statusLabel}
@@ -132,8 +137,8 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
             {/* Invoice Header inside modal */}
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div>
-                <h3 className="text-xl font-bold text-white">شركة الروافد للطاقة الشمسية</h3>
-                <p className="text-xs text-slate-400">فاتورة ضريبية معتمدة (Tax Invoice)</p>
+                <h3 className="text-xl font-bold text-white">{settings.companyNameAr}</h3>
+                <p className="text-xs text-slate-400">فاتورة ضريبية معتمدة (Tax Invoice) • {settings.locationAr}</p>
               </div>
               <div className="text-left font-mono">
                 <p className="text-sm font-bold text-amber-400">{selectedInvoice.invoiceNumber}</p>
@@ -163,8 +168,8 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
                     <tr key={idx}>
                       <td className="p-3 text-white">{item.description}</td>
                       <td className="p-3">{item.qty}</td>
-                      <td className="p-3">${item.price}</td>
-                      <td className="p-3 font-bold text-amber-400">${item.total}</td>
+                      <td className="p-3 font-mono">{formatMoney(item.price)}</td>
+                      <td className="p-3 font-bold font-mono text-amber-400">{formatMoney(item.total)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -175,22 +180,32 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
             <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-2 text-xs">
               <div className="flex justify-between text-slate-300">
                 <span>المبلغ غير شامل الضريبة (Subtotal):</span>
-                <span className="font-mono">${selectedInvoice.subTotal}</span>
+                <span className="font-mono">{formatMoney(selectedInvoice.subTotal)}</span>
               </div>
               <div className="flex justify-between text-slate-300">
-                <span>ضريبة القيمة المضافة (VAT 15%):</span>
-                <span className="font-mono">${selectedInvoice.taxAmount}</span>
+                <span>ضريبة القيمة المضافة (VAT {settings.vatRate}%):</span>
+                <span className="font-mono">{formatMoney(selectedInvoice.taxAmount)}</span>
               </div>
               <div className="flex justify-between text-white font-bold text-sm pt-2 border-t border-slate-800">
                 <span>المبلغ الإجمالي المستحق:</span>
-                <span className="font-mono text-amber-400">${selectedInvoice.totalAmount}</span>
+                <span className="font-mono text-amber-400">{formatMoney(selectedInvoice.totalAmount)}</span>
               </div>
             </div>
+
+            {shareToast && (
+              <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{shareToast}</span>
+              </div>
+            )}
 
             {/* Actions */}
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
-                onClick={() => alert('تم إرسال الفاتورة بنجاح عبر الواتساب للعميل!')}
+                onClick={() => {
+                  setShareToast(`تم تجهيز ملخص الفاتورة ${selectedInvoice.invoiceNumber} لإرساله عبر واتساب للعميل!`);
+                  setTimeout(() => setShareToast(null), 4000);
+                }}
                 className="px-4 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 font-medium text-xs flex items-center gap-1.5 transition"
               >
                 <Share2 className="w-4 h-4" /> إرسال عبر واتساب
@@ -250,14 +265,20 @@ export const SalesView: React.FC<SalesViewProps> = ({ invoices, onAddInvoice }) 
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">المبلغ الإجمالي (شامل الضريبة 15%) ($)</label>
+                <label className="block text-slate-300 font-medium mb-1">المبلغ الإجمالي (شامل الضريبة {settings.vatRate}%) ({currencySymbol})</label>
                 <input
                   type="number"
+                  step="any"
                   required
                   value={newInv.amount}
                   onChange={(e) => setNewInv({ ...newInv, amount: Number(e.target.value) })}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none"
                 />
+                {settings.showPriceWarnings && newInv.amount <= 0 && (
+                  <p className="text-[10px] text-amber-400 mt-1 flex items-center gap-1">
+                    <AlertTriangle className="w-3 h-3" /> تنبيه: قيمة الفاتورة صفرية أو سالبة (مسموح بالحفظ)
+                  </p>
+                )}
               </div>
 
               <div>

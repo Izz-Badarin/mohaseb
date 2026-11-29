@@ -1,0 +1,563 @@
+import React, { useRef, useState } from 'react';
+import { OfficialCurrencyCode } from '../types';
+import { useAppSettings } from '../contexts/SettingsContext';
+import { CURRENCY_META } from '../utils/settings';
+import { THEME_OPTIONS } from './Navbar';
+import { RawafidLogo } from './RawafidLogo';
+import {
+  Settings,
+  Building2,
+  Coins,
+  Palette,
+  Sliders,
+  Download,
+  Upload,
+  RotateCcw,
+  Plus,
+  Trash2,
+  CheckCircle2,
+  PackagePlus,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
+
+interface SettingsViewProps {
+  currentTheme: string;
+  onThemeChange: (theme: string) => void;
+  onSyncCurrencyRates?: (ilsPerUsd: number, ilsPerJod: number) => void;
+  onReseedMissingProducts?: () => number;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  currentTheme,
+  onThemeChange,
+  onSyncCurrencyRates,
+  onReseedMissingProducts,
+}) => {
+  const { settings, updateSettings, resetSettings } = useAppSettings();
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
+
+  const showNotice = (msg: string) => {
+    setFeedback(msg);
+    setTimeout(() => {
+      setFeedback((prev) => (prev === msg ? null : prev));
+    }, 4500);
+  };
+
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        updateSettings({ logoDataUrl: reader.result });
+        localStorage.setItem('rawafid_logo_v1', reader.result);
+        showNotice('تم تحديث شعار الشركة بنجاح وسينعكس في الشريط العلوي والعقود وعروض الأسعار.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleManagerChange = (idx: number, field: 'name' | 'phone', val: string) => {
+    const updated = settings.managers.map((m, i) => (i === idx ? { ...m, [field]: val } : m));
+    updateSettings({ managers: updated });
+  };
+
+  const handleAddManager = () => {
+    updateSettings({
+      managers: [...settings.managers, { name: 'مدير / شريك جديد', phone: '0590000000' }],
+    });
+  };
+
+  const handleRemoveManager = (idx: number) => {
+    if (settings.managers.length <= 1) return;
+    updateSettings({ managers: settings.managers.filter((_, i) => i !== idx) });
+  };
+
+  const handleCurrencyRateChange = (field: 'ilsPerUsd' | 'ilsPerJod', rawVal: number) => {
+    const safeVal = Number.isFinite(rawVal) && rawVal > 0 ? rawVal : 0.01;
+    const nextUsd = field === 'ilsPerUsd' ? safeVal : settings.ilsPerUsd;
+    const nextJod = field === 'ilsPerJod' ? safeVal : settings.ilsPerJod;
+    updateSettings({ [field]: safeVal });
+    onSyncCurrencyRates?.(nextUsd, nextJod);
+  };
+
+  const handleBackup = () => {
+    const backupData: Record<string, any> = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('rawafid_')) {
+        try {
+          backupData[key] = JSON.parse(localStorage.getItem(key) || 'null');
+        } catch {
+          backupData[key] = localStorage.getItem(key);
+        }
+      }
+    }
+    const dataStr =
+      'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', dataStr);
+    anchor.setAttribute('download', `rawafid_full_backup_${new Date().toISOString().split('T')[0]}.json`);
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    showNotice('تم تحميل النسخة الاحتياطية الكاملة بنجاح.');
+  };
+
+  const handleRestore = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        Object.keys(parsed).forEach((key) => {
+          if (key.startsWith('rawafid_')) {
+            const val = typeof parsed[key] === 'string' ? parsed[key] : JSON.stringify(parsed[key]);
+            localStorage.setItem(key, val);
+          }
+        });
+        window.location.reload();
+      } catch {
+        showNotice('تعذر قراءة ملف النسخة الاحتياطية — تأكد من أنه ملف JSON صالح.');
+      }
+    };
+    reader.readAsText(file, 'UTF-8');
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="bg-slate-900 p-5 rounded-2xl border border-slate-800 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-white flex items-center gap-2">
+            <Settings className="w-6 h-6 text-amber-400" />
+            إعدادات النظام وتخصيص الشركة والعملة (System Settings)
+          </h2>
+          <p className="text-xs text-slate-400 mt-1">
+            ضبط معلومات الشركة الافتراضية، العملة الرسمية (الشيكل ₪ وخيارات الدولار والدينار)، مرونة الأرقام، وتفضيلات العرض.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            resetSettings();
+            onThemeChange('slate');
+            showNotice('تمت استعادة الإعدادات الافتراضية بنجاح (العملة الرسمية: الشيكل ₪).');
+          }}
+          className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold flex items-center gap-2 transition self-start sm:self-auto"
+        >
+          <RotateCcw className="w-4 h-4 text-amber-400" />
+          استعادة الإعدادات الافتراضية
+        </button>
+      </div>
+
+      {feedback && (
+        <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-xs font-bold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{feedback}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* 1. Company Identity */}
+        <div className="bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-4">
+          <h3 className="text-base font-bold text-white flex items-center gap-2 border-b border-slate-800 pb-3">
+            <Building2 className="w-5 h-5 text-amber-400" />
+            معلومات الشركة والهوية الرسمية
+          </h3>
+
+          {/* Logo preview & upload */}
+          <div className="flex flex-wrap items-center gap-4 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
+            <div className="w-24 h-16 rounded-xl bg-white p-1 border border-amber-500/30 flex items-center justify-center overflow-hidden shrink-0">
+              {settings.logoDataUrl ? (
+                <img
+                  src={settings.logoDataUrl}
+                  alt="شعار الشركة"
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <RawafidLogo variant="full" width={88} height={54} />
+              )}
+            </div>
+            <div className="flex-1 min-w-[180px] space-y-2">
+              <p className="text-xs font-bold text-white">شعار الشركة المعتمد في النظام والعقود</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => logoInputRef.current?.click()}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-[11px] hover:bg-amber-400 transition flex items-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5" /> رفع شعار مخصص
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const defaultLogo =
+                      '/assets/aistudio/Gemini_Generated_Image_7v850s7v850s7v85_5d6d6eab.jpg';
+                    updateSettings({ logoDataUrl: defaultLogo });
+                    localStorage.removeItem('rawafid_logo_v1');
+                    showNotice('تمت استعادة شعار الروافد الرسمي.');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 text-[11px] font-medium transition"
+                >
+                  استعادة الشعار الأصلي
+                </button>
+              </div>
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleLogoUpload}
+                className="hidden"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">اسم الشركة (بالعربية)</label>
+              <input
+                type="text"
+                value={settings.companyNameAr}
+                onChange={(e) => updateSettings({ companyNameAr: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">اسم الشركة (بالإنجليزية)</label>
+              <input
+                type="text"
+                value={settings.companyNameEn}
+                onChange={(e) => updateSettings({ companyNameEn: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-slate-300 font-medium mb-1">الوصف التخصصي والوكالات</label>
+              <input
+                type="text"
+                value={settings.taglineAr}
+                onChange={(e) => updateSettings({ taglineAr: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">المقر الرئيسي (العنوان)</label>
+              <input
+                type="text"
+                value={settings.locationAr}
+                onChange={(e) => updateSettings({ locationAr: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">نسبة ضريبة القيمة المضافة الافتراضية (%)</label>
+              <input
+                type="number"
+                step="any"
+                value={settings.vatRate}
+                onChange={(e) => updateSettings({ vatRate: Number(e.target.value) })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          {/* Authorized Managers */}
+          <div className="space-y-2 pt-2 border-t border-slate-800 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-amber-400">الإدارة والمفوضون بالتوقيع والتواصل</span>
+              <button
+                type="button"
+                onClick={handleAddManager}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-[11px] font-bold flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> إضافة مسؤول
+              </button>
+            </div>
+            <div className="space-y-2">
+              {settings.managers.map((m, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={m.name}
+                    onChange={(e) => handleManagerChange(idx, 'name', e.target.value)}
+                    placeholder="الاسم والصفة"
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  />
+                  <input
+                    type="text"
+                    value={m.phone}
+                    onChange={(e) => handleManagerChange(idx, 'phone', e.target.value)}
+                    placeholder="رقم الهاتف"
+                    className="w-36 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                  />
+                  {settings.managers.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveManager(idx)}
+                      className="p-2 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20"
+                      title="حذف"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 2. Currency & Exchange Rates */}
+        <div className="bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-5">
+          <h3 className="text-base font-bold text-white flex items-center gap-2 border-b border-slate-800 pb-3">
+            <Coins className="w-5 h-5 text-amber-400" />
+            العملة الرسمية وأسعار الصرف
+          </h3>
+
+          <div className="space-y-3 text-xs">
+            <label className="block text-slate-300 font-bold">اختر العملة الرسمية المعتمدة في النظام:</label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {(['ILS', 'USD', 'JOD'] as OfficialCurrencyCode[]).map((code) => {
+                const meta = CURRENCY_META[code];
+                const active = settings.officialCurrency === code;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => {
+                      updateSettings({ officialCurrency: code });
+                      showNotice(`تم تعيين ${meta.nameAr} (${meta.symbol}) كعملة العرض الرسمية.`);
+                    }}
+                    className={`p-3.5 rounded-xl border-2 text-right transition space-y-1 ${
+                      active
+                        ? 'bg-amber-500/15 border-amber-500 text-white shadow-md'
+                        : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-black text-base text-amber-400">{meta.symbol}</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300">
+                        {meta.code}
+                      </span>
+                    </div>
+                    <div className="font-bold text-xs">{meta.nameAr}</div>
+                    {code === 'ILS' && (
+                      <span className="inline-block text-[10px] text-emerald-400 font-semibold">
+                        العملة الرسمية الأساسية
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-950/60 p-4 rounded-xl border border-slate-800">
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">سعر صرف الدولار (1 USD = ؟ ₪ شيكل)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={settings.ilsPerUsd}
+                onChange={(e) => handleCurrencyRateChange('ilsPerUsd', Number(e.target.value))}
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 font-medium mb-1">سعر صرف الدينار الأردني (1 JOD = ؟ ₪ شيكل)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={settings.ilsPerJod}
+                onChange={(e) => handleCurrencyRateChange('ilsPerJod', Number(e.target.value))}
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+              />
+            </div>
+
+            <label className="sm:col-span-2 flex items-center gap-2.5 pt-2 cursor-pointer text-slate-300">
+              <input
+                type="checkbox"
+                checked={settings.convertDisplayByRate}
+                onChange={(e) => updateSettings({ convertDisplayByRate: e.target.checked })}
+                className="w-4 h-4 accent-amber-500 rounded"
+              />
+              <span>تحويل الأرقام تلقائياً حسب سعر الصرف عند التبديل بين الشيكل والدولار والدينار</span>
+            </label>
+          </div>
+
+          {/* Flexible Inputs & Engineering / Price Warnings */}
+          <div className="space-y-3 pt-2 border-t border-slate-800 text-xs">
+            <h4 className="font-bold text-amber-400 flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4" />
+              خيارات الإدخال الحر والتنبيهات (بدون قيود حد أعلى أو أدنى)
+            </h4>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-950/60 border border-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.allowUncappedInputs}
+                onChange={(e) => updateSettings({ allowUncappedInputs: e.target.checked })}
+                className="w-4 h-4 mt-0.5 accent-amber-500"
+              />
+              <div>
+                <div className="font-bold text-white">السماح بإدخال أي رقم بحرية تامة في الكابلات والأسعار</div>
+                <div className="text-[11px] text-slate-400">
+                  يتيح كتابة أي قيمة لأطوال ومقاطع الكابلات والقدرات والأسعار بدون فرض حد أعلى أو أدنى إجباري.
+                </div>
+              </div>
+            </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex items-center gap-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.showPriceWarnings}
+                  onChange={(e) => updateSettings({ showPriceWarnings: e.target.checked })}
+                  className="w-4 h-4 accent-amber-500"
+                />
+                <span className="text-slate-200 font-medium">إظهار تنبيهات الأسعار غير الاعتيادية</span>
+              </label>
+
+              <label className="flex items-center gap-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.showEngineeringWarnings}
+                  onChange={(e) => updateSettings({ showEngineeringWarnings: e.target.checked })}
+                  className="w-4 h-4 accent-amber-500"
+                />
+                <span className="text-slate-200 font-medium">إظهار التنبيهات الهندسية للكابلات</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        {/* 3. Theme & Display Preferences */}
+        <div className="bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-4">
+          <h3 className="text-base font-bold text-white flex items-center gap-2 border-b border-slate-800 pb-3">
+            <Palette className="w-5 h-5 text-amber-400" />
+            تفضيلات المظهر والعرض
+          </h3>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+            {THEME_OPTIONS.map((t) => {
+              const active = currentTheme === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    onThemeChange(t.id);
+                    showNotice(`تم تفعيل ثيم "${t.label}".`);
+                  }}
+                  className={`p-3 rounded-xl border-2 text-right transition flex items-center gap-2.5 ${
+                    active
+                      ? 'bg-amber-500/15 border-amber-500 text-white font-bold'
+                      : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full border border-white/40 shrink-0"
+                    style={{ backgroundColor: t.dotColor }}
+                  />
+                  <span className="truncate">{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <span className="text-slate-300 font-medium flex items-center gap-1.5">
+              <Sliders className="w-4 h-4 text-amber-400" /> كثافة عرض الجداول والبطاقات:
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => updateSettings({ displayDensity: 'comfortable' })}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                  settings.displayDensity === 'comfortable'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                مريح (Comfortable)
+              </button>
+              <button
+                type="button"
+                onClick={() => updateSettings({ displayDensity: 'compact' })}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                  settings.displayDensity === 'compact'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                مكثف (Compact)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 4. Backup, Restore & Catalog Tools */}
+        <div className="bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-4">
+          <h3 className="text-base font-bold text-white flex items-center gap-2 border-b border-slate-800 pb-3">
+            <Sparkles className="w-5 h-5 text-amber-400" />
+            أدوات البيانات والمستودع الذكية
+          </h3>
+
+          <p className="text-xs text-slate-400 leading-relaxed">
+            احفظ نسخة احتياطية كاملة لجميع بيانات الشركة (المشاريع، العقود، الشركاء، حركات الصندوق، والمستودع)، أو أضف أصناف الطاقة والكهرباء القياسية الناقصة دون المساس ببياناتك الحالية.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <button
+              type="button"
+              onClick={handleBackup}
+              className="p-3.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-amber-400 font-bold flex items-center justify-center gap-2 transition"
+            >
+              <Download className="w-4 h-4" />
+              تحميل نسخة احتياطية JSON
+            </button>
+
+            <button
+              type="button"
+              onClick={() => restoreInputRef.current?.click()}
+              className="p-3.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-emerald-400 font-bold flex items-center justify-center gap-2 transition"
+            >
+              <Upload className="w-4 h-4" />
+              استعادة نسخة احتياطية
+            </button>
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".json"
+              onChange={handleRestore}
+              className="hidden"
+            />
+
+            {onReseedMissingProducts && (
+              <button
+                type="button"
+                onClick={() => {
+                  const added = onReseedMissingProducts();
+                  if (added > 0) {
+                    showNotice(`تمت إضافة ${added} صنف قياسي جديد (كابلات، قواطع، هياكل، بطاريات، وملحقات) إلى المستودع.`);
+                  } else {
+                    showNotice('جميع الأصناف القياسية متوفرة بالفعل في المستودع.');
+                  }
+                }}
+                className="sm:col-span-2 p-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold flex items-center justify-center gap-2 transition"
+              >
+                <PackagePlus className="w-4 h-4" />
+                إضافة/تحديث الأصناف القياسية الناقصة في المستودع (ألواح، كابلات، قواطع، هياكل، أدوات)
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

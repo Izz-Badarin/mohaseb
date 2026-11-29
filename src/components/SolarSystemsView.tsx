@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { SolarSystemPackage } from '../types';
-import { Sun, Plus, Edit3, Printer, Share2, Check, X, ShieldCheck, Zap } from 'lucide-react';
+import { Sun, Plus, Edit3, Printer, Share2, ShieldCheck, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface SolarSystemsViewProps {
   systems: SolarSystemPackage[];
@@ -9,8 +10,10 @@ interface SolarSystemsViewProps {
 }
 
 export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onUpdateSystem, onAddSystem }) => {
+  const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingSystem, setEditingSystem] = useState<SolarSystemPackage | null>(null);
+  const [shareToast, setShareToast] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -29,7 +32,7 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
       capacityKW: 10,
       price: 8500,
       description: '',
-      componentsStr: 'لوح شمسي 550W\nإنفرتر Growatt\nبطارية ليثيوم',
+      componentsStr: 'لوح شمسي Jinko 720W\nعاكس هجين Deye 12kW\nبطارية ليثيوم Deye 16kWh',
       warrantyYears: 25,
       targetAudience: 'سكني'
     });
@@ -41,7 +44,7 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
     setFormData({
       name: sys.name,
       capacityKW: sys.capacityKW,
-      price: sys.price,
+      price: convertFromIls(sys.price),
       description: sys.description,
       componentsStr: sys.components.join('\n'),
       warrantyYears: sys.warrantyYears,
@@ -53,13 +56,14 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const componentsList = formData.componentsStr.split('\n').filter(c => c.trim().length > 0);
+    const priceInIls = convertToIls(Number(formData.price) || 0);
 
     if (editingSystem) {
       onUpdateSystem({
         ...editingSystem,
         name: formData.name,
         capacityKW: Number(formData.capacityKW),
-        price: Number(formData.price),
+        price: priceInIls,
         description: formData.description,
         components: componentsList,
         warrantyYears: Number(formData.warrantyYears),
@@ -70,7 +74,7 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
         id: `sys-${Date.now()}`,
         name: formData.name,
         capacityKW: Number(formData.capacityKW),
-        price: Number(formData.price),
+        price: priceInIls,
         description: formData.description,
         components: componentsList,
         warrantyYears: Number(formData.warrantyYears),
@@ -101,6 +105,13 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
           إضافة باقة نظام جديد
         </button>
       </div>
+
+      {shareToast && (
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{shareToast}</span>
+        </div>
+      )}
 
       {/* Systems Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -144,7 +155,7 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
               <div className="flex items-center justify-between pt-2">
                 <div>
                   <span className="text-[11px] text-slate-400 block">سعر الباقة المعتمد</span>
-                  <span className="text-2xl font-black font-mono text-amber-400">${sys.price.toLocaleString()}</span>
+                  <span className="text-2xl font-black font-mono text-amber-400">{formatMoney(sys.price)}</span>
                 </div>
                 <div className="text-left">
                   <span className="text-[11px] text-slate-400 block">ضمان الأداء</span>
@@ -158,7 +169,10 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
             {/* Actions */}
             <div className="mt-6 pt-4 border-t border-slate-800 flex items-center justify-between gap-3 z-10">
               <button
-                onClick={() => alert(`تم نسخ رابط تفاصيل النظام "${sys.name}" بنجاح للإرسال عبر الواتساب!`)}
+                onClick={() => {
+                  setShareToast(`تم نسخ تفاصيل باقة "${sys.name}" (${formatMoney(sys.price)}) للإرسال عبر الواتساب!`);
+                  setTimeout(() => setShareToast(null), 4000);
+                }}
                 className="flex-1 py-2 rounded-xl bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-600/30 text-xs font-bold transition flex items-center justify-center gap-1.5"
               >
                 <Share2 className="w-3.5 h-3.5" /> إرسال عبر واتساب
@@ -210,14 +224,20 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">السعر ($)</label>
+                  <label className="block text-slate-300 font-medium mb-1">السعر ({currencySymbol})</label>
                   <input
                     type="number"
+                    step="any"
                     required
                     value={formData.price}
                     onChange={(e) => setFormData({ ...formData, price: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
                   />
+                  {settings.showPriceWarnings && formData.price <= 0 && (
+                    <p className="text-[10px] text-amber-400 mt-1 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" /> تنبيه: السعر غير موجب
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">التصنيف</label>
@@ -253,7 +273,7 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
                   value={formData.componentsStr}
                   onChange={(e) => setFormData({ ...formData, componentsStr: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-[11px]"
-                  placeholder="9 ألواح Jinko 550W&#10;إنفرتر Growatt 5kW"
+                  placeholder="14 لوح Jinko 720W&#10;عاكس Deye 12kW"
                 />
               </div>
 

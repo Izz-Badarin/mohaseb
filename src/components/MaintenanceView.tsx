@@ -17,7 +17,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
     systemInfo: '',
     issueDescription: '',
     priority: 'normal' as 'normal' | 'urgent',
-    technician: 'م. خالد الدوسري'
+    technician: 'م. مالك حريبات'
   });
 
   const handleCreate = (e: React.FormEvent) => {
@@ -41,7 +41,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
       systemInfo: '',
       issueDescription: '',
       priority: 'normal',
-      technician: 'م. خالد الدوسري'
+      technician: 'م. مالك حريبات'
     });
   };
 
@@ -156,7 +156,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
                     value={newTkt.clientPhone}
                     onChange={(e) => setNewTkt({ ...newTkt, clientPhone: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                    placeholder="+966..."
+                    placeholder="059xxxxxxx"
                   />
                 </div>
               </div>
@@ -169,7 +169,7 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({ tickets, onAdd
                   value={newTkt.systemInfo}
                   onChange={(e) => setNewTkt({ ...newTkt, systemInfo: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                  placeholder="مثال: منظومة 10kW - Growatt"
+                  placeholder="مثال: منظومة 12kW - Deye + Jinko 720W"
                 />
               </div>
 

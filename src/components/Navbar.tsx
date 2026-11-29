@@ -1,44 +1,274 @@
-import React, { useRef } from 'react';
-import { Sun, Bell, Shield, Download, Upload, Palette, User as UserIcon } from 'lucide-react';
-import { User, UserRole } from '../types';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
+import {
+  Download,
+  Upload,
+  Palette,
+  Search,
+  X,
+  Package,
+  Users,
+  FolderKanban,
+  FileText,
+  ArrowLeft,
+  Settings,
+} from 'lucide-react';
+import { RawafidLogo } from './RawafidLogo';
+import { Product, Client, Project, Invoice, MaintenanceTicket } from '../types';
+import { ActiveTab } from './Sidebar';
+import { NotificationCenter } from './NotificationCenter';
+import { useAppSettings } from '../contexts/SettingsContext';
 
-interface NavbarProps {
-  currentUser: User;
-  onRoleChange: (role: UserRole) => void;
-  currentTheme: string;
-  onThemeChange: (theme: string) => void;
+export interface ThemeOption {
+  id: string;
+  label: string;
+  dotColor: string;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ currentUser, onRoleChange, currentTheme, onThemeChange }) => {
+export const THEME_OPTIONS: ThemeOption[] = [
+  { id: 'slate', label: 'رمادي داكن وذهبي', dotColor: '#f59e0b' },
+  { id: 'rawafid', label: 'أزرق الروافد وبرتقالي', dotColor: '#f37021' },
+  { id: 'emerald', label: 'أخضر واحة الطاقة', dotColor: '#10b981' },
+  { id: 'midnight', label: 'أزرق ملكي ليلي', dotColor: '#38bdf8' },
+  { id: 'solar', label: 'برونزي شمسي دافئ', dotColor: '#eab308' },
+  { id: 'light', label: 'الوضع النهاري الفاتح', dotColor: '#ffffff' },
+];
+
+interface SearchResultItem {
+  id: string;
+  category: 'product' | 'client' | 'project' | 'invoice';
+  categoryLabel: string;
+  title: string;
+  subtitle: string;
+  badge?: string;
+  tab: ActiveTab;
+}
+
+interface NavbarProps {
+  currentTheme: string;
+  onThemeChange: (theme: string) => void;
+  products: Product[];
+  clients: Client[];
+  projects: Project[];
+  invoices: Invoice[];
+  tickets: MaintenanceTicket[];
+  onNavigateTab: (tab: ActiveTab) => void;
+}
+
+export const Navbar: React.FC<NavbarProps> = ({
+  currentTheme,
+  onThemeChange,
+  products,
+  clients,
+  projects,
+  invoices,
+  tickets,
+  onNavigateTab,
+}) => {
+  const { settings, currencySymbol, formatMoney } = useAppSettings();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const roles: { role: UserRole; label: string }[] = [
-    { role: 'manager', label: 'المدير العام' },
-    { role: 'accountant', label: 'المحاسب' },
-    { role: 'sales', label: 'مسؤول المبيعات' },
-    { role: 'warehouse', label: 'أمين المستودع' },
-    { role: 'technician', label: 'مهندس الموقع والفني' },
-  ];
+  const [query, setQuery] = useState('');
+  const [isOpen, setIsOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
 
-  const themes = [
-    { id: 'slate', label: 'رمادي داكن فخم' },
-    { id: 'solar', label: 'ذهبي شمسي راقي' },
-    { id: 'midnight', label: 'أزرق ملكي ليلي' },
-    { id: 'emerald', label: 'أخضر واحة الطاقة' },
-  ];
+  // Keyboard shortcut Ctrl+K / Cmd+K to focus global search
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setMobileSearchOpen(true);
+        setTimeout(() => {
+          searchInputRef.current?.focus();
+          setIsOpen(true);
+        }, 10);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // Close dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const searchResults = useMemo<SearchResultItem[]>(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+
+    const results: SearchResultItem[] = [];
+
+    // 1. Products
+    products.forEach((p) => {
+      const match =
+        p.name.toLowerCase().includes(q) ||
+        p.brand.toLowerCase().includes(q) ||
+        p.model.toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q) ||
+        p.supplierName.toLowerCase().includes(q) ||
+        p.serialNumbers.some((sn) => sn.toLowerCase().includes(q));
+      if (match) {
+        results.push({
+          id: `prod-${p.id}`,
+          category: 'product',
+          categoryLabel: 'المنتجات والمخزون',
+          title: p.name,
+          subtitle: `${p.brand} (${p.model}) • المخزون: ${p.stockQty} ${p.unit} • البيع: ${formatMoney(p.sellingPrice)}`,
+          badge: p.stockQty <= p.minLimit ? 'نقص مخزون' : `${p.stockQty} ${p.unit}`,
+          tab: 'inventory',
+        });
+      }
+    });
+
+    // 2. Clients
+    clients.forEach((c) => {
+      const match =
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.address.toLowerCase().includes(q) ||
+        c.email.toLowerCase().includes(q);
+      if (match) {
+        results.push({
+          id: `cli-${c.id}`,
+          category: 'client',
+          categoryLabel: 'الزبائن والعملاء',
+          title: c.name,
+          subtitle: `${c.phone} • ${c.address}`,
+          badge: c.balance > 0 ? `ذمة: ${formatMoney(c.balance)}` : 'خالص',
+          tab: 'clients',
+        });
+      }
+    });
+
+    // 3. Projects
+    const statusLabels: Record<Project['status'], string> = {
+      survey: 'معاينة',
+      quotation: 'عرض سعر',
+      active: 'قيد التنفيذ',
+      installed: 'تم التركيب',
+      warranty: 'الضمان',
+    };
+    projects.forEach((proj) => {
+      const match =
+        proj.projectName.toLowerCase().includes(q) ||
+        proj.clientName.toLowerCase().includes(q) ||
+        proj.clientAddress.toLowerCase().includes(q) ||
+        proj.assignedEngineer.toLowerCase().includes(q) ||
+        proj.notes.toLowerCase().includes(q);
+      if (match) {
+        results.push({
+          id: `proj-${proj.id}`,
+          category: 'project',
+          categoryLabel: 'المشاريع والمواقع',
+          title: proj.projectName,
+          subtitle: `العميل: ${proj.clientName} • المهندس: ${proj.assignedEngineer} • القيمة: ${formatMoney(proj.totalContractValue)}`,
+          badge: statusLabels[proj.status],
+          tab: 'projects',
+        });
+      }
+    });
+
+    // 4. Invoices
+    const invStatusLabels: Record<Invoice['status'], string> = {
+      paid: 'مدفوعة',
+      partial: 'مدفوعة جزئياً',
+      unpaid: 'غير مدفوعة',
+    };
+    invoices.forEach((inv) => {
+      const match =
+        inv.invoiceNumber.toLowerCase().includes(q) ||
+        inv.clientName.toLowerCase().includes(q) ||
+        inv.issueDate.toLowerCase().includes(q) ||
+        inv.items.some((it) => it.description.toLowerCase().includes(q));
+      if (match) {
+        results.push({
+          id: `inv-${inv.id}`,
+          category: 'invoice',
+          categoryLabel: 'الفواتير والمبيعات',
+          title: `${inv.invoiceNumber} — ${inv.clientName}`,
+          subtitle: `التاريخ: ${inv.issueDate} • الإجمالي: ${formatMoney(inv.totalAmount)}`,
+          badge: invStatusLabels[inv.status],
+          tab: 'sales',
+        });
+      }
+    });
+
+    return results.slice(0, 16);
+  }, [query, products, clients, projects, invoices, formatMoney]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const handleSelectResult = (item: SearchResultItem) => {
+    onNavigateTab(item.tab);
+    setIsOpen(false);
+    setMobileSearchOpen(false);
+    setQuery('');
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setIsOpen(false);
+      setMobileSearchOpen(false);
+      searchInputRef.current?.blur();
+      return;
+    }
+    if (!searchResults.length) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setIsOpen(true);
+      setActiveIndex((prev) => (prev + 1) % searchResults.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setIsOpen(true);
+      setActiveIndex((prev) => (prev - 1 + searchResults.length) % searchResults.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = searchResults[activeIndex] || searchResults[0];
+      if (target) handleSelectResult(target);
+    }
+  };
+
+  const getCategoryIcon = (category: SearchResultItem['category']) => {
+    switch (category) {
+      case 'product':
+        return <Package className="w-4 h-4 text-amber-400 shrink-0" />;
+      case 'client':
+        return <Users className="w-4 h-4 text-emerald-400 shrink-0" />;
+      case 'project':
+        return <FolderKanban className="w-4 h-4 text-sky-400 shrink-0" />;
+      case 'invoice':
+        return <FileText className="w-4 h-4 text-purple-400 shrink-0" />;
+    }
+  };
 
   const handleBackup = () => {
     const backupData: Record<string, any> = {};
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (key && key.startsWith('rawafid_')) {
-        backupData[key] = JSON.parse(localStorage.getItem(key) || '[]');
+        try {
+          backupData[key] = JSON.parse(localStorage.getItem(key) || '[]');
+        } catch {
+          backupData[key] = localStorage.getItem(key);
+        }
       }
     }
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupData, null, 2));
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute("href", dataStr);
-    downloadAnchor.setAttribute("download", `rawafid_solar_backup_${new Date().toISOString().split('T')[0]}.json`);
+    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute('download', `rawafid_solar_backup_${new Date().toISOString().split('T')[0]}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -47,57 +277,208 @@ export const Navbar: React.FC<NavbarProps> = ({ currentUser, onRoleChange, curre
   const handleRestore = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileReader = new FileReader();
     if (e.target.files && e.target.files[0]) {
-      fileReader.readAsText(e.target.files[0], "UTF-8");
+      fileReader.readAsText(e.target.files[0], 'UTF-8');
       fileReader.onload = (event) => {
         try {
           const parsed = JSON.parse(event.target?.result as string);
-          Object.keys(parsed).forEach(key => {
+          Object.keys(parsed).forEach((key) => {
             if (key.startsWith('rawafid_')) {
-              localStorage.setItem(key, JSON.stringify(parsed[key]));
+              const val = typeof parsed[key] === 'string' ? parsed[key] : JSON.stringify(parsed[key]);
+              localStorage.setItem(key, val);
             }
           });
-          alert('تم استعادة النسخة الاحتياطية بنجاح! سيتم تحديث النظام الآن.');
           window.location.reload();
-        } catch (err) {
-          alert('فشل قراءة الملف. تأكد من أن الملف بصيغة JSON صحيحة.');
+        } catch {
+          // ignore malformed file
         }
       };
     }
   };
 
   return (
-    <header className="bg-slate-900 text-white shadow-md border-b border-amber-500/30 sticky top-0 z-35">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-        
+    <header className="no-print theme-navbar bg-slate-900 text-white shadow-md border-b border-amber-500/30 sticky top-0 z-40 transition-colors duration-200">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
         {/* Company Branding */}
-        <div className="flex items-center space-x-3 space-x-reverse">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 to-amber-300 flex items-center justify-center text-slate-950 shadow-lg shadow-amber-500/20">
-            <Sun className="w-6 h-6 animate-spin-slow" />
+        <div className="flex items-center space-x-3 space-x-reverse min-w-0">
+          <div className="w-11 h-11 rounded-xl bg-white flex items-center justify-center shadow-lg border border-amber-500/40 overflow-hidden p-0.5 shrink-0">
+            {settings.logoDataUrl ? (
+              <img src={settings.logoDataUrl} alt={settings.companyNameAr} className="w-full h-full object-contain" />
+            ) : (
+              <RawafidLogo variant="icon" width={40} height={40} />
+            )}
           </div>
-          <div>
-            <h1 className="font-bold text-lg tracking-wide text-white flex items-center gap-2">
-              شركة الروافد للطاقة الشمسية
-              <span className="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 font-normal">
-                ERP Pro
+          <div className="truncate">
+            <h1 className="font-bold text-base sm:text-lg tracking-wide text-white flex items-center gap-2 truncate">
+              {settings.companyNameAr}
+              <span className="hidden sm:inline-block text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-500/30 font-normal">
+                {settings.officialCurrency} ({currencySymbol})
               </span>
             </h1>
-            <p className="text-xs text-slate-400">نظام إدارة المشاريع، المخازن، والمحاسبة المتكامل</p>
+            <p className="hidden lg:block text-xs text-slate-400 truncate">
+              {settings.locationAr} • {settings.taglineAr}
+            </p>
           </div>
         </div>
 
-        {/* Right side: Themes, Backup, Restore, Role Switcher & User Profile */}
-        <div className="flex items-center space-x-3 space-x-reverse">
-          
-          {/* Theme Switcher */}
-          <div className="hidden lg:flex items-center space-x-1.5 space-x-reverse bg-slate-800/80 px-2.5 py-1.5 rounded-lg border border-slate-700">
-            <Palette className="w-4 h-4 text-amber-400" />
+        {/* Global Search Bar (Desktop inline + Mobile expandable) */}
+        <div
+          ref={searchContainerRef}
+          className={`relative order-3 md:order-2 w-full md:w-auto md:flex-1 md:max-w-md ${
+            mobileSearchOpen ? 'block' : 'hidden md:block'
+          }`}
+        >
+          <div className="relative flex items-center">
+            <Search className="w-4 h-4 text-amber-400 absolute right-3 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onFocus={() => setIsOpen(true)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setIsOpen(true);
+              }}
+              onKeyDown={handleSearchKeyDown}
+              placeholder="بحث شامل: منتج، زبون، مشروع، فاتورة... (Ctrl+K)"
+              aria-label="بحث شامل في النظام"
+              className="w-full bg-slate-950/80 text-white placeholder-slate-400 text-xs rounded-xl pr-9 pl-8 py-2 border border-slate-700 focus:outline-none focus:border-amber-500 transition"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  searchInputRef.current?.focus();
+                }}
+                aria-label="مسح البحث"
+                className="absolute left-2.5 text-slate-400 hover:text-white p-0.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Search Results Dropdown */}
+          {isOpen && query.trim().length > 0 && (
+            <div className="absolute top-full mt-2 right-0 left-0 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden z-50 max-h-[70vh] flex flex-col">
+              <div className="px-3.5 py-2 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+                <span>نتائج البحث الشامل ({searchResults.length})</span>
+                <span className="hidden sm:inline">↑↓ للتنقل • Enter للانتقال</span>
+              </div>
+
+              {searchResults.length > 0 ? (
+                <div className="overflow-y-auto divide-y divide-slate-800/70">
+                  {searchResults.map((item, idx) => {
+                    const isActive = idx === activeIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => handleSelectResult(item)}
+                        className={`w-full text-right px-3.5 py-2.5 flex items-center justify-between gap-3 transition ${
+                          isActive ? 'bg-slate-800/80' : 'hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="mt-0.5 p-1.5 rounded-lg bg-slate-950/80 border border-slate-800">
+                            {getCategoryIcon(item.category)}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-[10px] font-bold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded">
+                                {item.categoryLabel}
+                              </span>
+                              <span className="text-xs font-bold text-white truncate">{item.title}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-400 truncate mt-0.5">{item.subtitle}</p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {item.badge && (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+                              {item.badge}
+                            </span>
+                          )}
+                          <ArrowLeft className="w-3.5 h-3.5 text-amber-400" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="p-6 text-center text-xs text-slate-400">
+                  لا توجد نتائج مطابقة لـ «{query}» في المنتجات أو الزبائن أو المشاريع أو الفواتير.
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right side: Notifications, Settings Shortcut, Mobile Search, Theme Switcher, Backup, Restore */}
+        <div className="flex items-center space-x-2 sm:space-x-2.5 space-x-reverse shrink-0 order-2 md:order-3">
+          {/* Global Notification Center */}
+          <NotificationCenter
+            projects={projects}
+            products={products}
+            tickets={tickets}
+            onNavigateTab={onNavigateTab}
+          />
+
+          {/* Quick Settings Shortcut */}
+          <button
+            type="button"
+            onClick={() => onNavigateTab('settings')}
+            aria-label="إعدادات النظام والعملة"
+            title="إعدادات الشركة والعملة الرسمية (₪)"
+            className="p-2 rounded-xl bg-slate-800/80 text-amber-400 border border-slate-700 hover:bg-slate-700 transition"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          {/* Mobile Search Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setMobileSearchOpen((prev) => !prev);
+              setTimeout(() => searchInputRef.current?.focus(), 20);
+            }}
+            aria-label="فتح البحث الشامل"
+            className="md:hidden p-2 rounded-xl bg-slate-800/80 text-amber-400 border border-slate-700 hover:bg-slate-700 transition"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
+          {/* Interactive Theme Switcher */}
+          <div className="flex items-center gap-2 bg-slate-800/80 px-2.5 py-1.5 rounded-xl border border-slate-700">
+            <Palette className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="hidden xl:flex items-center gap-1.5">
+              {THEME_OPTIONS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => onThemeChange(t.id)}
+                  title={t.label}
+                  className={`w-5 h-5 rounded-full border-2 transition-transform ${
+                    currentTheme === t.id
+                      ? 'scale-115 border-white ring-2 ring-amber-400/60'
+                      : 'border-slate-500/70 opacity-80 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: t.dotColor }}
+                />
+              ))}
+            </div>
             <select
               value={currentTheme}
               onChange={(e) => onThemeChange(e.target.value)}
-              className="bg-slate-900 text-amber-300 text-xs font-medium rounded px-2 py-1 border border-slate-700 focus:outline-none"
+              aria-label="تغيير لون وثيم النظام"
+              className="bg-slate-900 text-amber-300 text-xs font-semibold rounded-lg px-2 py-1 border border-slate-700 focus:outline-none cursor-pointer"
             >
-              {themes.map(t => (
-                <option key={t.id} value={t.id}>{t.label}</option>
+              {THEME_OPTIONS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
               ))}
             </select>
           </div>
@@ -126,39 +507,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentUser, onRoleChange, curre
             accept=".json"
             className="hidden"
           />
-
-          {/* Role Switcher */}
-          <div className="hidden md:flex items-center space-x-2 space-x-reverse bg-slate-800/80 px-3 py-1.5 rounded-lg border border-slate-700">
-            <Shield className="w-4 h-4 text-amber-400" />
-            <span className="text-xs text-slate-300">الصلاحية:</span>
-            <select
-              value={currentUser.role}
-              onChange={(e) => onRoleChange(e.target.value as UserRole)}
-              className="bg-slate-900 text-amber-300 text-xs font-medium rounded px-2 py-1 border border-slate-700 focus:outline-none"
-            >
-              {roles.map((r) => (
-                <option key={r.role} value={r.role}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* User Profile */}
-          <div className="flex items-center space-x-3 space-x-reverse border-r border-slate-800 pr-4">
-            <img
-              src={currentUser.avatar}
-              alt={currentUser.name}
-              className="w-9 h-9 rounded-full object-cover ring-2 ring-amber-500/50"
-            />
-            <div className="hidden lg:block text-right">
-              <p className="text-sm font-medium text-white">{currentUser.name}</p>
-              <p className="text-xs text-amber-400">{currentUser.roleTitle}</p>
-            </div>
-          </div>
-
         </div>
-
       </div>
     </header>
   );

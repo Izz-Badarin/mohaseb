@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { DailySale } from '../types';
 import { initialDailySales } from '../mockData';
-import { FileText, Plus, Calendar, DollarSign, UserCheck, X, CheckCircle2 } from 'lucide-react';
+import { FileText, Plus, Calendar, DollarSign, UserCheck, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface DailySalesViewProps {
   dailySales: DailySale[];
@@ -9,6 +10,7 @@ interface DailySalesViewProps {
 }
 
 export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAddDailySale }) => {
+  const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [newSale, setNewSale] = useState({
@@ -24,9 +26,10 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    const amount = Number(newSale.amount);
-    const subTotal = amount / 1.15;
-    const tax = amount - subTotal;
+    const amountInIls = convertToIls(Number(newSale.amount) || 0);
+    const vatFactor = 1 + (settings.vatRate || 0) / 100;
+    const subTotal = vatFactor > 0 ? amountInIls / vatFactor : amountInIls;
+    const tax = amountInIls - subTotal;
 
     const sale: DailySale = {
       id: `sale-${Date.now()}`,
@@ -34,7 +37,7 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
       invoiceNumber: `INV-2026-00${dailySales.length + 1}`,
       clientName: newSale.clientName,
       projectName: newSale.projectName,
-      amount: amount,
+      amount: amountInIls,
       tax: Number(tax.toFixed(2)),
       paymentMethod: newSale.paymentMethod,
       status: 'paid',
@@ -78,7 +81,7 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
         <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
           <div>
             <span className="text-xs text-slate-400">إجمالي مبيعات الشركة المسجلة</span>
-            <h3 className="text-2xl font-black text-amber-400 font-mono mt-1">${totalSalesAmount.toLocaleString()}</h3>
+            <h3 className="text-2xl font-black text-amber-400 font-mono mt-1">{formatMoney(totalSalesAmount)}</h3>
           </div>
           <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
             <DollarSign className="w-6 h-6" />
@@ -87,8 +90,8 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
 
         <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
           <div>
-            <span className="text-xs text-slate-400">إجمالي ضريبة القيمة المضافة (15%)</span>
-            <h3 className="text-2xl font-black text-emerald-400 font-mono mt-1">${totalTaxAmount.toLocaleString()}</h3>
+            <span className="text-xs text-slate-400">إجمالي ضريبة القيمة المضافة ({settings.vatRate}%)</span>
+            <h3 className="text-2xl font-black text-emerald-400 font-mono mt-1">{formatMoney(totalTaxAmount)}</h3>
           </div>
           <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
             <CheckCircle2 className="w-6 h-6" />
@@ -107,7 +110,7 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
                 <th className="px-5 py-3.5">الزبون والمشروع</th>
                 <th className="px-5 py-3.5">طريقة التحصيل</th>
                 <th className="px-5 py-3.5">مسؤول المبيعات</th>
-                <th className="px-5 py-3.5 text-left">المبلغ الإجمالي ($)</th>
+                <th className="px-5 py-3.5 text-left">المبلغ الإجمالي ({currencySymbol})</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
@@ -130,7 +133,7 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
                     <UserCheck className="w-3.5 h-3.5 text-amber-400" /> {sale.salesRep}
                   </td>
                   <td className="px-5 py-4 text-left text-sm font-bold font-mono text-white">
-                    ${sale.amount.toLocaleString()}
+                    {formatMoney(sale.amount)}
                   </td>
                 </tr>
               ))}
@@ -175,14 +178,20 @@ export const DailySalesView: React.FC<DailySalesViewProps> = ({ dailySales, onAd
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">المبلغ الإجمالي ($)</label>
+                  <label className="block text-slate-300 font-medium mb-1">المبلغ الإجمالي ({currencySymbol})</label>
                   <input
                     type="number"
+                    step="any"
                     required
                     value={newSale.amount}
                     onChange={(e) => setNewSale({ ...newSale, amount: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
                   />
+                  {settings.showPriceWarnings && newSale.amount <= 0 && (
+                    <p className="text-[10px] text-amber-400 mt-1 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" /> تنبيه: المبلغ صفري أو سالب (مسموح بالاستمرار)
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">طريقة التحصيل</label>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { TechnicianPayroll } from '../types';
-import { UserCheck, Plus, DollarSign, Calendar, CheckCircle2, X } from 'lucide-react';
+import { UserCheck, Plus, DollarSign, Calendar, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface PayrollViewProps {
   payrolls: TechnicianPayroll[];
@@ -9,10 +10,11 @@ interface PayrollViewProps {
 }
 
 export const PayrollView: React.FC<PayrollViewProps> = ({ payrolls, onAddPayroll, onToggleStatus }) => {
+  const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [newPay, setNewPay] = useState({
-    technicianName: 'م. خالد الدوسري',
+    technicianName: 'م. مالك حريبات',
     projectName: '',
     amount: 1000,
     status: 'pending' as 'paid' | 'pending'
@@ -27,14 +29,14 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ payrolls, onAddPayroll
       id: `pay-${Date.now()}`,
       technicianName: newPay.technicianName,
       projectName: newPay.projectName,
-      amount: Number(newPay.amount),
+      amount: convertToIls(Number(newPay.amount) || 0),
       date: new Date().toISOString().split('T')[0],
       status: newPay.status
     };
     onAddPayroll(pay);
     setIsModalOpen(false);
     setNewPay({
-      technicianName: 'م. خالد الدوسري',
+      technicianName: 'م. مالك حريبات',
       projectName: '',
       amount: 1000,
       status: 'pending'
@@ -67,7 +69,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ payrolls, onAddPayroll
         <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
           <div>
             <span className="text-xs text-slate-400">إجمالي الأجور المسددة</span>
-            <h3 className="text-2xl font-black text-emerald-400 font-mono mt-1">${totalPayrollPaid.toLocaleString()}</h3>
+            <h3 className="text-2xl font-black text-emerald-400 font-mono mt-1">{formatMoney(totalPayrollPaid)}</h3>
           </div>
           <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
             <CheckCircle2 className="w-6 h-6" />
@@ -77,7 +79,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ payrolls, onAddPayroll
         <div className="bg-slate-900/90 rounded-2xl p-5 border border-slate-800 shadow-lg flex items-center justify-between">
           <div>
             <span className="text-xs text-slate-400">إجمالي الأجور قيد الانتظار (معلقة)</span>
-            <h3 className="text-2xl font-black text-amber-400 font-mono mt-1">${totalPayrollPending.toLocaleString()}</h3>
+            <h3 className="text-2xl font-black text-amber-400 font-mono mt-1">{formatMoney(totalPayrollPending)}</h3>
           </div>
           <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
             <DollarSign className="w-6 h-6" />
@@ -94,7 +96,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ payrolls, onAddPayroll
                 <th className="px-5 py-3.5">التاريخ</th>
                 <th className="px-5 py-3.5">اسم الفني / المقاول</th>
                 <th className="px-5 py-3.5">المشروع المرتبط</th>
-                <th className="px-5 py-3.5">المبلغ ($)</th>
+                <th className="px-5 py-3.5">المبلغ ({currencySymbol})</th>
                 <th className="px-5 py-3.5">حالة السداد</th>
                 <th className="px-5 py-3.5 text-center">إجراء السداد</th>
               </tr>
@@ -107,7 +109,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ payrolls, onAddPayroll
                   </td>
                   <td className="px-5 py-4 text-xs font-bold text-white">{pay.technicianName}</td>
                   <td className="px-5 py-4 text-xs text-slate-300">{pay.projectName}</td>
-                  <td className="px-5 py-4 text-xs font-bold font-mono text-amber-400">${pay.amount.toLocaleString()}</td>
+                  <td className="px-5 py-4 text-xs font-bold font-mono text-amber-400">{formatMoney(pay.amount)}</td>
                   <td className="px-5 py-4 text-xs">
                     <span className={`px-2.5 py-1 rounded-full border text-[11px] font-medium ${
                       pay.status === 'paid' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' : 'bg-amber-500/20 text-amber-400 border-amber-500/30'
@@ -168,14 +170,20 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ payrolls, onAddPayroll
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">المبلغ ($)</label>
+                  <label className="block text-slate-300 font-medium mb-1">المبلغ ({currencySymbol})</label>
                   <input
                     type="number"
+                    step="any"
                     required
                     value={newPay.amount}
                     onChange={(e) => setNewPay({ ...newPay, amount: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
                   />
+                  {settings.showPriceWarnings && newPay.amount <= 0 && (
+                    <p className="text-[10px] text-amber-400 mt-1 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" /> تنبيه: المبلغ المدخل صفر أو سالب
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">حالة السداد</label>

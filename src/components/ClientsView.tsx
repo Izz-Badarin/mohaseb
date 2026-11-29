@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Client, Invoice } from '../types';
-import { Users, Plus, Phone, Mail, MapPin, DollarSign, Edit3, X, FileText, Printer } from 'lucide-react';
+import { Users, Plus, Phone, Mail, MapPin, Edit3, X, FileText, Printer } from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface ClientsViewProps {
   clients: Client[];
@@ -10,6 +11,7 @@ interface ClientsViewProps {
 }
 
 export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onAddClient, onUpdateClient }) => {
+  const { currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [statementClient, setStatementClient] = useState<Client | null>(null);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
@@ -36,7 +38,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
       phone: client.phone,
       email: client.email,
       address: client.address,
-      balance: client.balance,
+      balance: convertFromIls(client.balance),
       clientType: client.clientType
     });
     setIsModalOpen(true);
@@ -44,6 +46,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const balanceIls = convertToIls(Number(formData.balance) || 0);
     if (editingClient) {
       onUpdateClient({
         ...editingClient,
@@ -51,7 +54,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
         phone: formData.phone,
         email: formData.email,
         address: formData.address,
-        balance: Number(formData.balance),
+        balance: balanceIls,
         clientType: formData.clientType
       });
     } else {
@@ -61,7 +64,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
         phone: formData.phone,
         email: formData.email,
         address: formData.address,
-        balance: Number(formData.balance),
+        balance: balanceIls,
         clientType: formData.clientType
       };
       onAddClient(newClient);
@@ -134,8 +137,8 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
                 }`}>
                   <span>حالة الرصيد:</span>
                   <span className="font-bold font-mono text-sm">
-                    {isDebt ? `عليه دين: $${client.balance.toLocaleString()}` :
-                     isCredit ? `له رصيد (دائن): $${Math.abs(client.balance).toLocaleString()}` :
+                    {isDebt ? `عليه دين: ${formatMoney(client.balance)}` :
+                     isCredit ? `له رصيد (دائن): ${formatMoney(Math.abs(client.balance))}` :
                      'الحساب خالص (صفر)'}
                   </span>
                 </div>
@@ -174,7 +177,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
             <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 flex items-center justify-between text-xs">
               <div>
                 <span className="text-slate-400 block">إجمالي الذمم والديون الجارية:</span>
-                <span className="text-lg font-black font-mono text-amber-400">${statementClient.balance.toLocaleString()}</span>
+                <span className="text-lg font-black font-mono text-amber-400">{formatMoney(statementClient.balance)}</span>
               </div>
               <button
                 onClick={() => window.print()}
@@ -194,7 +197,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
                       <th className="p-3">رقم الفاتورة</th>
                       <th className="p-3">التاريخ</th>
                       <th className="p-3">الحالة</th>
-                      <th className="p-3 text-left">المبلغ ($)</th>
+                      <th className="p-3 text-left">المبلغ ({currencySymbol})</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
@@ -208,7 +211,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
                               {inv.status === 'paid' ? 'مدفوعة' : 'معلقة'}
                             </span>
                           </td>
-                          <td className="p-3 text-left font-mono font-bold text-white">${inv.totalAmount.toLocaleString()}</td>
+                          <td className="p-3 text-left font-mono font-bold text-white">{formatMoney(inv.totalAmount)}</td>
                         </tr>
                       ))
                     ) : (
@@ -267,7 +270,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
                     value={formData.phone}
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                    placeholder="+966..."
+                    placeholder="059xxxxxxx"
                   />
                 </div>
                 <div>
@@ -296,13 +299,14 @@ export const ClientsView: React.FC<ClientsViewProps> = ({ clients, invoices, onA
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">الرصيد / الدين ($)</label>
+                  <label className="block text-slate-300 font-medium mb-1">الرصيد / الدين ({currencySymbol})</label>
                   <input
                     type="number"
+                    step="any"
                     required
                     value={formData.balance}
                     onChange={(e) => setFormData({ ...formData, balance: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
                     placeholder="موجب (عليه) أو سالب (له)"
                   />
                   <span className="text-[10px] text-slate-400 mt-0.5 block">الموجب = دين عليه، السالب = رصيد له (دفعة مقدمة).</span>

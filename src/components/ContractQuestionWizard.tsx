@@ -1,0 +1,1335 @@
+import React, { useState, useMemo } from 'react';
+import {
+  Client,
+  ContractCurrencyCode,
+  ContractEquipmentItem,
+  ContractSelectedItem,
+  ContractState,
+  ContractSupplierDirectoryItem,
+  ContractType,
+  ContractWizardTemplate,
+} from '../types';
+import { CONTRACT_CURRENCY_META } from '../mockData';
+import {
+  Sparkles,
+  UserCheck,
+  Home,
+  Building2,
+  Factory,
+  Sprout,
+  Zap,
+  BatteryCharging,
+  Wind,
+  ShieldCheck,
+  CheckCircle2,
+  ArrowLeft,
+  ArrowRight,
+  Lock,
+  Plus,
+  Trash2,
+  BookmarkPlus,
+  LayoutTemplate,
+  CalendarClock,
+  FileCheck2,
+  Target,
+  Layers,
+  AlertTriangle,
+} from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
+
+interface ContractQuestionWizardProps {
+  clients: Client[];
+  catalog: ContractEquipmentItem[];
+  suppliersDirectory: ContractSupplierDirectoryItem[];
+  suggestedContractNumber: string;
+  templates: ContractWizardTemplate[];
+  onSaveTemplate: (template: ContractWizardTemplate) => void;
+  onDeleteTemplate: (templateId: string) => void;
+  onCompleteBuildContract: (builtState: ContractState) => void;
+  onCancel?: () => void;
+}
+
+type SiteCategory = 'residential' | 'commercial' | 'industrial' | 'agricultural';
+type BatteryOption = 'none' | '16kwh' | '32kwh' | '48kwh';
+type MountingSurface = 'concrete_roof' | 'metal_roof' | 'ground' | 'supply_only';
+type PriorityNeed = 'bill_saving' | 'backup_power' | 'off_grid' | 'agricultural_pump';
+
+const PRIORITY_NEED_LABELS: Record<PriorityNeed, string> = {
+  bill_saving: 'تخفيض فاتورة الكهرباء الشهرية',
+  backup_power: 'توفير كهرباء احتياطية عند الانقطاع (Backup)',
+  off_grid: 'تشغيل مستقل بالكامل عن الشبكة (Off-Grid)',
+  agricultural_pump: 'تشغيل مضخات مياه ومعدات زراعية',
+};
+
+const MOUNTING_SURFACE_LABELS: Record<MountingSurface, string> = {
+  concrete_roof: 'سطح باطون مسلح',
+  metal_roof: 'سقف صاج / بركس / قرميد',
+  ground: 'تركيب أرضي (هياكل حديدية)',
+  supply_only: 'توريد معدات بدون تركيب',
+};
+
+const SITE_LABELS: Record<SiteCategory, string> = {
+  residential: 'منزل / فيلا سكنية',
+  commercial: 'محل / شركة تجارية',
+  industrial: 'مصنع / مشغل صناعي',
+  agricultural: 'مزرعة / بئر مياه',
+};
+
+const QUICK_TERM_CHIPS = [
+  'شامل التمديدات والكوابل حتى لوحة القواطع الرئيسية',
+  'يشمل تفعيل وربط تطبيق المراقبة الذكي عبر Wi-Fi مجاناً',
+  'يلتزم الطرف الأول بالفحص والتشغيل التجريبي قبل التسليم النهائي',
+  'تُسلّم الكفالات المصنعية الأصلية عند إتمام الدفعة النهائية',
+];
+
+export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
+  clients,
+  catalog,
+  suppliersDirectory,
+  suggestedContractNumber,
+  templates,
+  onSaveTemplate,
+  onDeleteTemplate,
+  onCompleteBuildContract,
+  onCancel,
+}) => {
+  const { settings } = useAppSettings();
+  const [step, setStep] = useState<number>(1);
+
+  // Card 1: Contract Type & Client
+  const [contractType, setContractType] = useState<ContractType>('turnkey');
+  const [clientName, setClientName] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [clientPhone, setClientPhone] = useState('');
+  const [clientAddress, setClientAddress] = useState(settings.locationAr || 'الخليل - فلسطين');
+  const [contractDate, setContractDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [contractNumber, setContractNumber] = useState(suggestedContractNumber);
+
+  // Card 2: Site & Client Needs
+  const [siteType, setSiteType] = useState<SiteCategory>('residential');
+  const [priorityNeed, setPriorityNeed] = useState<PriorityNeed>('backup_power');
+  const [mountingSurface, setMountingSurface] = useState<MountingSurface>('concrete_roof');
+  const [targetKw, setTargetKw] = useState<number>(12);
+  const [phaseType, setPhaseType] = useState<'1p' | '3p'>('3p');
+
+  // Card 3: Storage, Wind, Protection & Maintenance
+  const [batteryOption, setBatteryOption] = useState<BatteryOption>('32kwh');
+  const [includeWind, setIncludeWind] = useState<boolean>(false);
+  const [includeProtectionAndMounting, setIncludeProtectionAndMounting] = useState<boolean>(true);
+  const [visitsPerYear, setVisitsPerYear] = useState<number>(6);
+
+  // Card 4: Auto-built Items
+  const [selectedItems, setSelectedItems] = useState<ContractSelectedItem[]>([]);
+  const [hasBuiltDraft, setHasBuiltDraft] = useState<boolean>(false);
+  const [extraEqId, setExtraEqId] = useState<string>(catalog[0]?.id || '');
+
+  // Card 5: Pricing, Terms & Template Saving
+  const [currency, setCurrency] = useState<ContractCurrencyCode>(settings.officialCurrency);
+  const [taxMode, setTaxMode] = useState<'inclusive' | 'exclusive'>('inclusive');
+  const [contractTotal, setContractTotal] = useState<number>(38500);
+  const [downPayment, setDownPayment] = useState<number>(20000);
+  const [installmentsCount, setInstallmentsCount] = useState<number>(3);
+  const [copies, setCopies] = useState<number>(2);
+  const [executionDays, setExecutionDays] = useState<number>(10);
+  const [warrantyYears, setWarrantyYears] = useState<number>(5);
+  const [paymentNotes, setPaymentNotes] = useState<string>(
+    'دفعة أولى نقداً عند التوقيع، والباقي بموجب شيكات بنكية شهرية متتالية'
+  );
+  const [customTerms, setCustomTerms] = useState<string>(
+    'شامل التمديدات والكوابل حتى لوحة القواطع الرئيسية وتفعيل تطبيق المراقبة الذكي عبر Wi-Fi.'
+  );
+
+  // Save-as-Template state
+  const [templateName, setTemplateName] = useState('');
+  const [templateDesc, setTemplateDesc] = useState('');
+  const [templateFeedback, setTemplateFeedback] = useState<string | null>(null);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+
+  const getSupplierLabel = (supId: string, fallbackName: string) => {
+    const dir = suppliersDirectory.find((s) => s.id === supId);
+    if (!dir) return fallbackName;
+    if (dir.companyName && dir.contactPerson) {
+      return `${dir.companyName} (${dir.contactPerson})`;
+    }
+    return dir.companyName || dir.name || fallbackName;
+  };
+
+  const calculatePriceFromItems = (items: ContractSelectedItem[]) => {
+    let estimatedCost = 0;
+    items.forEach((item) => {
+      const eq = catalog.find((c) => c.id === item.eqId);
+      const sup = eq?.suppliers.find((s) => s.supplierId === item.supplierId) || eq?.suppliers[0];
+      if (sup) estimatedCost += (Number(sup.cost) || 0) * item.qty;
+    });
+    const suggestedSelling = Math.round((estimatedCost * 1.25) / 100) * 100;
+    return suggestedSelling > 0 ? suggestedSelling : 15000;
+  };
+
+  // Auto-build system equipment from answers in Cards 1-3
+  const autoGenerateSystem = (preservePrice = false) => {
+    const built: ContractSelectedItem[] = [];
+
+    // 1. Inverter(s)
+    const inverterEq =
+      catalog.find((c) => c.powerType === 'inverter_kw') || catalog.find((c) => c.category.includes('عواكس'));
+    if (inverterEq) {
+      const invPower = Math.max(1, Number(inverterEq.power) || 12);
+      const invQty = Math.max(1, Math.ceil(targetKw / invPower));
+      built.push({
+        eqId: inverterEq.id,
+        qty: invQty,
+        supplierId: inverterEq.suppliers[0]?.supplierId || '',
+      });
+    }
+
+    // 2. Solar Panels
+    const panelEq =
+      catalog.find((c) => c.powerType === 'solar_w') || catalog.find((c) => c.category.includes('ألواح'));
+    if (panelEq) {
+      const panelW = Math.max(100, Number(panelEq.power) || 720);
+      const panelQty = Math.max(4, Math.ceil((targetKw * 1000) / panelW));
+      built.push({
+        eqId: panelEq.id,
+        qty: panelQty,
+        supplierId: panelEq.suppliers[0]?.supplierId || '',
+      });
+    }
+
+    // 3. Batteries
+    if (batteryOption !== 'none') {
+      const batEq = catalog.find((c) => c.category.includes('بطاريات'));
+      if (batEq) {
+        const batQty = batteryOption === '16kwh' ? 1 : batteryOption === '32kwh' ? 2 : 3;
+        built.push({
+          eqId: batEq.id,
+          qty: batQty,
+          supplierId: batEq.suppliers[0]?.supplierId || '',
+        });
+      }
+    }
+
+    // 4. Wind Turbine + Controller
+    if (includeWind) {
+      const windEq = catalog.find((c) => c.powerType === 'wind_kw');
+      if (windEq) {
+        built.push({
+          eqId: windEq.id,
+          qty: 1,
+          supplierId: windEq.suppliers[0]?.supplierId || '',
+        });
+      }
+      const windCtrl = catalog.find(
+        (c) => c.id === 'eq-wind-controller' || (c.category.includes('الرياح') && c.powerType === 'none')
+      );
+      if (windCtrl) {
+        built.push({
+          eqId: windCtrl.id,
+          qty: 1,
+          supplierId: windCtrl.suppliers[0]?.supplierId || '',
+        });
+      }
+    }
+
+    // 5. Protection & Mounting
+    if (includeProtectionAndMounting) {
+      const protItems = catalog.filter(
+        (c) =>
+          c.category.includes('قواطع') ||
+          (mountingSurface !== 'supply_only' && c.category.includes('هياكل'))
+      );
+      protItems.forEach((pItem) => {
+        built.push({
+          eqId: pItem.id,
+          qty: 1,
+          supplierId: pItem.suppliers[0]?.supplierId || '',
+        });
+      });
+    }
+
+    setSelectedItems(built);
+    setHasBuiltDraft(true);
+
+    if (!preservePrice) {
+      const finalTotal = calculatePriceFromItems(built);
+      setContractTotal(finalTotal);
+      setDownPayment(Math.round((finalTotal * 0.5) / 100) * 100);
+    }
+  };
+
+  // Apply a saved template to the wizard
+  const handleApplyTemplate = (tpl: ContractWizardTemplate) => {
+    setContractType(tpl.contractType);
+    setSiteType(tpl.siteType);
+    setTargetKw(tpl.targetKw);
+    setPhaseType(tpl.phaseType);
+    setBatteryOption(tpl.batteryOption);
+    setIncludeWind(tpl.includeWind);
+    setIncludeProtectionAndMounting(tpl.includeProtectionAndMounting);
+    setMountingSurface(tpl.mountingSurface);
+    setPriorityNeed(tpl.priorityNeed);
+    setCurrency(tpl.currency);
+    setTaxMode(tpl.taxMode);
+    setInstallmentsCount(tpl.installmentsCount);
+    setExecutionDays(tpl.executionDays);
+    setWarrantyYears(tpl.warrantyYears);
+    setPaymentNotes(tpl.paymentNotes);
+    setCustomTerms(tpl.customTerms);
+    setActiveTemplateId(tpl.id);
+
+    if (tpl.selectedItems && tpl.selectedItems.length > 0) {
+      const validItems = tpl.selectedItems.filter((it) => catalog.some((c) => c.id === it.eqId));
+      if (validItems.length > 0) {
+        setSelectedItems(validItems);
+        setHasBuiltDraft(true);
+        const finalTotal = calculatePriceFromItems(validItems);
+        setContractTotal(finalTotal);
+        setDownPayment(Math.round(((finalTotal * (tpl.downPaymentPercent || 50)) / 100) / 100) * 100);
+      } else {
+        autoGenerateSystem(false);
+      }
+    } else {
+      autoGenerateSystem(false);
+    }
+
+    setTemplateFeedback(`تم تطبيق القالب "${tpl.name}" بنجاح — أدخل بيانات الزبون أو راجع الخطوات.`);
+    setTimeout(() => setTemplateFeedback(null), 4500);
+  };
+
+  const handleSaveCurrentAsTemplate = () => {
+    const cleanName = templateName.trim();
+    if (!cleanName) {
+      setTemplateFeedback('يرجى كتابة اسم للقالب قبل الحفظ.');
+      setTimeout(() => setTemplateFeedback(null), 3500);
+      return;
+    }
+
+    const downPct =
+      contractTotal > 0 ? Math.min(100, Math.max(0, Math.round((downPayment / contractTotal) * 100))) : 50;
+
+    const newTemplate: ContractWizardTemplate = {
+      id: `tpl-${Date.now()}`,
+      name: cleanName,
+      description:
+        templateDesc.trim() ||
+        `${SITE_LABELS[siteType]} • ${targetKw}kW (${phaseType === '3p' ? '3 فاز' : '1 فاز'}) • ${
+          batteryOption === 'none' ? 'بدون بطاريات' : `بطاريات ${batteryOption}`
+        }`,
+      createdAt: new Date().toISOString(),
+      isBuiltIn: false,
+      contractType,
+      siteType,
+      targetKw,
+      phaseType,
+      batteryOption,
+      includeWind,
+      includeProtectionAndMounting,
+      mountingSurface,
+      priorityNeed,
+      currency,
+      taxMode,
+      downPaymentPercent: downPct,
+      installmentsCount,
+      executionDays,
+      warrantyYears,
+      paymentNotes,
+      customTerms,
+      selectedItems,
+    };
+
+    onSaveTemplate(newTemplate);
+    setActiveTemplateId(newTemplate.id);
+    setTemplateName('');
+    setTemplateDesc('');
+    setTemplateFeedback(`تم حفظ القالب "${cleanName}" للاستخدام المستقبلي بنجاح!`);
+    setTimeout(() => setTemplateFeedback(null), 4500);
+  };
+
+  const costMetrics = useMemo(() => {
+    let cashCost = 0;
+    let chequeOrCreditCost = 0;
+    let inverterKw = 0;
+    let solarWatts = 0;
+    let windKw = 0;
+
+    selectedItems.forEach((item) => {
+      const eq = catalog.find((c) => c.id === item.eqId);
+      if (!eq) return;
+      const qty = Number(item.qty) || 0;
+      if (eq.powerType === 'inverter_kw') inverterKw += (Number(eq.power) || 0) * qty;
+      if (eq.powerType === 'solar_w') solarWatts += (Number(eq.power) || 0) * qty;
+      if (eq.powerType === 'wind_kw') windKw += (Number(eq.power) || 0) * qty;
+
+      const sup = eq.suppliers.find((s) => s.supplierId === item.supplierId) || eq.suppliers[0];
+      if (sup) {
+        const line = (Number(sup.cost) || 0) * qty;
+        if (sup.term === 'cash') cashCost += line;
+        else chequeOrCreditCost += line;
+      }
+    });
+
+    const totalCost = cashCost + chequeOrCreditCost;
+    const profit = (Number(contractTotal) || 0) - totalCost;
+    return {
+      cashCost,
+      chequeOrCreditCost,
+      totalCost,
+      profit,
+      inverterKw,
+      solarKwp: solarWatts / 1000,
+      windKw,
+    };
+  }, [selectedItems, catalog, contractTotal]);
+
+  const handleNextStep = () => {
+    if (step === 3 && !hasBuiltDraft) {
+      autoGenerateSystem(false);
+    }
+    setStep((prev) => Math.min(5, prev + 1));
+  };
+
+  const handleSelectClient = (id: string) => {
+    const found = clients.find((c) => c.id === id);
+    if (!found) return;
+    setClientName(found.name);
+    setClientPhone(found.phone);
+    setClientAddress(found.address);
+  };
+
+  const handleFinishAndBuild = (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalItems = selectedItems.length > 0 ? selectedItems : [];
+    const needsSummary = `${SITE_LABELS[siteType]} • الهدف: ${PRIORITY_NEED_LABELS[priorityNeed]} • التثبيت: ${MOUNTING_SURFACE_LABELS[mountingSurface]} (${phaseType === '3p' ? '3 فاز' : '1 فاز'})`;
+
+    const builtState: ContractState = {
+      contractType,
+      currency,
+      copies,
+      contractNumber: contractNumber.trim() || suggestedContractNumber,
+      contractDate,
+      signingLocation: 'الخليل - فلسطين',
+      clientName: clientName.trim() || 'عميل جديد',
+      clientId: clientId.trim() || '—',
+      clientPhone: clientPhone.trim() || '0590000000',
+      clientAddress: clientAddress.trim() || 'الخليل - فلسطين',
+      visitsPerYear,
+      maintStart: contractDate,
+      maintEnd: `${Number(contractDate.slice(0, 4)) + 1}${contractDate.slice(4)}`,
+      maintRenew: `${Number(contractDate.slice(0, 4)) + 1}-11-01`,
+      contractTotal: Number(contractTotal) || 0,
+      taxMode,
+      downPayment: Number(downPayment) || 0,
+      installmentsCount: Math.max(0, Number(installmentsCount) || 0),
+      paymentNotes: `${paymentNotes}`,
+      executionDays: Math.max(1, Number(executionDays) || 10),
+      warrantySummary: `ضمان شامل على الأعمال والتشغيل لمدة (${warrantyYears}) سنوات، إضافة للكفالات المصنعية الموضحة بملحق (1).`,
+      customTerms: customTerms.trim(),
+      clientNeedsSummary: needsSummary,
+      selectedItems: finalItems,
+    };
+    onCompleteBuildContract(builtState);
+  };
+
+  const stepsMeta = [
+    { num: 1, title: 'العميل ونوع العقد' },
+    { num: 2, title: 'احتياجات العميل والموقع' },
+    { num: 3, title: 'البطاريات والرياح' },
+    { num: 4, title: 'بناء النظام والموردين' },
+    { num: 5, title: 'الشروط والتسعير والقالب' },
+  ];
+
+  const sym = CONTRACT_CURRENCY_META[currency].symbol;
+
+  return (
+    <div className="bg-slate-900/95 rounded-2xl border border-amber-500/30 p-5 sm:p-6 shadow-2xl space-y-6">
+      {/* Wizard Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div>
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 mb-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            معالج العقود التفاعلي (Contract Wizard & Templates)
+          </span>
+          <h3 className="text-lg sm:text-xl font-black text-white">
+            أجب عن الأسئلة لتوليد العقد تلقائياً — مع إمكانية حفظ الإعدادات كقوالب جاهزة
+          </h3>
+        </div>
+        {onCancel && (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs font-bold self-start sm:self-auto"
+          >
+            العودة لمحرر العقد
+          </button>
+        )}
+      </div>
+
+      {/* Saved Templates Quick Loader Bar */}
+      <div className="bg-slate-950/75 border border-slate-800 rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-400">
+            <LayoutTemplate className="w-4 h-4" />
+            <span>قوالب العقود المحفوظة (انقر على أي قالب لتعبئة الأسئلة والنظام فوراً):</span>
+          </div>
+          <span className="text-[11px] text-slate-400">{templates.length} قوالب متوفرة</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {templates.map((tpl) => {
+            const isSelected = activeTemplateId === tpl.id;
+            return (
+              <div
+                key={tpl.id}
+                className={`rounded-xl border p-3 transition flex items-start justify-between gap-2 ${
+                  isSelected
+                    ? 'bg-amber-500/15 border-amber-500 shadow'
+                    : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleApplyTemplate(tpl)}
+                  className="text-right flex-1 space-y-1"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-black text-white">{tpl.name}</span>
+                    {tpl.isBuiltIn ? (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">قياسي</span>
+                    ) : (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">محفوظ</span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-snug line-clamp-2">{tpl.description}</p>
+                </button>
+                {!tpl.isBuiltIn && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteTemplate(tpl.id)}
+                    className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/15 shrink-0"
+                    title="حذف القالب"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {templateFeedback && (
+          <div className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{templateFeedback}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Step Indicator */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        {stepsMeta.map((s) => {
+          const isCurrent = step === s.num;
+          const isDone = step > s.num;
+          return (
+            <button
+              key={s.num}
+              type="button"
+              onClick={() => {
+                if (s.num === 4 && !hasBuiltDraft) autoGenerateSystem(false);
+                setStep(s.num);
+              }}
+              className={`p-2.5 rounded-xl border text-right transition flex items-center gap-2 ${
+                isCurrent
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 font-black shadow-lg'
+                  : isDone
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 font-bold'
+                  : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              <span
+                className={`w-6 h-6 rounded-full text-xs flex items-center justify-center shrink-0 font-mono ${
+                  isCurrent
+                    ? 'bg-slate-950 text-amber-400'
+                    : isDone
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {isDone ? '✓' : s.num}
+              </span>
+              <span className="text-[11px] leading-tight">{s.title}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <form onSubmit={handleFinishAndBuild} className="space-y-6">
+        {/* STEP 1: Client & Contract Type */}
+        {step === 1 && (
+          <div className="space-y-5">
+            <div>
+              <h4 className="text-sm font-bold text-amber-400 mb-3">1. ما نوع العقد المطلوب لهذا الزبون؟</h4>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {[
+                  {
+                    id: 'turnkey' as ContractType,
+                    title: 'عقد توريد وتركيب وتشغيل شامل',
+                    desc: 'شامل المعدات، التركيب، البرمجة، المتابعة 3 شهور، وملحق المواصفات (12 مادة).',
+                  },
+                  {
+                    id: 'supply' as ContractType,
+                    title: 'عقد شراء وتوريد معدات فقط',
+                    desc: 'بيع وتوريد المعدات مع احتفاظ البائع بالملكية حتى تمام السداد (8 مواد قانونية).',
+                  },
+                  {
+                    id: 'maintenance' as ContractType,
+                    title: 'عقد صيانة دورية ووقائية',
+                    desc: 'زيارات فحص مجدولة، Check List، وتحديث برمجيات العاكس والبطاريات.',
+                  },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setContractType(opt.id)}
+                    className={`p-4 rounded-2xl border-2 text-right transition space-y-1.5 ${
+                      contractType === opt.id
+                        ? 'bg-amber-500/15 border-amber-500 text-white shadow-lg'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-black">{opt.title}</span>
+                      {contractType === opt.id && <CheckCircle2 className="w-5 h-5 text-amber-400 shrink-0" />}
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">{opt.desc}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-amber-400" />
+                  بيانات العميل ورقم العقد
+                </h4>
+                {clients.length > 0 && (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => handleSelectClient(e.target.value)}
+                    className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-amber-300 font-semibold"
+                  >
+                    <option value="" disabled>
+                      اختيار عميل مسجل مسبقاً...
+                    </option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.phone})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">اسم الزبون / الشركة *</label>
+                  <input
+                    type="text"
+                    required
+                    value={clientName}
+                    onChange={(e) => setClientName(e.target.value)}
+                    placeholder="أدخل اسم الزبون..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">رقم الهاتف</label>
+                  <input
+                    type="text"
+                    value={clientPhone}
+                    onChange={(e) => setClientPhone(e.target.value)}
+                    placeholder="059xxxxxxx"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">رقم الهوية / التسجيل</label>
+                  <input
+                    type="text"
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                    placeholder="904xxxxxx"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">عنوان الموقع</label>
+                  <input
+                    type="text"
+                    value={clientAddress}
+                    onChange={(e) => setClientAddress(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">رقم العقد</label>
+                  <input
+                    type="text"
+                    value={contractNumber}
+                    onChange={(e) => setContractNumber(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-semibold mb-1">تاريخ العقد</label>
+                  <input
+                    type="date"
+                    value={contractDate}
+                    onChange={(e) => setContractDate(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 2: Site, Client Needs & Power Requirement */}
+        {step === 2 && (
+          <div className="space-y-5">
+            <div>
+              <h4 className="text-sm font-bold text-amber-400 mb-3">2. ما طبيعة موقع التركيب؟</h4>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  { id: 'residential' as SiteCategory, label: 'منزل / فيلا سكنية', icon: Home },
+                  { id: 'commercial' as SiteCategory, label: 'محل / شركة تجارية', icon: Building2 },
+                  { id: 'industrial' as SiteCategory, label: 'مصنع / مشغل صناعي', icon: Factory },
+                  { id: 'agricultural' as SiteCategory, label: 'مزرعة / بئر مياه', icon: Sprout },
+                ].map((opt) => {
+                  const Icon = opt.icon;
+                  const active = siteType === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSiteType(opt.id)}
+                      className={`p-4 rounded-2xl border-2 text-center space-y-2 transition ${
+                        active
+                          ? 'bg-amber-500/15 border-amber-500 text-white shadow-lg'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <Icon className={`w-7 h-7 mx-auto ${active ? 'text-amber-400' : 'text-slate-400'}`} />
+                      <div className="text-xs font-bold">{opt.label}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div>
+                <h4 className="text-sm font-bold text-amber-400 mb-2.5 flex items-center gap-2">
+                  <Target className="w-4 h-4" />
+                  3. ما الاحتياج الرئيسي للعميل من المنظومة؟
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(Object.keys(PRIORITY_NEED_LABELS) as PriorityNeed[]).map((needKey) => (
+                    <button
+                      key={needKey}
+                      type="button"
+                      onClick={() => {
+                        setPriorityNeed(needKey);
+                        if (needKey === 'off_grid' && batteryOption === 'none') {
+                          setBatteryOption('32kwh');
+                        }
+                      }}
+                      className={`p-3 rounded-xl border-2 text-right text-xs font-bold transition ${
+                        priorityNeed === needKey
+                          ? 'bg-amber-500/15 border-amber-500 text-white'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      {PRIORITY_NEED_LABELS[needKey]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <h4 className="text-sm font-bold text-amber-400 mb-2.5 flex items-center gap-2">
+                  <Layers className="w-4 h-4" />
+                  4. ما طبيعة السطح أو موقع تثبيت الألواح؟
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(Object.keys(MOUNTING_SURFACE_LABELS) as MountingSurface[]).map((surfKey) => (
+                    <button
+                      key={surfKey}
+                      type="button"
+                      onClick={() => setMountingSurface(surfKey)}
+                      className={`p-3 rounded-xl border-2 text-right text-xs font-bold transition ${
+                        mountingSurface === surfKey
+                          ? 'bg-amber-500/15 border-amber-500 text-white'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      {MOUNTING_SURFACE_LABELS[surfKey]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="text-sm font-bold text-amber-400 mb-3">5. ما القدرة المطلوبة للنظام (kW)؟</h4>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+                {[
+                  { kw: 6, title: 'نظام 6 kW', sub: 'استهلاك منزلي خفيف (~25 kWh/يوم)' },
+                  { kw: 12, title: 'نظام 12 kW', sub: 'منزل كبير / فيلا (~45 kWh/يوم)' },
+                  { kw: 24, title: 'نظام 24 kW', sub: 'تجاري / ورشة (~90 kWh/يوم)' },
+                  { kw: 36, title: 'نظام 36+ kW', sub: 'صناعي / مزرعة كبيرة (~140 kWh/يوم)' },
+                ].map((preset) => (
+                  <button
+                    key={preset.kw}
+                    type="button"
+                    onClick={() => setTargetKw(preset.kw)}
+                    className={`p-3.5 rounded-2xl border-2 text-right transition ${
+                      targetKw === preset.kw
+                        ? 'bg-amber-500/15 border-amber-500 text-white'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="text-sm font-black text-amber-400">{preset.title}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">{preset.sub}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-4 text-xs">
+                <div className="flex items-center gap-3">
+                  <Zap className="w-4 h-4 text-amber-400" />
+                  <span className="text-slate-300 font-semibold">تحديد قدرة مخصصة (kW — حر):</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={targetKw}
+                    onChange={(e) => setTargetKw(Number(e.target.value))}
+                    className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono text-center"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-400 font-semibold">نوع الكهرباء:</span>
+                  <button
+                    type="button"
+                    onClick={() => setPhaseType('1p')}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                      phaseType === '1p' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    1 فاز
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPhaseType('3p')}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                      phaseType === '3p' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    3 فاز
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 3: Batteries, Wind & Protection */}
+        {step === 3 && (
+          <div className="space-y-5">
+            <div>
+              <h4 className="text-sm font-bold text-amber-400 mb-3 flex items-center gap-2">
+                <BatteryCharging className="w-4 h-4" />
+                6. هل يحتاج الزبون إلى بطاريات لتخزين الطاقة ليلاً؟
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  { id: 'none' as BatteryOption, title: 'بدون بطاريات', desc: 'ربط شبكة نهاري فقط (On-Grid)' },
+                  { id: '16kwh' as BatteryOption, title: 'بطارية 16 kWh', desc: 'بطارية ليثيوم Deye SE-F16 واحدة' },
+                  { id: '32kwh' as BatteryOption, title: 'بطاريتين 32 kWh', desc: 'تخزين قياسي للمنازل والشركات' },
+                  { id: '48kwh' as BatteryOption, title: '3 بطاريات 48 kWh', desc: 'تخزين عالي واستقلالية طويلة' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setBatteryOption(opt.id)}
+                    className={`p-4 rounded-2xl border-2 text-right transition ${
+                      batteryOption === opt.id
+                        ? 'bg-amber-500/15 border-amber-500 text-white'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="text-sm font-black">{opt.title}</div>
+                    <div className="text-[11px] text-slate-400 mt-1">{opt.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2">
+                  <Wind className="w-4 h-4" />
+                  7. هل يضاف توربين طاقة رياح هجين للمشروع؟
+                </h4>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setIncludeWind(false)}
+                    className={`p-3.5 rounded-xl border-2 text-right transition ${
+                      !includeWind
+                        ? 'bg-amber-500/15 border-amber-500 text-white'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">طاقة شمسية فقط</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">بدون توربين رياح</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIncludeWind(true)}
+                    className={`p-3.5 rounded-xl border-2 text-right transition ${
+                      includeWind
+                        ? 'bg-amber-500/15 border-amber-500 text-white'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">نعم، نظام هجين (شمس + رياح)</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">إضافة توربين 3 kW + منظم شحن</div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4" />
+                  8. هل يشمل العرض منظومة الحماية والهياكل؟
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setIncludeProtectionAndMounting((prev) => !prev)}
+                  className={`w-full p-4 rounded-xl border-2 text-right transition flex items-center justify-between ${
+                    includeProtectionAndMounting
+                      ? 'bg-emerald-500/15 border-emerald-500 text-white'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <div>
+                    <div className="text-xs font-bold">
+                      {includeProtectionAndMounting
+                        ? 'نعم — شامل قواطع DC/AC، مانع الصواعق، ATS، والهياكل المجلفنة'
+                        : 'لا — استثناء القواطع والهياكل من العقد'}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">انقر للتبديل</div>
+                  </div>
+                  <CheckCircle2
+                    className={`w-5 h-5 shrink-0 ${
+                      includeProtectionAndMounting ? 'text-emerald-400' : 'text-slate-600'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {contractType === 'maintenance' && (
+              <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <span className="font-bold text-amber-300">عدد زيارات الصيانة الدورية السنوية المشمولة بالعقد:</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={visitsPerYear}
+                  onChange={(e) => setVisitsPerYear(Number(e.target.value))}
+                  className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-white text-center font-mono"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* STEP 4: Auto-Built System & Suppliers Selection */}
+        {step === 4 && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-amber-400">
+                  النظام المقترح المبني تلقائياً بناءً على إجاباتك ({selectedItems.length} بنود)
+                </h4>
+                <p className="text-xs text-slate-400">
+                  القدرة الناتجة: عاكس {costMetrics.inverterKw.toFixed(1)} kW • ألواح {costMetrics.solarKwp.toFixed(2)} kWp • رياح{' '}
+                  {costMetrics.windKw.toFixed(1)} kW
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => autoGenerateSystem(false)}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 text-xs font-bold border border-amber-500/30"
+              >
+                إعادة حساب النظام من الإجابات
+              </button>
+            </div>
+
+            <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+              {selectedItems.map((item, idx) => {
+                const eq = catalog.find((c) => c.id === item.eqId);
+                if (!eq) return null;
+                const activeSup = eq.suppliers.find((s) => s.supplierId === item.supplierId) || eq.suppliers[0];
+                return (
+                  <div
+                    key={`${item.eqId}-${idx}`}
+                    className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 font-bold">
+                          {eq.category}
+                        </span>
+                        <span className="font-bold text-white truncate">{eq.name}</span>
+                      </div>
+                      {activeSup && (
+                        <div className="text-[11px] text-slate-400 mt-1">
+                          التكلفة للوحدة: <strong className="text-white">{activeSup.cost} {sym}</strong> •{' '}
+                          <span className={activeSup.term === 'cash' ? 'text-red-400 font-bold' : 'text-emerald-400 font-bold'}>
+                            {activeSup.term === 'cash'
+                              ? 'كاش فقط'
+                              : activeSup.term === 'cheque'
+                              ? `يقبل شيكات (${activeSup.days} يوم)`
+                              : `آجل (${activeSup.days} يوم)`}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <label className="text-slate-400">الكمية:</label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={item.qty}
+                        onChange={(e) => {
+                          const qty = Number(e.target.value);
+                          setSelectedItems((prev) =>
+                            prev.map((it) => (it.eqId === item.eqId ? { ...it, qty } : it))
+                          );
+                        }}
+                        className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-center font-mono"
+                      />
+                      <select
+                        value={item.supplierId}
+                        onChange={(e) => {
+                          const supplierId = e.target.value;
+                          setSelectedItems((prev) =>
+                            prev.map((it) => (it.eqId === item.eqId ? { ...it, supplierId } : it))
+                          );
+                        }}
+                        className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white text-[11px] max-w-[230px]"
+                      >
+                        {eq.suppliers.map((s) => (
+                          <option key={s.supplierId} value={s.supplierId}>
+                            {getSupplierLabel(s.supplierId, s.name)} — {s.cost} {sym} ({s.term === 'cash' ? 'كاش' : `شيك ${s.days}ي`})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedItems((prev) => prev.filter((it) => it.eqId !== item.eqId))
+                        }
+                        className="p-1.5 rounded-lg bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                        title="حذف البند"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Add extra item manually */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800 text-xs">
+              <select
+                value={extraEqId}
+                onChange={(e) => setExtraEqId(e.target.value)}
+                className="flex-1 min-w-[220px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+              >
+                {catalog.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.category}: {c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  const eq = catalog.find((c) => c.id === extraEqId);
+                  if (!eq) return;
+                  setSelectedItems((prev) => {
+                    if (prev.some((i) => i.eqId === eq.id)) {
+                      return prev.map((i) => (i.eqId === eq.id ? { ...i, qty: i.qty + 1 } : i));
+                    }
+                    return [...prev, { eqId: eq.id, qty: 1, supplierId: eq.suppliers[0]?.supplierId || '' }];
+                  });
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 font-bold flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                إضافة بند إضافي
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 5: Terms, Pricing & Save-as-Template */}
+        {step === 5 && (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {/* Pricing & Legal Terms */}
+              <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
+                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                  <FileCheck2 className="w-4 h-4 text-amber-400" />
+                  السعر والشروط التعاقدية والتنفيذ
+                </h4>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">العملة المعتمدة</label>
+                    <select
+                      value={currency}
+                      onChange={(e) => setCurrency(e.target.value as ContractCurrencyCode)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    >
+                      <option value="ILS">شيكل إسرائيلي (₪)</option>
+                      <option value="USD">دولار أمريكي ($)</option>
+                      <option value="JOD">دينار أردني (د.أ)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">حالة الضريبة</label>
+                    <select
+                      value={taxMode}
+                      onChange={(e) => setTaxMode(e.target.value as 'inclusive' | 'exclusive')}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    >
+                      <option value="inclusive">شامل ضريبة القيمة المضافة</option>
+                      <option value="exclusive">غير شامل (يضاف 16%)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">المبلغ الإجمالي للعقد ({sym})</label>
+                    <input
+                      type="number"
+                      required
+                      value={contractTotal}
+                      onChange={(e) => setContractTotal(Number(e.target.value) || 0)}
+                      className="w-full bg-slate-900 border border-amber-500/40 rounded-xl px-3 py-2 text-amber-400 font-black font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">الدفعة الأولى ({sym})</label>
+                    <input
+                      type="number"
+                      value={downPayment}
+                      onChange={(e) => setDownPayment(Number(e.target.value) || 0)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                      <label className="block text-slate-300 font-semibold mb-1">عدد الأقساط المتبقية</label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={installmentsCount}
+                      onChange={(e) => setInstallmentsCount(Number(e.target.value))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">عدد نسخ الطباعة</label>
+                    <select
+                      value={copies}
+                      onChange={(e) => setCopies(Number(e.target.value))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    >
+                      <option value={2}>نسختين أصليتين (للشركة والعميل)</option>
+                      <option value={1}>نسخة واحدة</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1 flex items-center gap-1">
+                      <CalendarClock className="w-3.5 h-3.5 text-amber-400" />
+                      مدة التنفيذ والتسليم (أيام)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={executionDays}
+                      onChange={(e) => setExecutionDays(Number(e.target.value))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">ضمان التركيب والتشغيل (سنوات)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={warrantyYears}
+                      onChange={(e) => setWarrantyYears(Number(e.target.value))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                    />
+                  </div>
+                  {settings.showPriceWarnings && (contractTotal < costMetrics.totalCost || contractTotal <= 0) && (
+                    <div className="col-span-2 p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 flex items-center gap-1.5 text-[11px] font-bold">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        تنبيه تسعير: قيمة العقد الإجمالية ({contractTotal.toLocaleString()} {sym}) أقل من التكلفة أو تساوي صفراً!
+                      </span>
+                    </div>
+                  )}
+                  <div className="col-span-2">
+                    <label className="block text-slate-300 font-semibold mb-1">ملاحظات آلية السداد</label>
+                    <input
+                      type="text"
+                      value={paymentNotes}
+                      onChange={(e) => setPaymentNotes(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    />
+                  </div>
+                  <div className="col-span-2 space-y-1.5">
+                    <label className="block text-slate-300 font-semibold">شروط وبنود خاصة تضاف لوثيقة العقد</label>
+                    <textarea
+                      rows={2}
+                      value={customTerms}
+                      onChange={(e) => setCustomTerms(e.target.value)}
+                      placeholder="أضف أي شروط أو التزامات إضافية..."
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {QUICK_TERM_CHIPS.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() =>
+                            setCustomTerms((prev) => (prev.includes(chip) ? prev : prev ? `${prev}\n• ${chip}` : `• ${chip}`))
+                          }
+                          className="text-[10px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                        >
+                          + {chip}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Financial Liquidity + Save as Reusable Template Box */}
+              <div className="space-y-4">
+                <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-4 space-y-2.5 text-xs">
+                  <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2">
+                    <Lock className="w-4 h-4" />
+                    ملخص التكلفة والسيولة (سري للإدارة)
+                  </h4>
+                  <div className="flex justify-between py-1.5 border-b border-slate-800 text-slate-300">
+                    <span>مشتريات كاش فقط من الموردين:</span>
+                    <strong className="text-red-400 font-mono">{costMetrics.cashCost.toLocaleString()} {sym}</strong>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-slate-800 text-slate-300">
+                    <span>مشتريات بشيكات / آجل من الموردين:</span>
+                    <strong className="text-emerald-400 font-mono">{costMetrics.chequeOrCreditCost.toLocaleString()} {sym}</strong>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-slate-800 text-slate-300">
+                    <span>إجمالي تكلفة البضائع:</span>
+                    <strong className="text-white font-mono">{costMetrics.totalCost.toLocaleString()} {sym}</strong>
+                  </div>
+                  <div className="flex justify-between pt-1 text-sm font-black text-emerald-400">
+                    <span>صافي الربح المتوقع:</span>
+                    <span className="font-mono">{costMetrics.profit.toLocaleString()} {sym}</span>
+                  </div>
+                </div>
+
+                {/* Save as Template Card */}
+                <div className="bg-slate-950/75 border border-emerald-500/30 rounded-2xl p-4 space-y-3 text-xs">
+                  <h4 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
+                    <BookmarkPlus className="w-4 h-4" />
+                    حفظ هذه الإجابات والشروط كقالب جاهز للمستقبل
+                  </h4>
+                  <p className="text-[11px] text-slate-400">
+                    احفظ هذا التكوين (القدرة، المعدات، الشروط، ونسبة الدفع) لاستخدامه فوراً مع أي عميل جديد لاحقاً.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      value={templateName}
+                      onChange={(e) => setTemplateName(e.target.value)}
+                      placeholder="اسم القالب (مثلاً: باقة فيلا 12kW)"
+                      className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    />
+                    <input
+                      type="text"
+                      value={templateDesc}
+                      onChange={(e) => setTemplateDesc(e.target.value)}
+                      placeholder="وصف مختصر (اختياري)..."
+                      className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSaveCurrentAsTemplate}
+                    className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-2 transition"
+                  >
+                    <BookmarkPlus className="w-4 h-4" />
+                    حفظ كقالب للمستقبل
+                  </button>
+                </div>
+
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-[11px] text-slate-300">
+                  سيتم <strong className="text-amber-400">توليد وثيقة العقد وحفظها تلقائياً</strong> باسم{' '}
+                  <strong className="text-white">{clientName || 'عميل جديد'}</strong> في سجل العقود مع تضمين كافة الشروط والمعدات المختارة.
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Navigation Footer */}
+        <div className="flex items-center justify-between pt-4 border-t border-slate-800">
+          <button
+            type="button"
+            disabled={step === 1}
+            onClick={() => setStep((prev) => Math.max(1, prev - 1))}
+            className="px-4 py-2.5 rounded-xl bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-40 text-xs font-bold flex items-center gap-1.5"
+          >
+            <ArrowRight className="w-4 h-4" />
+            السابق
+          </button>
+
+          {step < 5 ? (
+            <button
+              type="button"
+              onClick={handleNextStep}
+              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg"
+            >
+              التالي
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-2 shadow-lg"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              توليد العقد وحفظه تلقائياً
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+};

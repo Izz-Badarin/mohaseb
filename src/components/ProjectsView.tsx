@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Project, ProjectStatus, Product } from '../types';
-import { FolderKanban, Plus, MapPin, Phone, Calendar, UserCheck, DollarSign, Eye, X, CheckCircle, Upload, FileText } from 'lucide-react';
+import { FolderKanban, Plus, MapPin, Calendar, UserCheck, Eye, X, Upload, FileText, AlertTriangle } from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface ProjectsViewProps {
   projects: Project[];
@@ -10,6 +11,7 @@ interface ProjectsViewProps {
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, onAddProject, onUpdateProjectStatus }) => {
+  const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
 
@@ -21,7 +23,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
     gpsLocation: '',
     projectName: '',
     totalContractValue: 10000,
-    assignedEngineer: 'م. خالد الدوسري',
+    assignedEngineer: 'م. مالك حريبات',
     notes: ''
   });
 
@@ -35,6 +37,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    const contractIls = convertToIls(Number(newProject.totalContractValue) || 0);
     const created: Project = {
       id: `proj-${Date.now()}`,
       clientId: `cli-${Date.now()}`,
@@ -44,14 +47,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
       gpsLocation: newProject.gpsLocation,
       projectName: newProject.projectName,
       status: 'survey',
-      totalContractValue: Number(newProject.totalContractValue),
+      totalContractValue: contractIls,
       startDate: new Date().toISOString().split('T')[0],
       assignedEngineer: newProject.assignedEngineer,
       materials: [
         { productId: products[0]?.id || 'p-1', productName: products[0]?.name || 'لوح شمسي 550 واط', quantity: 20, unitCost: 130 }
       ],
       milestones: [
-        { id: `m-${Date.now()}`, title: 'دفعة مقدمة', amount: Number(newProject.totalContractValue) * 0.5, dueDate: new Date().toISOString().split('T')[0], status: 'pending' }
+        { id: `m-${Date.now()}`, title: 'دفعة مقدمة', amount: Number((contractIls * 0.5).toFixed(2)), dueDate: new Date().toISOString().split('T')[0], status: 'pending' }
       ],
       sitePhotos: [],
       notes: newProject.notes
@@ -65,7 +68,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
       gpsLocation: '',
       projectName: '',
       totalContractValue: 10000,
-      assignedEngineer: 'م. خالد الدوسري',
+      assignedEngineer: 'م. مالك حريبات',
       notes: ''
     });
   };
@@ -133,11 +136,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
                 <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 grid grid-cols-2 gap-2 text-center">
                   <div>
                     <span className="text-[11px] text-slate-400">قيمة العقد</span>
-                    <p className="text-sm font-black text-amber-400">${proj.totalContractValue.toLocaleString()}</p>
+                    <p className="text-sm font-black text-amber-400 font-mono">{formatMoney(proj.totalContractValue)}</p>
                   </div>
                   <div>
                     <span className="text-[11px] text-slate-400">الربح التقديري</span>
-                    <p className="text-sm font-black text-emerald-400">${estimatedProfit.toLocaleString()} ({profitMargin}%)</p>
+                    <p className="text-sm font-black text-emerald-400 font-mono">{formatMoney(estimatedProfit)} ({profitMargin}%)</p>
                   </div>
                 </div>
               </div>
@@ -237,8 +240,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
                         <tr key={idx}>
                           <td className="p-2.5 text-white font-medium">{m.productName}</td>
                           <td className="p-2.5">{m.quantity}</td>
-                          <td className="p-2.5">${m.unitCost}</td>
-                          <td className="p-2.5 font-bold text-amber-400">${m.quantity * m.unitCost}</td>
+                          <td className="p-2.5 font-mono">{formatMoney(m.unitCost)}</td>
+                          <td className="p-2.5 font-bold font-mono text-amber-400">{formatMoney(m.quantity * m.unitCost)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -255,7 +258,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
                         <span className="text-slate-400 block text-[11px]">موعد الاستحقاق: {milestone.dueDate}</span>
                       </div>
                       <div className="text-left">
-                        <span className="font-bold text-amber-400 block">${milestone.amount}</span>
+                        <span className="font-bold font-mono text-amber-400 block">{formatMoney(milestone.amount)}</span>
                         <span className={`text-[10px] px-2 py-0.5 rounded font-medium ${milestone.status === 'paid' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'}`}>
                           {milestone.status === 'paid' ? 'تم الدفع' : 'معلق'}
                         </span>
@@ -344,7 +347,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
                     value={newProject.clientPhone}
                     onChange={(e) => setNewProject({ ...newProject, clientPhone: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
-                    placeholder="+966 5x xxx xxxx"
+                    placeholder="059xxxxxxx"
                   />
                 </div>
               </div>
@@ -363,14 +366,20 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">إجمالي قيمة العقد ($)</label>
+                  <label className="block text-slate-300 font-medium mb-1">إجمالي قيمة العقد ({currencySymbol})</label>
                   <input
                     type="number"
+                    step="any"
                     required
                     value={newProject.totalContractValue}
                     onChange={(e) => setNewProject({ ...newProject, totalContractValue: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:ring-1 focus:ring-amber-400"
                   />
+                  {settings.showPriceWarnings && newProject.totalContractValue <= 0 && (
+                    <p className="text-[10px] text-amber-400 mt-1 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" /> تنبيه: قيمة العقد صفرية أو سالبة
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">مهندس الموقع المسؤول</label>

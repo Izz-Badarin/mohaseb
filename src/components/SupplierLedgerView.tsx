@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Supplier, SupplierTransaction, Product } from '../types';
-import { Truck, Phone, Globe, DollarSign, Plus, FileText, ArrowUpRight, ArrowDownLeft, X, ShieldAlert, Edit3 } from 'lucide-react';
+import { Truck, Phone, Globe, Plus, FileText, X, Edit3 } from 'lucide-react';
+import { useAppSettings } from '../contexts/SettingsContext';
 
 interface SupplierLedgerViewProps {
   suppliers: Supplier[];
@@ -17,6 +18,7 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
   onAddSupplier,
   onUpdateSupplier
 }) => {
+  const { currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
   const [isAddTxModalOpen, setIsAddTxModalOpen] = useState(false);
   const [isSupModalOpen, setIsSupModalOpen] = useState(false);
@@ -36,8 +38,10 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
     contactPerson: '',
     phone: '',
     email: '',
-    country: 'الصين',
-    balance: 0
+    country: 'فلسطين - الخليل',
+    balance: 0,
+    paymentTerm: 'cheque' as 'cash' | 'cheque' | 'credit',
+    paymentDays: 60
   });
 
   const handleOpenAddSup = () => {
@@ -47,8 +51,10 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
       contactPerson: '',
       phone: '',
       email: '',
-      country: 'الصين',
-      balance: 0
+      country: 'فلسطين - الخليل',
+      balance: 0,
+      paymentTerm: 'cheque',
+      paymentDays: 60
     });
     setIsSupModalOpen(true);
   };
@@ -61,13 +67,16 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
       phone: sup.phone,
       email: sup.email,
       country: sup.country,
-      balance: sup.balance
+      balance: convertFromIls(sup.balance),
+      paymentTerm: sup.paymentTerm || 'cheque',
+      paymentDays: sup.paymentDays ?? 60
     });
     setIsSupModalOpen(true);
   };
 
   const handleSaveSupplier = (e: React.FormEvent) => {
     e.preventDefault();
+    const balanceIls = convertToIls(Number(supForm.balance) || 0);
     if (editingSupplier) {
       onUpdateSupplier({
         ...editingSupplier,
@@ -76,7 +85,9 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
         phone: supForm.phone,
         email: supForm.email,
         country: supForm.country,
-        balance: Number(supForm.balance)
+        balance: balanceIls,
+        paymentTerm: supForm.paymentTerm,
+        paymentDays: supForm.paymentTerm === 'cash' ? 0 : Number(supForm.paymentDays)
       });
     } else {
       const newSup: Supplier = {
@@ -86,7 +97,9 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
         phone: supForm.phone,
         email: supForm.email,
         country: supForm.country,
-        balance: Number(supForm.balance),
+        balance: balanceIls,
+        paymentTerm: supForm.paymentTerm,
+        paymentDays: supForm.paymentTerm === 'cash' ? 0 : Number(supForm.paymentDays),
         transactions: []
       };
       onAddSupplier(newSup);
@@ -98,13 +111,14 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
     e.preventDefault();
     if (!selectedSupplier) return;
 
+    const amountIls = convertToIls(Number(newTx.amount) || 0);
     const tx: SupplierTransaction = {
       id: `st-${Date.now()}`,
       supplierId: selectedSupplier.id,
       date: new Date().toISOString().split('T')[0],
       type: newTx.type,
       description: newTx.description || (newTx.type === 'payment' ? 'سداد مالي للمورد' : 'أمر شراء بضاعة'),
-      amount: Number(newTx.amount),
+      amount: amountIls,
       referenceNumber: newTx.referenceNumber
     };
 
@@ -117,7 +131,7 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
       referenceNumber: `TR-${Math.floor(Math.random() * 8999 + 1000)}`
     });
 
-    const updatedBalance = newTx.type === 'payment' ? selectedSupplier.balance - Number(newTx.amount) : selectedSupplier.balance + Number(newTx.amount);
+    const updatedBalance = newTx.type === 'payment' ? selectedSupplier.balance - amountIls : selectedSupplier.balance + amountIls;
     const updatedTransactions = [...(selectedSupplier.transactions || []), tx];
     setSelectedSupplier({ ...selectedSupplier, balance: updatedBalance, transactions: updatedTransactions });
   };
@@ -154,11 +168,26 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
             <div key={sup.id} className="bg-slate-900/95 rounded-2xl border border-slate-800 p-5 shadow-lg flex flex-col justify-between hover:border-amber-500/40 transition">
               <div className="space-y-3">
                 <div className="flex items-start justify-between">
-                  <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-medium">
                       {sup.country}
                     </span>
-                    <h3 className="font-bold text-white text-base mt-2">{sup.name}</h3>
+                    {sup.paymentTerm && (
+                      <span className={`text-[11px] px-2 py-0.5 rounded font-bold ${
+                        sup.paymentTerm === 'cash'
+                          ? 'bg-red-500/15 text-red-400 border border-red-500/25'
+                          : sup.paymentTerm === 'cheque'
+                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
+                          : 'bg-blue-500/15 text-blue-400 border border-blue-500/25'
+                      }`}>
+                        {sup.paymentTerm === 'cash'
+                          ? 'نقدي فقط'
+                          : sup.paymentTerm === 'cheque'
+                          ? `شيكات ${sup.paymentDays || 60} يوم`
+                          : `آجل ${sup.paymentDays || 30} يوم`}
+                      </span>
+                    )}
+                    <h3 className="font-bold text-white text-base mt-1 w-full">{sup.name}</h3>
                   </div>
                   <button
                     onClick={() => handleOpenEditSup(sup)}
@@ -189,8 +218,8 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
                 }`}>
                   <span>حساب المورد:</span>
                   <span className="font-bold font-mono text-sm">
-                    {isDebt ? `له مستحق (ذمم): $${sup.balance.toLocaleString()}` :
-                     isCredit ? `عليه رصيد للشركة: $${Math.abs(sup.balance).toLocaleString()}` :
+                    {isDebt ? `له مستحق (ذمم): ${formatMoney(sup.balance)}` :
+                     isCredit ? `عليه رصيد للشركة: ${formatMoney(Math.abs(sup.balance))}` :
                      'الحساب خالص (صفر)'}
                   </span>
                 </div>
@@ -236,7 +265,7 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
               </div>
               <div className="bg-amber-500/10 p-4 rounded-xl border border-amber-500/30 text-xs space-y-1 text-center">
                 <span className="text-amber-400">رصيد المورد (ذمم دائنة):</span>
-                <p className="text-lg font-black text-amber-400 font-mono">${selectedSupplier.balance.toLocaleString()}</p>
+                <p className="text-lg font-black text-amber-400 font-mono">{formatMoney(selectedSupplier.balance)}</p>
               </div>
             </div>
 
@@ -262,7 +291,7 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
                     <th className="p-3">رقم المرجع</th>
                     <th className="p-3">نوع الحركة</th>
                     <th className="p-3">البيان</th>
-                    <th className="p-3">المبلغ ($)</th>
+                    <th className="p-3">المبلغ ({currencySymbol})</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
@@ -281,7 +310,7 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
                           </span>
                         </td>
                         <td className="p-3 text-white font-medium">{tx.description}</td>
-                        <td className="p-3 font-bold font-mono text-white">${tx.amount.toLocaleString()}</td>
+                        <td className="p-3 font-bold font-mono text-white">{formatMoney(tx.amount)}</td>
                       </tr>
                     ))
                   ) : (
@@ -365,13 +394,14 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">رصيد الذمم الدائنة ($)</label>
+                  <label className="block text-slate-300 font-medium mb-1">رصيد الذمم الدائنة ({currencySymbol})</label>
                   <input
                     type="number"
+                    step="any"
                     required
                     value={supForm.balance}
                     onChange={(e) => setSupForm({ ...supForm, balance: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
                   />
                 </div>
               </div>
@@ -385,6 +415,32 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
                   onChange={(e) => setSupForm({ ...supForm, email: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">شروط الدفع للمورد</label>
+                  <select
+                    value={supForm.paymentTerm}
+                    onChange={(e) => setSupForm({ ...supForm, paymentTerm: e.target.value as any })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="cheque">يقبل شيكات (آجل)</option>
+                    <option value="cash">نقدي فقط (Cash Only)</option>
+                    <option value="credit">ذمم / آجل</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">مدة الأجل (أيام)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    disabled={supForm.paymentTerm === 'cash'}
+                    value={supForm.paymentTerm === 'cash' ? 0 : supForm.paymentDays}
+                    onChange={(e) => setSupForm({ ...supForm, paymentDays: Number(e.target.value) })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white disabled:opacity-50"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 pt-2">
@@ -431,13 +487,14 @@ export const SupplierLedgerView: React.FC<SupplierLedgerViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">المبلغ ($)</label>
+                <label className="block text-slate-300 font-medium mb-1">المبلغ ({currencySymbol})</label>
                 <input
                   type="number"
+                  step="any"
                   required
                   value={newTx.amount}
                   onChange={(e) => setNewTx({ ...newTx, amount: Number(e.target.value) })}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none"
                 />
               </div>
 
