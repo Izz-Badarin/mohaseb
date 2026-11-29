@@ -18,6 +18,16 @@ export interface FirebaseErrorLogEntry {
   message: string;
 }
 
+export interface FirebaseOperationEntry {
+  timestampIso: string;
+  collection: string;
+  document: string;
+  operation: string;
+  outcome: 'success' | 'failed';
+  code?: string;
+  message?: string;
+}
+
 export interface FirebaseTelemetrySnapshot {
   connectivityStatus: 'unknown' | 'online' | 'offline' | 'error';
   connectivityDetail: string;
@@ -28,6 +38,8 @@ export interface FirebaseTelemetrySnapshot {
   lastReadPath: string | null;
   lastWriteAtIso: string | null;
   lastWritePath: string | null;
+  lastWriteOperation: string | null;
+  operationLog: FirebaseOperationEntry[];
   errorLog: FirebaseErrorLogEntry[];
 }
 
@@ -43,14 +55,39 @@ let telemetryState: FirebaseTelemetrySnapshot = {
   lastReadPath: null,
   lastWriteAtIso: null,
   lastWritePath: null,
+  lastWriteOperation: null,
+  operationLog: [],
   errorLog: [],
 };
 
 const listeners = new Set<(snap: FirebaseTelemetrySnapshot) => void>();
+const MAX_OPERATION_LOG_ITEMS = 120;
+
+function describeFirestorePath(path?: string | null): { collection: string; document: string } {
+  const parts = String(path || '-').split('/').filter(Boolean);
+  if (parts[0] === 'workspaces' && parts[2] === 'members') {
+    return { collection: 'memberships', document: parts[3] || '-' };
+  }
+  if (parts[0] === 'workspaces' && parts.length === 2) {
+    return { collection: 'workspaces', document: parts[1] || '-' };
+  }
+  if (parts[0] === 'workspaces' && parts.length > 2) {
+    return { collection: `workspaces/${parts[2]}`, document: parts[3] || '-' };
+  }
+  return { collection: parts[0] || '-', document: parts[1] || '-' };
+}
+
+function addOperationEntry(entry: FirebaseOperationEntry) {
+  telemetryState = {
+    ...telemetryState,
+    operationLog: [entry, ...telemetryState.operationLog].slice(0, MAX_OPERATION_LOG_ITEMS),
+  };
+}
 
 function notify() {
   const snapshot: FirebaseTelemetrySnapshot = {
     ...telemetryState,
+    operationLog: [...telemetryState.operationLog],
     errorLog: [...telemetryState.errorLog],
   };
   listeners.forEach((cb) => cb(snapshot));
@@ -85,6 +122,7 @@ export function extractFirebaseCodeAndMessage(error: unknown): {
 export function getFirebaseTelemetry(): FirebaseTelemetrySnapshot {
   return {
     ...telemetryState,
+    operationLog: [...telemetryState.operationLog],
     errorLog: [...telemetryState.errorLog],
   };
 }
@@ -111,8 +149,10 @@ export function recordFirebaseConnectivity(
   notify();
 }
 
-export function recordFirebaseRead(path?: string | null) {
+export function recordFirebaseRead(path?: string | null, operation = 'read') {
   const now = new Date().toISOString();
+  const location = describeFirestorePath(path);
+  addOperationEntry({ timestampIso: now, ...location, operation, outcome: 'success' });
   telemetryState = {
     ...telemetryState,
     connectivityStatus:
@@ -130,14 +170,17 @@ export function recordFirebaseRead(path?: string | null) {
   notify();
 }
 
-export function recordFirebaseWrite(path?: string | null) {
+export function recordFirebaseWrite(path?: string | null, operation = 'write') {
   const now = new Date().toISOString();
+  const location = describeFirestorePath(path);
+  addOperationEntry({ timestampIso: now, ...location, operation, outcome: 'success' });
   telemetryState = {
     ...telemetryState,
     connectivityStatus: 'online',
     connectivityDetail: 'متصل بقاعدة البيانات السحابية',
     lastWriteAtIso: now,
     lastWritePath: path || telemetryState.lastWritePath,
+    lastWriteOperation: operation,
     lastSyncStatus: 'ok',
     lastSyncDetail: path ? `تم حفظ ${path} سحابياً` : 'تم الحفظ السحابي بنجاح',
     lastSyncAtIso: now,
@@ -173,6 +216,15 @@ export function recordFirebaseError(params: {
           : params.category || 'other';
 
   const cleanPath = params.path || '-';
+  const location = describeFirestorePath(cleanPath);
+  addOperationEntry({
+    timestampIso: now,
+    ...location,
+    operation: params.operation,
+    outcome: 'failed',
+    code,
+    message,
+  });
   const prevTop = telemetryState.errorLog[0];
   const isDuplicateRecent =
     prevTop &&

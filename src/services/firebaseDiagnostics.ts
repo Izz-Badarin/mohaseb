@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db } from '../firebase';
@@ -165,6 +166,7 @@ export async function runFirebaseReadDiagnostics(params: {
     const t0 = Date.now();
     try {
       const uSnap = await getDoc(doc(db, 'users', uid));
+      recordFirebaseRead(`users/${uid}`, 'read');
       if (uSnap.exists()) {
         const d = uSnap.data() as Record<string, any>;
         userDocRole = String(d.role || 'pending');
@@ -195,6 +197,7 @@ export async function runFirebaseReadDiagnostics(params: {
         };
       }
     } catch (err) {
+      recordFirebaseError({ operation: 'get', path: `users/${uid}`, error: err });
       const { code, message } = extractErrorCodeAndMsg(err);
       userDocCheck = {
         status: code.includes('permission-denied') ? 'denied' : 'error',
@@ -216,6 +219,7 @@ export async function runFirebaseReadDiagnostics(params: {
     const t0 = Date.now();
     try {
       const wsSnap = await getDoc(doc(db, 'workspaces', targetWsId));
+      recordFirebaseRead(`workspaces/${targetWsId}`, 'read');
       if (wsSnap.exists()) {
         const d = wsSnap.data() as Record<string, any>;
         workspaceDocCheck = {
@@ -236,6 +240,7 @@ export async function runFirebaseReadDiagnostics(params: {
         };
       }
     } catch (err) {
+      recordFirebaseError({ operation: 'get', path: `workspaces/${targetWsId}`, error: err });
       const { code, message } = extractErrorCodeAndMsg(err);
       workspaceDocCheck = {
         status: code.includes('permission-denied') ? 'denied' : 'error',
@@ -257,6 +262,7 @@ export async function runFirebaseReadDiagnostics(params: {
     const t0 = Date.now();
     try {
       const mSnap = await getDoc(doc(db, 'workspaces', targetWsId, 'members', uid));
+      recordFirebaseRead(`workspaces/${targetWsId}/members/${uid}`, 'read');
       if (mSnap.exists()) {
         const d = mSnap.data() as Record<string, any>;
         const active = d.status === 'active';
@@ -292,6 +298,7 @@ export async function runFirebaseReadDiagnostics(params: {
         };
       }
     } catch (err) {
+      recordFirebaseError({ operation: 'get', path: `workspaces/${targetWsId}/members/${uid}`, error: err });
       const { code, message } = extractErrorCodeAndMsg(err);
       membershipDocCheck = {
         status: code.includes('permission-denied') ? 'denied' : 'error',
@@ -343,6 +350,7 @@ export async function runFirebaseReadDiagnostics(params: {
     const t0 = Date.now();
     try {
       const snap = await getDoc(doc(db, 'appSettings', targetWsId));
+      recordFirebaseRead(`appSettings/${targetWsId}`, 'read');
       if (snap.exists()) {
         const d = snap.data() as Record<string, any>;
         readSettingsTest = {
@@ -363,6 +371,7 @@ export async function runFirebaseReadDiagnostics(params: {
         };
       }
     } catch (err) {
+      recordFirebaseError({ operation: 'get', path: `appSettings/${targetWsId}`, error: err });
       const { code, message } = extractErrorCodeAndMsg(err);
       readSettingsTest = {
         status: code.includes('permission-denied') ? 'denied' : 'error',
@@ -371,6 +380,22 @@ export async function runFirebaseReadDiagnostics(params: {
         errorCode: code,
         latencyMs: Date.now() - t0,
       };
+    }
+  }
+
+  // Collection-level read probes for the permission matrix; queries are scoped to the active workspace.
+  if (uid) {
+    for (const collectionName of ['products', 'projects'] as const) {
+      try {
+        const page = await getDocs(query(
+          collection(db, collectionName),
+          where('workspaceId', '==', targetWsId),
+          limit(1)
+        ));
+        recordFirebaseRead(`${collectionName}/${page.docs[0]?.id || '(query)'}`, 'read');
+      } catch (error) {
+        recordFirebaseError({ operation: 'list', path: collectionName, error });
+      }
     }
   }
 
@@ -722,7 +747,7 @@ export async function runFirebasePermissionTests(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`);
+      recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`, 'create');
       created = true;
       write = { status: 'ok', label: 'نجح اختبار create/write المؤقت', detail: `أُنشئ مستند فحص مؤقت داخل workspaces/${workspaceId}/diagnostics؛ سيُحذف بعد الاختبار.`, exists: true, latencyMs: Date.now() - writeStart };
     } catch (err) {
@@ -738,7 +763,7 @@ export async function runFirebasePermissionTests(
         recordFirebaseRead(`workspaces/${workspaceId}/diagnostics/${probeId}`);
         if (!probeSnap.exists()) throw new Error('probe-not-found-after-create');
         await updateDoc(probeRef, { probeStep: 'updated', updatedAt: serverTimestamp() });
-        recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`);
+        recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`, 'update');
         update = { status: 'ok', label: 'نجح اختبار get + update', detail: `قُرئ ثم حُدث ${probeId} داخل مجموعة diagnostics المؤقتة.`, exists: true, latencyMs: Date.now() - updateStart };
       } catch (err) {
         const { code, message } = extractErrorCodeAndMsg(err);
@@ -756,7 +781,7 @@ export async function runFirebasePermissionTests(
       const deleteStart = Date.now();
       try {
         await deleteDoc(probeRef);
-        recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`);
+        recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`, 'delete');
         remove = { status: 'ok', label: 'نجح اختبار delete والتنظيف', detail: `حُذف مستند الفحص المؤقت ${probeId} بعد الاختبار.`, exists: false, latencyMs: Date.now() - deleteStart };
       } catch (err) {
         const { code, message } = extractErrorCodeAndMsg(err);

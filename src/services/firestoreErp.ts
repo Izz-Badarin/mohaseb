@@ -14,7 +14,9 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { AppSettings } from '../types';
-import { recordFirebaseRead, recordFirebaseWrite } from './firebaseTelemetry';
+import { recordFirebaseRead, recordFirebaseWrite, recordFirebaseSyncStatus } from './firebaseTelemetry';
+import { listPendingFirestoreWrites, putPendingFirestoreWrite, removePendingFirestoreWrite, removePendingWritesForPath } from './pendingFirestoreWrites';
+import { retryPublicCatalogFirestoreSnapshot } from './publicCatalogSync';
 
 export type ErpCollectionName =
   | 'projects'
@@ -133,6 +135,14 @@ interface DocMeta {
 
 const docMetaCache = new Map<string, DocMeta>();
 
+async function clearPendingPathBestEffort(uid: string, collectionName: string, documentId: string) {
+  try {
+    await removePendingWritesForPath(uid, collectionName, documentId);
+  } catch (error) {
+    console.warn('Firestore write succeeded, but clearing its local retry copy failed:', error);
+  }
+}
+
 export function sanitizeId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80);
   return cleaned || `doc-${Date.now()}`;
@@ -244,20 +254,23 @@ export function formatFirestoreErrorAr(error: unknown): string {
     // Plain error string
   }
   const lower = parsedErr.toLowerCase();
+  const localCopyNotice = lower.includes('تم حفظ نسخة محلية')
+    ? ' لم تُفقد التعديلات: توجد نسخة محلية مؤقتة ويمكن إعادة محاولة المزامنة.'
+    : '';
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return 'تعذر الحفظ أو القراءة في قاعدة البيانات السحابية لعدم كفاية الصلاحيات — يرجى التأكد من تفعيل حسابك ضمن مساحة العمل (rawafid-main).';
+    return `تعذر الحفظ أو القراءة في قاعدة البيانات السحابية لعدم كفاية الصلاحيات — يرجى التأكد من تفعيل حسابك ضمن مساحة العمل (rawafid-main).${localCopyNotice}`;
   }
   if (lower.includes('unauthenticated') || lower.includes('auth')) {
-    return 'انتهت جلسة تسجيل الدخول أو الحساب غير مصرح له — يرجى تسجيل الدخول عبر Google للمتابعة.';
+    return `انتهت جلسة تسجيل الدخول أو الحساب غير مصرح له — يرجى تسجيل الدخول عبر Google للمتابعة.${localCopyNotice}`;
   }
   if (lower.includes('resource-exhausted') || lower.includes('quota')) {
-    return 'تم تجاوز حد الحصة السحابية أو حجم المستند في Firestore — يرجى تقليل حجم الصور أو المحاولة لاحقاً.';
+    return `تم تجاوز حد الحصة السحابية أو حجم المستند في Firestore — يرجى تقليل حجم الصور أو المحاولة لاحقاً.${localCopyNotice}`;
   }
   if (lower.includes('unavailable') || lower.includes('network') || lower.includes('offline') || lower.includes('failed to fetch')) {
-    return 'تعذر الاتصال بقاعدة البيانات السحابية حالياً — تحقق من اتصال الإنترنت وأعد المحاولة.';
+    return `تعذر الاتصال بقاعدة البيانات السحابية حالياً — تحقق من اتصال الإنترنت وأعد المحاولة.${localCopyNotice}`;
   }
   if (lower.includes('invalid-argument') || lower.includes('exceeds the maximum allowed size')) {
-    return 'تعذر حفظ السجل لأن حجم البيانات أو الصيغة يتجاوز الحد المسموح في قاعدة البيانات.';
+    return `تعذر حفظ السجل لأن حجم البيانات أو الصيغة يتجاوز الحد المسموح في قاعدة البيانات.${localCopyNotice}`;
   }
   return `حدث خطأ في مزامنة قاعدة البيانات السحابية: ${parsedErr.slice(0, 180)}`;
 }
@@ -325,11 +338,14 @@ export async function upsertErpDoc(
   const docId = sanitized.id;
   const cacheKey = `${collectionName}/${docId}`;
   let meta = docMetaCache.get(cacheKey);
+  let docExists = Boolean(meta);
+  let metadataReadFailed = false;
   const docRef = doc(db, collectionName, docId);
 
   if (!meta) {
     try {
       const existingSnap = await getDoc(docRef);
+      docExists = existingSnap.exists();
       if (existingSnap.exists()) {
         const d = existingSnap.data() as Record<string, any>;
         if (d.ownerId && d.createdAt instanceof Timestamp) {
@@ -338,6 +354,7 @@ export async function upsertErpDoc(
         }
       }
     } catch {
+      metadataReadFailed = true;
       // Fall through to normal write path if read check fails
     }
   }
@@ -352,26 +369,85 @@ export async function upsertErpDoc(
 
   try {
     await setDoc(docRef, payload);
-    recordFirebaseWrite(`${collectionName}/${docId}`);
+    recordFirebaseWrite(`${collectionName}/${docId}`, metadataReadFailed ? 'write' : (docExists ? 'update' : 'create'));
+    if (uid) await clearPendingPathBestEffort(uid, collectionName, docId);
   } catch (error) {
+    let preservedLocally = false;
+    try {
+      await putPendingFirestoreWrite({
+        uid,
+        operation: 'upsert',
+        collection: collectionName,
+        documentId: docId,
+        workspaceId,
+        payload: sanitized,
+      });
+      preservedLocally = true;
+      recordFirebaseSyncStatus('error', `تعذر حفظ ${collectionName}/${docId} سحابياً؛ حُفظ محلياً بانتظار إعادة المحاولة.`);
+    } catch (queueError) {
+      console.error('Could not persist failed Firestore write locally:', queueError);
+    }
     handleFirestoreError(
       error,
-      meta ? OperationType.UPDATE : OperationType.CREATE,
-      `${collectionName}/${docId}`
+      docExists ? OperationType.UPDATE : metadataReadFailed ? OperationType.WRITE : OperationType.CREATE,
+      `${collectionName}/${docId}`,
+      preservedLocally
     );
   }
 }
 
 export async function deleteErpDoc(collectionName: ErpCollectionName, id: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
   const docId = sanitizeId(id);
   const docRef = doc(db, collectionName, docId);
   try {
     await deleteDoc(docRef);
-    recordFirebaseWrite(`${collectionName}/${docId}`);
+    recordFirebaseWrite(`${collectionName}/${docId}`, 'delete');
+    if (uid) await clearPendingPathBestEffort(uid, collectionName, docId);
     docMetaCache.delete(`${collectionName}/${docId}`);
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${docId}`);
+    let preservedLocally = false;
+    if (uid) {
+      try {
+        await putPendingFirestoreWrite({ uid, operation: 'delete', collection: collectionName, documentId: docId, payload: {} });
+        preservedLocally = true;
+        recordFirebaseSyncStatus('error', `تعذر حذف ${collectionName}/${docId} سحابياً؛ حُفظ الطلب محلياً لإعادة المحاولة.`);
+      } catch (queueError) {
+        console.error('Could not persist failed Firestore delete locally:', queueError);
+      }
+    }
+    handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${docId}`, preservedLocally);
   }
+}
+
+export async function retryPendingFirestoreWrites(uid = auth.currentUser?.uid): Promise<{ attempted: number; succeeded: number; failed: number; remaining: number }> {
+  if (!uid) return { attempted: 0, succeeded: 0, failed: 0, remaining: 0 };
+  const pending = await listPendingFirestoreWrites(uid);
+  let succeeded = 0;
+  let failed = 0;
+  for (const entry of pending) {
+    try {
+      if (entry.operation === 'settings') {
+        await saveWorkspaceSettings(entry.workspaceId || entry.documentId, entry.payload as unknown as AppSettings);
+      } else if (entry.operation === 'upsert') {
+        if (!entry.workspaceId) throw new Error('Pending upsert has no workspaceId.');
+        await upsertErpDoc(entry.collection as ErpCollectionName, entry.workspaceId, entry.payload);
+      } else if (entry.operation === 'publicCatalog') {
+        await retryPublicCatalogFirestoreSnapshot(entry.payload as any);
+      } else {
+        await deleteErpDoc(entry.collection as ErpCollectionName, entry.documentId);
+      }
+      await removePendingFirestoreWrite(entry.id).catch(() => undefined);
+      succeeded += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  const remaining = (await listPendingFirestoreWrites(uid)).length;
+  recordFirebaseSyncStatus(remaining === 0 ? 'ok' : 'error', remaining === 0
+    ? `تمت إعادة مزامنة ${succeeded} عملية محلية بنجاح.`
+    : `نجحت ${succeeded} من ${pending.length} عمليات؛ بقي ${remaining} في قائمة إعادة المحاولة.`);
+  return { attempted: pending.length, succeeded, failed, remaining };
 }
 
 export function subscribeWorkspaceSettings(
@@ -483,12 +559,29 @@ export async function saveWorkspaceSettings(
       createdAt: meta?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    recordFirebaseWrite(`appSettings/${workspaceId}`);
+    recordFirebaseWrite(`appSettings/${workspaceId}`, docExists || meta ? 'update' : 'create');
+    await clearPendingPathBestEffort(uid, 'appSettings', workspaceId);
   } catch (error) {
+    let preservedLocally = false;
+    try {
+      await putPendingFirestoreWrite({
+        uid,
+        operation: 'settings',
+        collection: 'appSettings',
+        documentId: workspaceId,
+        workspaceId,
+        payload: settings as unknown as Record<string, any>,
+      });
+      preservedLocally = true;
+      recordFirebaseSyncStatus('error', `تعذر حفظ إعدادات ${workspaceId} سحابياً؛ حُفظت محلياً بانتظار إعادة المحاولة.`);
+    } catch (queueError) {
+      console.error('Could not persist failed appSettings save locally:', queueError);
+    }
     handleFirestoreError(
       error,
       docExists || meta ? OperationType.UPDATE : OperationType.WRITE,
-      `appSettings/${workspaceId}`
+      `appSettings/${workspaceId}`,
+      preservedLocally
     );
   }
 }

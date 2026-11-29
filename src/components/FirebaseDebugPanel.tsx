@@ -27,6 +27,8 @@ import {
 } from '../services/firebaseDiagnostics';
 import { getFirebaseTelemetry, subscribeFirebaseTelemetry, FirebaseTelemetrySnapshot } from '../services/firebaseTelemetry';
 import { Product, Project, SolarSystemPackage } from '../types';
+import { retryPendingFirestoreWrites } from '../services/firestoreErp';
+import { listPendingFirestoreWrites, PendingFirestoreWrite, PENDING_FIRESTORE_WRITES_EVENT } from '../services/pendingFirestoreWrites';
 
 interface FirebaseDebugPanelProps {
   products: Product[];
@@ -76,7 +78,39 @@ function StatusBadge({ status }: { status?: DiagnosticOpResult['status'] }) {
   );
 }
 
+const PERMISSION_MATRIX_COLLECTIONS = [
+  { id: 'appSettings', label: 'appSettings' },
+  { id: 'products', label: 'products' },
+  { id: 'projects', label: 'projects' },
+  { id: 'users', label: 'users' },
+  { id: 'workspaces', label: 'workspaces' },
+  { id: 'memberships', label: 'memberships (workspaces/{wsId}/members)' },
+] as const;
+
+const PERMISSION_MATRIX_OPERATIONS = ['read', 'create', 'update', 'delete'] as const;
+type MatrixOperation = (typeof PERMISSION_MATRIX_OPERATIONS)[number];
+
+function normalizeMatrixOperation(operation: string): MatrixOperation | null {
+  const normalized = operation.toLowerCase();
+  if (['get', 'list', 'read'].includes(normalized)) return 'read';
+  if (['create', 'update', 'delete'].includes(normalized)) return normalized as MatrixOperation;
+  return null;
+}
+
+function getLocalRuleReference(collectionId: string, operation: MatrixOperation): string {
+  const references: Record<string, Record<MatrixOperation, string>> = {
+    appSettings: { read: 'match /appSettings/{wsId} allow get · firestore.rules:1059–1060', create: 'match /appSettings/{wsId} allow create · firestore.rules:1061–1066', update: 'match /appSettings/{wsId} allow update · firestore.rules:1067–1072', delete: 'match /appSettings/{wsId} allow delete=false · firestore.rules:1073' },
+    products: { read: 'match /products/{productId} allow read · firestore.rules:919', create: 'match /products/{productId} allow create · firestore.rules:920', update: 'match /products/{productId} allow update · firestore.rules:921', delete: 'match /products/{productId} allow delete · firestore.rules:922' },
+    projects: { read: 'match /projects/{projectId} allow read · firestore.rules:912', create: 'match /projects/{projectId} allow create · firestore.rules:913', update: 'match /projects/{projectId} allow update · firestore.rules:914', delete: 'match /projects/{projectId} allow delete · firestore.rules:915' },
+    users: { read: 'match /users/{userId} allow get/list · firestore.rules:713–714', create: 'match /users/{userId} allow create · firestore.rules:715–731', update: 'match /users/{userId} allow update · firestore.rules:732–763', delete: 'match /users/{userId} allow delete · firestore.rules:764' },
+    workspaces: { read: 'match /workspaces/{wsId} allow get/list · firestore.rules:788–789', create: 'match /workspaces/{wsId} allow create · firestore.rules:790–797', update: 'match /workspaces/{wsId} allow update · firestore.rules:798–810', delete: 'match /workspaces/{wsId} allow delete=false · firestore.rules:811' },
+    memberships: { read: 'match /workspaces/{wsId}/members/{memberId} allow get/list · firestore.rules:814–818', create: 'match /workspaces/{wsId}/members/{memberId} allow create · firestore.rules:819–838', update: 'match /workspaces/{wsId}/members/{memberId} allow update · firestore.rules:839–861', delete: 'match /workspaces/{wsId}/members/{memberId} allow delete · firestore.rules:862' },
+  };
+  return references[collectionId]?.[operation] || 'لا يوجد مرجع محلي معروف';
+}
+
 export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
+
   products,
   solarSystems,
   projects,
@@ -94,6 +128,9 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
   const [permissionTests, setPermissionTests] = useState<FirebasePermissionTestReport | null>(null);
   const [testingOperation, setTestingOperation] = useState<FirebasePermissionTestOperation | null>(null);
   const [telemetry, setTelemetry] = useState<FirebaseTelemetrySnapshot>(() => getFirebaseTelemetry());
+  const [pendingWrites, setPendingWrites] = useState<PendingFirestoreWrite[]>([]);
+  const [retryingPendingWrites, setRetryingPendingWrites] = useState(false);
+  const [pendingRetryMessage, setPendingRetryMessage] = useState<string | null>(null);
 
   const runReadChecks = useCallback(async () => {
     setLoadingRead(true);
@@ -147,25 +184,72 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
   }, [settings, products, solarSystems, projects, inquiryEmails, profile]);
 
   const handleRepairMembership = async () => {
-    if (!report?.auth.isBootstrapAdmin || !report.auth.emailVerified) {
-      setRepairLogs(['إصلاح العضوية مقيّد بحساب Bootstrap Admin موثق فقط. شغّل فحص القراءة أولاً لتحديث حالة المصادقة.']);
-      return;
-    }
     setRepairing(true);
     setRepairLogs(null);
     try {
+      const before = await runFirebaseReadDiagnostics({ profile });
+      setReport((previous) => ({
+        ...before,
+        writeSettingsTest: previous?.writeSettingsTest,
+        writePublicCatalogTest: previous?.writePublicCatalogTest,
+      }));
+      const member = before.membershipDocCheck.data || {};
+      const preflight = [
+        `Auth: ${before.auth.signedIn ? `signed-in ${before.auth.uid}` : 'signed out'} · emailVerified=${before.auth.emailVerified} · bootstrap=${before.auth.isBootstrapAdmin}`,
+        `Workspace ${before.workspace.expectedWorkspaceId}: ${before.workspaceDocCheck.status}`,
+        `Membership: status=${member.status ?? '(missing)'} · role=${member.role ?? '(missing)'} · uid=${member.uid ?? '(missing)'} · email=${member.email ?? '(missing)'}`,
+        `Local hasWorkspaceAccess projection: ${before.membershipRuleEvaluation.workspaceAccessPasses === null ? 'unknown' : before.membershipRuleEvaluation.workspaceAccessPasses ? 'pass' : 'fail'}`,
+        `Local appSettings access gate: ${before.membershipRuleEvaluation.appSettingsAccessGatePasses === null ? 'unknown' : before.membershipRuleEvaluation.appSettingsAccessGatePasses ? 'pass' : 'fail'}; schema/envelope still require a separate write test.`,
+      ];
+      if (!before.auth.isBootstrapAdmin || !before.auth.emailVerified) {
+        setRepairLogs([...preflight, 'لم يُنفذ إصلاح العضوية: يلزم حساب Bootstrap Admin موثق. لم تُجرَ أي تغييرات تلقائية.']);
+        return;
+      }
       const memRes = await ensureWorkspaceMembership();
+      const pendingResult = await retryPendingFirestoreWrites(profile?.uid);
       const saved = await flushSettingsSave();
       const nextLogs = [
+        ...preflight,
         ...memRes.details,
+        `إعادة محاولات الطابور المحلي: نجح ${pendingResult.succeeded}، فشل ${pendingResult.failed}، المتبقي ${pendingResult.remaining}.`,
         saved
           ? 'تمت مزامنة إعدادات appSettings/rawafid-main بنجاح.'
-          : 'تعذرت مزامنة appSettings/rawafid-main (permission-denied — راجع قواعد Firestore Console أدناه).',
+          : 'تعذرت مزامنة appSettings/rawafid-main؛ احتُفظت التعديلات محلياً لإعادة المحاولة.',
       ];
       setRepairLogs(nextLogs);
+      await refreshPendingWrites();
       await handleRunWriteTests();
     } finally {
       setRepairing(false);
+    }
+  };
+
+  const refreshPendingWrites = useCallback(async () => {
+    if (!profile?.uid) {
+      setPendingWrites([]);
+      return;
+    }
+    try {
+      setPendingWrites(await listPendingFirestoreWrites(profile.uid));
+    } catch (error) {
+      console.warn('Could not list local pending Firestore writes:', error);
+    }
+  }, [profile?.uid]);
+
+  const handleRetryPendingWrites = async () => {
+    setRetryingPendingWrites(true);
+    setPendingRetryMessage(null);
+    try {
+      const hadSettingsPending = pendingWrites.some((entry) => entry.operation === 'settings');
+      const result = await retryPendingFirestoreWrites(profile?.uid);
+      if (hadSettingsPending && result.failed === 0) await flushSettingsSave();
+      setPendingRetryMessage(`إعادة المحاولة: نجح ${result.succeeded}، فشل ${result.failed}، المتبقي ${result.remaining}.`);
+      await refreshPendingWrites();
+      await handleRunWriteTests();
+    } catch (error: any) {
+      setPendingRetryMessage(`تعذرت إعادة المحاولة: ${error?.message || String(error)}`);
+    } finally {
+      setRetryingPendingWrites(false);
     }
   };
 
@@ -196,6 +280,11 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
   };
 
   useEffect(() => subscribeFirebaseTelemetry(setTelemetry), []);
+  useEffect(() => {
+    void refreshPendingWrites();
+    window.addEventListener(PENDING_FIRESTORE_WRITES_EVENT, refreshPendingWrites);
+    return () => window.removeEventListener(PENDING_FIRESTORE_WRITES_EVENT, refreshPendingWrites);
+  }, [refreshPendingWrites]);
 
   useEffect(() => {
     void runReadChecks();
@@ -219,6 +308,13 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
   ]
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
     .sort((a, b) => b.timestampIso.localeCompare(a.timestampIso))[0] || null;
+
+  const getMatrixEvent = (collectionId: string, operation: MatrixOperation) =>
+    telemetry.operationLog.find((entry) =>
+      entry.collection === collectionId && normalizeMatrixOperation(entry.operation) === operation
+    ) || null;
+  const getUnclassifiedWrite = (collectionId: string) =>
+    telemetry.operationLog.find((entry) => entry.collection === collectionId && entry.operation.toLowerCase() === 'write') || null;
 
   return (
     <div className="space-y-5">
@@ -262,7 +358,7 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition"
           >
             {repairing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
-            <span>إصلاح العضوية (Bootstrap Admin)</span>
+            <span>تحليل وإصلاح الصلاحيات</span>
           </button>
 
           {report && (
@@ -498,6 +594,72 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
               </ul>
             </div>
           </div>
+
+          <section className="bg-slate-900/80 border border-sky-500/25 rounded-2xl p-5 space-y-3">
+            <h4 className="text-sm font-black text-white">حالة Firebase المباشرة</h4>
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-2 text-[10px]">
+              {[
+                ['Firebase Project ID', report.projectId],
+                ['Current Workspace', report.workspace.activeWorkspaceId],
+                ['Membership Status', report.membershipDocCheck.data?.status ?? 'unknown'],
+                ['Membership Role', report.membershipDocCheck.data?.role ?? 'unknown'],
+                ['Email Verified', report.auth.emailVerified ? 'yes' : 'no'],
+                ['Active Session', report.auth.signedIn ? `yes · ${report.auth.uid}` : 'no'],
+              ].map(([label, value]) => (
+                <div key={String(label)} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2 break-all">
+                  <div className="text-slate-500">{String(label)}</div>
+                  <div className="mt-1 font-bold text-slate-100">{String(value)}</div>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-300">
+              <span>Last Successful Write (this session): {telemetry.lastWritePath ? `${telemetry.lastWriteOperation || 'write'} · ${telemetry.lastWritePath} · ${telemetry.lastWriteAtIso ? new Date(telemetry.lastWriteAtIso).toLocaleString() : '-'}` : 'لم تسجل كتابة ناجحة في هذه الجلسة.'}</span>
+              {pendingWrites.length > 0 && <button type="button" disabled={retryingPendingWrites} onClick={() => void handleRetryPendingWrites()} className="rounded-lg bg-amber-400 px-3 py-2 font-black text-slate-950 disabled:opacity-50">{retryingPendingWrites ? 'جارٍ إعادة المزامنة…' : `إعادة محاولة ${pendingWrites.length} عملية محفوظة محلياً`}</button>}
+            </div>
+            {pendingRetryMessage && <div className="text-[10px] text-amber-200">{pendingRetryMessage}</div>}
+            {pendingWrites.length > 0 && <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-2 text-[10px] text-amber-100"><b>نسخ محلية غير متزامنة — تبقى في IndexedDB لهذا المتصفح حتى نجاح المزامنة، والبيانات المحلية غير مشفّرة بواسطة التطبيق:</b>{pendingWrites.map((entry) => <div key={entry.id} className="mt-1 break-all">{entry.operation} · {entry.collection}/{entry.documentId} · {new Date(entry.createdAtIso).toLocaleString()}</div>)}</div>}
+          </section>
+
+          <section className="bg-slate-900/80 border border-amber-500/25 rounded-2xl p-5 space-y-3">
+            <div>
+              <h4 className="text-sm font-black text-white">Firestore Permission Matrix</h4>
+              <p className="mt-1 text-[10px] leading-relaxed text-slate-400">تعرض آخر نتيجة SDK مرصودة في هذه الجلسة لكل عملية؛ «لم تُختبر» ليست سماحاً ولا رفضاً. اختبارات القراءة تجري على الوثائق/استعلام workspace الحالي. لا ننفذ Create/Delete على بيانات الإنتاج لمجرد التشخيص.</p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[850px] text-[10px] text-right">
+                <thead><tr className="border-b border-slate-700 text-slate-400"><th className="p-2">Collection</th>{PERMISSION_MATRIX_OPERATIONS.map((op) => <th key={op} className="p-2">{op.toUpperCase()} Status</th>)}</tr></thead>
+                <tbody>
+                  {PERMISSION_MATRIX_COLLECTIONS.map((collectionInfo) => (
+                    <tr key={collectionInfo.id} className="border-b border-slate-800 align-top">
+                      <th className="p-2 text-slate-200 font-mono">{collectionInfo.label}</th>
+                      {PERMISSION_MATRIX_OPERATIONS.map((operation) => {
+                        const matchedEvent = getMatrixEvent(collectionInfo.id, operation);
+                        const unclassifiedWrite = !matchedEvent && (operation === 'create' || operation === 'update')
+                          ? getUnclassifiedWrite(collectionInfo.id)
+                          : null;
+                        const event = matchedEvent || unclassifiedWrite;
+                        const showSettingsGate = collectionInfo.id === 'appSettings' && (operation === 'create' || operation === 'update');
+                        const localExplicitDeny = operation === 'delete' && ['appSettings', 'workspaces'].includes(collectionInfo.id);
+                        const color = !event ? localExplicitDeny ? 'text-red-300' : 'text-slate-500' : unclassifiedWrite ? 'text-amber-200' : event.outcome === 'success' ? 'text-emerald-300' : 'text-red-300';
+                        return <td key={operation} className="p-2 min-w-[180px]">
+                          <div className={`font-bold ${color}`}>{!event ? localExplicitDeny ? '⛔ محظور محلياً صراحة (لم يُختبر على الخادم)' : 'لم تُختبر في هذه الجلسة' : unclassifiedWrite ? `⚠️ Write ${event.outcome}; cannot distinguish create/update` : event.outcome === 'success' ? '✅ Success' : event.code?.includes('permission-denied') ? `❌ Denied (${event.code})` : `❌ Failed (${event.code || 'error'})`}</div>
+                          {event && <>
+                            <div className="mt-1 text-slate-300">Document: <code>{event.document}</code> · {new Date(event.timestampIso).toLocaleTimeString()}</div>
+                            {event.outcome === 'failed' && <div className="mt-1 text-red-200 break-words">SDK error: {event.message || event.code}. Firestore لا يعيد اسم الشرط/التعبير الذي فشل.</div>}
+                            {event.outcome === 'failed' && showSettingsGate && <div className="mt-1 text-amber-100 break-words">Local hasWorkspaceAccess projection: {report.membershipRuleEvaluation.appSettingsAccessGatePasses === null ? 'unknown' : report.membershipRuleEvaluation.appSettingsAccessGatePasses ? 'PASS' : 'FAIL'}. A pass does not prove the update: envelope immutability and isValidAppSettings must also pass.</div>}
+                          </>}
+                          <div className="mt-1 text-slate-500 break-words">Local path-rule reference: {getLocalRuleReference(collectionInfo.id, operation)}</div>
+                        </td>;
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="rounded-lg border border-sky-500/20 bg-sky-500/5 p-2 text-[10px] leading-relaxed text-sky-100">
+              عند permission-denied يعرض SDK رمز الخطأ والمسار والعملية فقط؛ لا توجد «Rule name» أو condition داخل استجابة العميل. ملكية مشروع Firebase في IAM لا تتجاوز Firestore Rules لطلبات SDK من العميل. المراجع أعلاه هي قواعد المسار المحلية، وليست إثباتاً للقواعد المنشورة. استخدم Rules Simulator في Firebase Console لتحديد الشرط المرفوض للنسخة المنشورة.
+            </div>
+          </section>
 
           <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3">
             <h4 className="text-sm font-black text-white">مراقبة المزامنة والاتصال (Firebase Telemetry)</h4>

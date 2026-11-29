@@ -21,6 +21,7 @@ import {
   subscribeWorkspaceSettings,
 } from '../services/firestoreErp';
 import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './AuthContext';
+import { listPendingFirestoreWrites } from '../services/pendingFirestoreWrites';
 
 interface SettingsContextValue {
   settings: AppSettings;
@@ -44,6 +45,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   const saveTimerRef = useRef<number | null>(null);
   const lastLocalEditAtRef = useRef<number>(0);
+  const hasPendingLocalSettingsRef = useRef(false);
 
   const canSyncCloud = Boolean(
     isCloudActive &&
@@ -55,6 +57,25 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  useEffect(() => {
+    if (!canSyncCloud || !profile?.uid || !profile.workspaceId) return;
+    let cancelled = false;
+    void listPendingFirestoreWrites(profile.uid).then((pending) => {
+      if (cancelled) return;
+      const localSettings = pending.find((entry) => entry.operation === 'settings' && entry.documentId === profile.workspaceId);
+      if (!localSettings) return;
+      const recovered = { ...DEFAULT_APP_SETTINGS, ...(localSettings.payload as Partial<AppSettings>) };
+      settingsRef.current = recovered;
+      setSettings(recovered);
+      hasPendingLocalSettingsRef.current = true;
+      lastLocalEditAtRef.current = Date.now();
+      setSettingsSyncError('تم استعادة تعديلات غير متزامنة من IndexedDB المحلي لهذا المتصفح. أعد المحاولة لمزامنتها مع Firestore.');
+    }).catch((error) => {
+      console.warn('Could not restore locally queued settings:', error);
+    });
+    return () => { cancelled = true; };
+  }, [canSyncCloud, profile?.uid, profile?.workspaceId]);
 
   useEffect(() => {
     return () => {
@@ -79,6 +100,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       (remote) => {
         // Ignore stale snapshot echoes while user has an active or very recent local edit
         if (
+          hasPendingLocalSettingsRef.current ||
           saveTimerRef.current !== null ||
           Date.now() - lastLocalEditAtRef.current < 1600
         ) {
@@ -113,9 +135,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     try {
       await saveWorkspaceSettings(profile.workspaceId, settingsRef.current);
+      hasPendingLocalSettingsRef.current = false;
       setSettingsSyncError(null);
       return true;
     } catch (err) {
+      hasPendingLocalSettingsRef.current = true;
       setSettingsSyncError(formatFirestoreErrorAr(err));
       return false;
     }
@@ -129,6 +153,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       };
       settingsRef.current = next;
       lastLocalEditAtRef.current = Date.now();
+      hasPendingLocalSettingsRef.current = Boolean(canSyncCloud && profile?.workspaceId);
       setSettings(next);
 
       if (canSyncCloud && profile?.workspaceId) {
@@ -139,8 +164,12 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         saveTimerRef.current = window.setTimeout(() => {
           saveTimerRef.current = null;
           void saveWorkspaceSettings(targetWsId, settingsRef.current)
-            .then(() => setSettingsSyncError(null))
+            .then(() => {
+              hasPendingLocalSettingsRef.current = false;
+              setSettingsSyncError(null);
+            })
             .catch((err) => {
+              hasPendingLocalSettingsRef.current = true;
               setSettingsSyncError(formatFirestoreErrorAr(err));
             });
         }, 450);
@@ -155,12 +184,17 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       saveTimerRef.current = null;
     }
     lastLocalEditAtRef.current = Date.now();
+    hasPendingLocalSettingsRef.current = Boolean(canSyncCloud && profile?.workspaceId);
     settingsRef.current = DEFAULT_APP_SETTINGS;
     setSettings(DEFAULT_APP_SETTINGS);
     if (canSyncCloud && profile?.workspaceId) {
       void saveWorkspaceSettings(profile.workspaceId, DEFAULT_APP_SETTINGS)
-        .then(() => setSettingsSyncError(null))
+        .then(() => {
+          hasPendingLocalSettingsRef.current = false;
+          setSettingsSyncError(null);
+        })
         .catch((err) => {
+          hasPendingLocalSettingsRef.current = true;
           setSettingsSyncError(formatFirestoreErrorAr(err));
         });
     }
