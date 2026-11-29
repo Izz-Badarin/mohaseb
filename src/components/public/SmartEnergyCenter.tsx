@@ -38,21 +38,19 @@ import { RawafidLogo } from '../RawafidLogo';
 
 export type SmartCenterPanelTab = 'calculator' | 'consultant' | 'lead';
 export type SmartSystemType = 'hybrid' | 'ongrid' | 'offgrid' | 'pumping';
-export type SmartCalcInputMode = 'daily_kwh' | 'target_kw';
-
 export interface SmartCalculatorState {
-  inputMode: SmartCalcInputMode;
-  dailyKwh: number;
-  targetKw: number;
+  dayKwh: number;
+  nightKwh: number;
+  backupHours: 4 | 8 | 12 | 24;
   panelWatt: number;
   systemType: SmartSystemType;
   phase: '1p' | '3p';
 }
 
 export const DEFAULT_SMART_CALC_STATE: SmartCalculatorState = {
-  inputMode: 'daily_kwh',
-  dailyKwh: 35,
-  targetKw: 10,
+  dayKwh: 35,
+  nightKwh: 25,
+  backupHours: 8,
   panelWatt: 720,
   systemType: 'hybrid',
   phase: '3p',
@@ -119,73 +117,62 @@ const QUICK_PROMPTS: Array<{ label: string; question: string; lang: 'ar' | 'en' 
 
 export function computeSmartCalculation(state: SmartCalculatorState): CalculatorContextPayload {
   const PSH = 5.2;
-  const PR = 0.82;
-
-  const dailyKwh =
-    state.inputMode === 'daily_kwh'
-      ? Math.max(5, Math.min(2000, Number(state.dailyKwh) || 35))
-      : Number((Math.max(3, Math.min(250, Number(state.targetKw) || 10)) * PSH * PR).toFixed(1));
-
+  const performanceRatio = 0.82;
+  const dayKwh = Math.max(0, Math.min(2000, Number(state.dayKwh) || 0));
+  const nightKwh = Math.max(0, Math.min(2000, Number(state.nightKwh) || 0));
+  const dailyKwh = Math.max(1, Math.min(4000, dayKwh + nightKwh));
   const monthlyKwh = Math.round(dailyKwh * 30);
-
-  let estimatedKw =
-    state.inputMode === 'target_kw'
-      ? Math.max(3, Math.min(250, Number(state.targetKw) || 10))
-      : Number(Math.max(3, dailyKwh / (PSH * PR)).toFixed(1));
-
-  if (state.inputMode === 'daily_kwh') {
-    estimatedKw = Number(Math.max(3, estimatedKw).toFixed(1));
-  }
-
+  const backupHours = [4, 8, 12, 24].includes(state.backupHours) ? state.backupHours : 8;
+  const requiredDcKw = Number(Math.max(3, dailyKwh / (PSH * performanceRatio)).toFixed(1));
   const panelWatt = state.panelWatt || 720;
-  const panelsCount = Math.max(4, Math.ceil((estimatedKw * 1060) / panelWatt));
+  const panelsCount = Math.max(4, Math.ceil((requiredDcKw * 1060) / panelWatt));
   const actualKwp = Number(((panelsCount * panelWatt) / 1000).toFixed(2));
-  const effectivePhase: '1p' | '3p' = estimatedKw > 10 ? '3p' : state.phase;
+  const effectivePhase: '1p' | '3p' = requiredDcKw > 10 ? '3p' : state.phase;
 
-  let invCap = 5;
-  if (estimatedKw > 50) invCap = Math.ceil(estimatedKw / 50) * 50;
-  else if (estimatedKw > 35) invCap = 50;
-  else if (estimatedKw > 20) invCap = 30;
-  else if (estimatedKw > 12) invCap = 20;
-  else if (estimatedKw > 8) invCap = 12;
-  else if (estimatedKw > 5) invCap = 8;
+  let inverterCapacityKw = 5;
+  if (requiredDcKw > 50) inverterCapacityKw = Math.ceil(requiredDcKw / 50) * 50;
+  else if (requiredDcKw > 35) inverterCapacityKw = 50;
+  else if (requiredDcKw > 20) inverterCapacityKw = 30;
+  else if (requiredDcKw > 12) inverterCapacityKw = 20;
+  else if (requiredDcKw > 8) inverterCapacityKw = 12;
+  else if (requiredDcKw > 5) inverterCapacityKw = 8;
 
   const recommendedInverter =
     state.systemType === 'pumping'
-      ? `عاكس ضخ شمسي VFD بقدرة ${estimatedKw <= 7.5 ? 7.5 : estimatedKw <= 15 ? 15 : 22}kW (3 فاز)`
+      ? `عاكس ضخ شمسي VFD بقدرة ${requiredDcKw <= 7.5 ? 7.5 : requiredDcKw <= 15 ? 15 : 22}kW (3 فاز)`
       : state.systemType === 'ongrid'
-        ? `عاكس أون-جريد Deye ${invCap}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`
+        ? `عاكس أون-جريد Deye ${inverterCapacityKw}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`
         : state.systemType === 'offgrid'
-          ? `عاكس أوف-جريد Deye ${invCap}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`
-          : invCap > 50
-            ? `${Math.ceil(invCap / 50)} × عاكس هجين Deye 50kW صناعي (3 فاز)`
-            : `عاكس هجين Deye ${invCap}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`;
+          ? `عاكس أوف-جريد Deye ${inverterCapacityKw}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`
+          : inverterCapacityKw > 50
+            ? `${Math.ceil(inverterCapacityKw / 50)} × عاكس هجين Deye 50kW صناعي (3 فاز)`
+            : `عاكس هجين Deye ${inverterCapacityKw}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`;
 
-  let batteryKwh = 0;
-  if (state.systemType === 'hybrid' || state.systemType === 'offgrid') {
-    const nightRatio = state.systemType === 'offgrid' ? 0.85 : 0.6;
-    const rawKwh = (dailyKwh * nightRatio) / 0.85;
-    if (rawKwh <= 7) batteryKwh = 6.14;
-    else if (rawKwh <= 17) batteryKwh = 16;
-    else if (rawKwh <= 34) batteryKwh = 32;
-    else batteryKwh = Math.ceil(rawKwh / 16) * 16;
-  }
-
-  // Average annual production across Palestine ~ 1680 kWh per kWp/yr; tariff ~ 0.62 ILS/kWh
+  const needsStorage = state.systemType === 'hybrid' || state.systemType === 'offgrid';
+  const batteryUnitKwh = 5.12;
+  const batterySizingKwh = needsStorage && nightKwh > 0
+    ? (nightKwh * (backupHours / 24) * 1.15) / (0.9 * 0.92)
+    : 0;
+  const batteryCount = batterySizingKwh > 0 ? Math.max(1, Math.ceil(batterySizingKwh / batteryUnitKwh)) : 0;
+  const batteryKwh = Number((batteryCount * batteryUnitKwh).toFixed(2));
+  const batteryRuntimeHours = nightKwh > 0
+    ? Number(((batteryKwh * 0.9 * 0.92 / nightKwh) * 24).toFixed(1))
+    : 0;
+  const autonomyDays = Number((batteryRuntimeHours / 24).toFixed(2));
+  const expectedDailyProductionKwh = Number((actualKwp * PSH * performanceRatio).toFixed(1));
   const annualProductionKwh = actualKwp * 1680;
   const annualSavingsIls = Math.round(annualProductionKwh * 0.62);
-
-  // Payback model reflecting battery capex vs grid-tied ROI
-  const basePayback =
-    state.systemType === 'ongrid'
-      ? 3.3
-      : state.systemType === 'pumping'
-        ? 3.0
-        : state.systemType === 'offgrid'
-          ? 5.4
-          : 4.5;
-  const scaleDiscount = Math.min(0.8, estimatedKw / 80);
-  const paybackYears = Number(Math.max(2.5, basePayback - scaleDiscount).toFixed(1));
+  const basePayback = state.systemType === 'ongrid' ? 3.3 : state.systemType === 'pumping' ? 3 : state.systemType === 'offgrid' ? 5.4 : 4.5;
+  const paybackYears = Number(Math.max(2.5, basePayback - Math.min(0.8, requiredDcKw / 80)).toFixed(1));
+  const panelRecommendation = `ألواح عالية الكفاءة بقدرة ${panelWatt}W (الخيار المحدد في الحاسبة)`;
+  const batteryRecommendation = batteryKwh > 0
+    ? `${batteryCount} × بطارية LiFePO4 اسمية 5.12 kWh (${batteryKwh} kWh إجمالي)`
+    : needsStorage
+      ? 'لا يلزم تخزين حسب قيمة الاستهلاك الليلي المدخلة'
+      : 'لا بطاريات — نظام أون-جريد';
+  const batteryReason = needsStorage
+    ? `احتُسبت السعة من استهلاك الليل ${nightKwh} kWh/يوم، واحتياطي ${backupHours} ساعة، وهامش أمان 15%، مع عمق تفريغ 90% وكفاءة تحويل 92%.`
+    : 'اختير نظام دون تخزين؛ لا يوفّر طاقة احتياطية عند انقطاع الشبكة.';
 
   return {
     systemType: state.systemType,
@@ -200,6 +187,18 @@ export function computeSmartCalculation(state: SmartCalculatorState): Calculator
     annualSavingsIls,
     paybackYears,
     phase: effectivePhase,
+    dayKwh,
+    nightKwh,
+    backupHours,
+    batteryCount,
+    batteryRuntimeHours,
+    autonomyDays,
+    expectedDailyProductionKwh,
+    panelRecommendation,
+    batteryRecommendation,
+    batteryReason,
+    solarSizingReason: `قُدرت قدرة الألواح من إجمالي الاستهلاك ${dailyKwh} kWh/يوم ÷ (${PSH} ساعة شمس ذروة × معامل أداء ${performanceRatio})، ثم أضيف هامش تصميم للألواح 6%.`,
+    inverterReason: `اختيرت قدرة انفرتر تقريبية ${inverterCapacityKw} kW على أساس حجم المنظومة؛ يلزم اعتمادها بعد مراجعة ذروة الأحمال وبدء المحركات والطور الكهربائي.`,
   };
 }
 
@@ -365,7 +364,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
   };
 
   const handleTransitionToConsultant = () => {
-    const defaultQ = `ما النظام والمعدات الأنسب لي بناءً على استهلاك ${calcResult.dailyKwh} kWh/يوم وقدرة ${calcResult.estimatedKw} kW (${SYSTEM_TYPE_META[calcState.systemType].ar})؟`;
+    const defaultQ = `حلّل لي النظام الأنسب بناءً على استهلاك نهاري ${calcResult.dayKwh} kWh وليلي ${calcResult.nightKwh} kWh (الإجمالي ${calcResult.dailyKwh} kWh/يوم)، واحتياطي ${calcResult.backupHours} ساعة. الحاسبة تقترح ${calcResult.estimatedKw} kWp، ${calcResult.panelsCount} لوحاً، وبطاريات ${calcResult.batteryKwh} kWh وانفرتر ${calcResult.recommendedInverter}. هل هذا مناسب وكيف يمكن تحسين التكلفة؟`;
     onChangeQuestionText(defaultQ);
     onChangeTab('consultant');
     void runConsultation(defaultQ, 'ar');
@@ -374,12 +373,16 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
   const buildCombinedSummaryLines = () => {
     const lines = [
       `نوع النظام: ${SYSTEM_TYPE_META[calcState.systemType].ar}`,
-      `الاستهلاك اليومي: ${calcResult.dailyKwh} kWh/يوم (${calcResult.monthlyKwh} kWh/شهر)`,
-      `القدرة المقترحة: ${calcResult.estimatedKw} kWp (${calcResult.panelsCount} × لوح Jinko ${calcResult.panelWatt}W)`,
+      `الاستهلاك النهاري: ${calcResult.dayKwh} kWh/day · الاستهلاك الليلي: ${calcResult.nightKwh} kWh/day · الإجمالي: ${calcResult.dailyKwh} kWh/day (${calcResult.monthlyKwh} kWh/month)`,
+      `القدرة الشمسية المطلوبة: ${calcResult.estimatedKw} kWp (${calcResult.panelsCount} × ${calcResult.panelWatt}W؛ ${calcResult.panelRecommendation})`,
+      `الإنتاج الشمسي اليومي التقديري: ${calcResult.expectedDailyProductionKwh} kWh/day`,
       `الانفرتر المقترح: ${calcResult.recommendedInverter}`,
       calcResult.batteryKwh > 0
-        ? `سعة البطاريات: ${calcResult.batteryKwh} kWh (ليثيوم LiFePO4)`
+        ? `البطاريات: ${calcResult.batteryRecommendation} · احتياطي ${calcResult.backupHours} ساعة · تشغيل متوقع ${calcResult.batteryRuntimeHours} ساعة (${calcResult.autonomyDays} يوم)`
         : 'التخزين: بدون بطاريات (On-Grid)',
+      `مبرر التخزين: ${calcResult.batteryReason}`,
+      `مبرر الألواح: ${calcResult.solarSizingReason}`,
+      `مبرر الانفرتر: ${calcResult.inverterReason}`,
       `التوفير السنوي المتوقع: ~${calcResult.annualSavingsIls.toLocaleString()} ₪ | الاسترداد: ~${calcResult.paybackYears} سنوات`,
     ];
     if (consultationResult) {
@@ -492,7 +495,10 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
       }
     >
       {/* Header Band */}
-      <div className="bg-gradient-to-l from-[#06294e] via-[#0a3666] to-[#06294e] dark:from-slate-950 dark:via-[#06294e]/90 dark:to-slate-950 px-4 sm:px-6 py-4 text-white border-b border-[#06294e]/25 dark:border-slate-800 shrink-0">
+      <div
+        className="bg-gradient-to-l from-[#06294e] via-[#0a3666] to-[#06294e] dark:from-slate-950 dark:via-[#06294e]/90 dark:to-slate-950 px-4 sm:px-6 py-4 text-white border-b border-[#06294e]/25 dark:border-slate-800 shrink-0"
+        style={isDrawer ? { paddingTop: 'max(1rem, env(safe-area-inset-top))' } : undefined}
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-black text-[#ffb07a]">
@@ -514,10 +520,11 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
             <button
               type="button"
               onClick={onCloseDrawer}
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition shrink-0"
+              className="min-w-11 min-h-11 px-3 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-black flex items-center justify-center gap-1.5 transition shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
               aria-label="إغلاق مركز الطاقة الذكي"
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
+              <span className="text-xs sm:hidden">إغلاق</span>
             </button>
           )}
         </div>
@@ -564,155 +571,64 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className={isDrawer ? 'flex-1 overflow-y-auto p-4 sm:p-6 space-y-5' : 'p-5 sm:p-7 space-y-6'}>
+      <div className={isDrawer ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 pb-[env(safe-area-inset-bottom)] space-y-5' : 'p-5 sm:p-7 space-y-6'}>
         {/* TAB 1: SMART CALCULATOR */}
         {activeTab === 'calculator' && (
           <div className="space-y-5">
             <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-              {/* Input Mode + Numeric Input */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-black text-[#06294e] dark:text-white">
-                  أدخل استهلاكك أو القدرة المطلوبة:
+              <div className="space-y-4">
+                <div>
+                  <div className="text-xs font-black text-[#06294e] dark:text-white mb-1">أدخل استهلاكك حسب وقت الاستخدام</div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">افصل الاستهلاك النهاري عن الليلي لتحسين تقدير البطاريات والإنتاج الشمسي.</p>
                 </div>
-                <div className="inline-flex bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-1 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => onChangeCalcState((s) => ({ ...s, inputMode: 'daily_kwh' }))}
-                    className={`px-3 py-1 rounded-lg font-bold transition whitespace-nowrap ${
-                      calcState.inputMode === 'daily_kwh'
-                        ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
-                        : 'text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    حسب الاستهلاك اليومي (kWh)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeCalcState((s) => ({ ...s, inputMode: 'target_kw' }))}
-                    className={`px-3 py-1 rounded-lg font-bold transition whitespace-nowrap ${
-                      calcState.inputMode === 'target_kw'
-                        ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
-                        : 'text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    حسب قدرة النظام (kW)
-                  </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {([
+                    { key: 'dayKwh' as const, id: 'smart-day-kwh', title: 'الاستهلاك النهاري', icon: Sun, helper: 'خلال توفر الطاقة الشمسية' },
+                    { key: 'nightKwh' as const, id: 'smart-night-kwh', title: 'الاستهلاك الليلي', icon: BatteryCharging, helper: 'بعد غروب الشمس' },
+                  ]).map(({ key, id, title, icon: Icon, helper }) => (
+                    <label key={key} htmlFor={id} className="block rounded-xl border border-[#d5e0ec] dark:border-slate-800 bg-[#f8fafc] dark:bg-slate-950 p-3 space-y-2">
+                      <span className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+                        <Icon className="w-4 h-4 text-[#f37021]" /> {title}
+                      </span>
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">{helper}</span>
+                      <span className="flex items-center gap-2">
+                        <input
+                          id={id}
+                          type="number"
+                          min={0}
+                          max={2000}
+                          step={1}
+                          inputMode="decimal"
+                          value={calcState[key]}
+                          onChange={(e) => onChangeCalcState((s) => ({ ...s, [key]: Math.max(0, Math.min(2000, Number(e.target.value) || 0)) }))}
+                          dir="ltr"
+                          className="min-w-0 flex-1 rounded-lg bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 px-3 py-2 text-sm font-mono font-black text-[#06294e] dark:text-white"
+                        />
+                        <span className="text-xs font-bold text-slate-500">kWh/day</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-slate-700 dark:text-slate-300">ساعات التشغيل الاحتياطي المطلوبة (Backup Hours)</div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {([4, 8, 12, 24] as const).map((hours) => (
+                      <button
+                        key={hours}
+                        type="button"
+                        aria-pressed={calcState.backupHours === hours}
+                        onClick={() => onChangeCalcState((s) => ({ ...s, backupHours: hours }))}
+                        className={`py-2 rounded-lg border text-xs font-black transition ${calcState.backupHours === hours ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-[#d5e0ec] dark:border-slate-800 hover:border-[#f37021]'}`}
+                      >{hours} ساعة</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/20 px-3 py-2 text-xs font-bold text-sky-900 dark:text-sky-100">
+                  إجمالي الاستهلاك: <span className="font-mono">{calcResult.dailyKwh} kWh/day</span>
+                  <span className="mx-2 text-sky-500">·</span>
+                  المتوقع شهرياً: <span className="font-mono">{calcResult.monthlyKwh} kWh</span>
                 </div>
               </div>
-
-              {calcState.inputMode === 'daily_kwh' ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="smart-daily-kwh" className="font-bold text-slate-700 dark:text-slate-300">
-                      متوسط الاستهلاك اليومي للكهرباء (kWh / يوم)
-                    </label>
-                    <span className="font-mono font-black text-base text-[#f37021] tabular-nums">
-                      {calcState.dailyKwh} kWh/يوم
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <input
-                      id="smart-daily-kwh"
-                      type="range"
-                      min={10}
-                      max={300}
-                      step={5}
-                      value={Math.min(300, calcState.dailyKwh)}
-                      onChange={(e) =>
-                        onChangeCalcState((s) => ({ ...s, dailyKwh: Number(e.target.value) }))
-                      }
-                      className="flex-1 accent-[#f37021] cursor-pointer"
-                    />
-                    <input
-                      type="number"
-                      min={5}
-                      max={2000}
-                      value={calcState.dailyKwh}
-                      onChange={(e) =>
-                        onChangeCalcState((s) => ({
-                          ...s,
-                          dailyKwh: Math.max(5, Number(e.target.value) || 5),
-                        }))
-                      }
-                      dir="ltr"
-                      aria-label="الاستهلاك اليومي بالكيلوواط ساعة"
-                      className="w-24 bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-sm font-mono font-bold text-center text-[#06294e] dark:text-white tabular-nums"
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {[20, 35, 50, 80, 120, 200].map((val) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() => onChangeCalcState((s) => ({ ...s, dailyKwh: val }))}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono tabular-nums transition ${
-                          calcState.dailyKwh === val
-                            ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
-                            : 'bg-[#f4f7fb] dark:bg-slate-950 text-slate-700 dark:text-slate-300 border border-[#d5e0ec] dark:border-slate-800'
-                        }`}
-                      >
-                        {val} kWh
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="smart-target-kw" className="font-bold text-slate-700 dark:text-slate-300">
-                      قدرة المنظومة المطلوبة (kW)
-                    </label>
-                    <span className="font-mono font-black text-base text-[#f37021] tabular-nums">
-                      {calcState.targetKw} kW
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <input
-                      id="smart-target-kw"
-                      type="range"
-                      min={3}
-                      max={100}
-                      step={1}
-                      value={Math.min(100, calcState.targetKw)}
-                      onChange={(e) =>
-                        onChangeCalcState((s) => ({ ...s, targetKw: Number(e.target.value) }))
-                      }
-                      className="flex-1 accent-[#f37021] cursor-pointer"
-                    />
-                    <input
-                      type="number"
-                      min={3}
-                      max={250}
-                      value={calcState.targetKw}
-                      onChange={(e) =>
-                        onChangeCalcState((s) => ({
-                          ...s,
-                          targetKw: Math.max(3, Number(e.target.value) || 3),
-                        }))
-                      }
-                      dir="ltr"
-                      aria-label="القدرة بالكيلوواط"
-                      className="w-24 bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-sm font-mono font-bold text-center text-[#06294e] dark:text-white tabular-nums"
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {[5, 8, 12, 20, 30, 50].map((kw) => (
-                      <button
-                        key={kw}
-                        type="button"
-                        onClick={() => onChangeCalcState((s) => ({ ...s, targetKw: kw }))}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono tabular-nums transition ${
-                          calcState.targetKw === kw
-                            ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
-                            : 'bg-[#f4f7fb] dark:bg-slate-950 text-slate-700 dark:text-slate-300 border border-[#d5e0ec] dark:border-slate-800'
-                        }`}
-                      >
-                        {kw} kW
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               {/* System Type & Panel Watt */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#e1eaf3] dark:border-slate-800">
@@ -772,13 +688,13 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
               <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
                 <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-semibold">
                   <Sun className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                  <span>عدد الألواح المطلوبة</span>
+                  <span>القدرة والألواح المطلوبة</span>
                 </div>
                 <div className="text-lg font-black text-[#06294e] dark:text-white font-mono tabular-nums">
                   {calcResult.panelsCount} لوح ({calcResult.panelWatt}W)
                 </div>
                 <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  إجمالي {calcResult.estimatedKw} kWp
+                  إجمالي {calcResult.estimatedKw} kWp · {calcResult.panelRecommendation}
                 </div>
               </div>
 
@@ -791,20 +707,22 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                   {calcResult.batteryKwh > 0 ? `${calcResult.batteryKwh} kWh` : 'بدون بطاريات'}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  {calcResult.batteryKwh > 0 ? 'ليثيوم LiFePO4' : 'ربط مباشر على الشبكة'}
+                  {calcResult.batteryKwh > 0
+                    ? `${calcResult.batteryCount} بطارية LiFePO4 · تشغيل ${calcResult.batteryRuntimeHours} ساعة`
+                    : 'ربط مباشر على الشبكة'}
                 </div>
               </div>
 
               <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
                 <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-semibold">
                   <Zap className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                  <span>استهلاك الطاقة اليومي</span>
+                  <span>الأحمال اليومية</span>
                 </div>
                 <div className="text-lg font-black text-[#06294e] dark:text-white font-mono tabular-nums">
-                  {calcResult.dailyKwh} kWh
+                  {calcResult.dailyKwh} kWh/day
                 </div>
                 <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  ~{calcResult.monthlyKwh.toLocaleString()} kWh/شهر
+                  نهار {calcResult.dayKwh} · ليل {calcResult.nightKwh} · {calcResult.monthlyKwh.toLocaleString()} kWh/mo
                 </div>
               </div>
 
@@ -843,6 +761,18 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
               </div>
             </div>
 
+            <section className="rounded-2xl border border-[#f37021]/25 bg-gradient-to-l from-orange-50 to-sky-50 dark:from-slate-900 dark:to-slate-950 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-black text-[#06294e] dark:text-white">كيف وصلنا إلى هذه التقديرات؟</h4>
+                <span className="text-xs font-black text-[#d95d14] dark:text-[#ff944d]">إنتاج تقديري {calcResult.expectedDailyProductionKwh} kWh/day</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
+                <p className="rounded-xl bg-white/80 dark:bg-slate-950/70 p-3"><strong className="text-[#06294e] dark:text-white">المنظومة الشمسية:</strong> {calcResult.solarSizingReason}</p>
+                <p className="rounded-xl bg-white/80 dark:bg-slate-950/70 p-3"><strong className="text-[#06294e] dark:text-white">البطاريات:</strong> {calcResult.batteryReason}</p>
+                <p className="rounded-xl bg-white/80 dark:bg-slate-950/70 p-3 sm:col-span-2"><strong className="text-[#06294e] dark:text-white">الانفرتر:</strong> {calcResult.inverterReason} الاحتياطي المحدد {calcResult.backupHours} ساعة؛ استقلالية السعة المقترحة تقارب {calcResult.autonomyDays} يوم عند متوسط الحمل الليلي الحالي.</p>
+              </div>
+            </section>
+
             {/* Seamless Transition CTA from Calculator to AI Consultant */}
             <div className="flex flex-col sm:flex-row gap-2.5">
               <button
@@ -860,7 +790,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 className="py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition whitespace-nowrap"
               >
                 <ClipboardCheck className="w-4 h-4 shrink-0" />
-                <span>طلب عرض سعر فوري</span>
+                <span>✅ طلب عرض سعر لهذا النظام</span>
               </button>
             </div>
           </div>
@@ -1440,6 +1370,12 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                   <td style={{ padding: '6px' }}>{calcResult.dailyKwh} kWh/يوم</td>
                 </tr>
                 <tr>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>الاستهلاك النهاري / الليلي:</td>
+                  <td style={{ padding: '6px' }}>{calcResult.dayKwh} / {calcResult.nightKwh} kWh/day</td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>الاحتياطي / الاستقلالية:</td>
+                  <td style={{ padding: '6px' }}>{calcResult.backupHours} ساعة / {calcResult.autonomyDays} يوم</td>
+                </tr>
+                <tr>
                   <td style={{ padding: '6px', fontWeight: 700 }}>عدد الألواح:</td>
                   <td style={{ padding: '6px' }}>
                     {calcResult.panelsCount} لوح ({calcResult.panelWatt}W) = {calcResult.estimatedKw} kWp
@@ -1459,6 +1395,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 </tr>
               </tbody>
             </table>
+            <p style={{ margin: '12px 0 0', fontSize: '11px', lineHeight: 1.7 }}><strong>مبررات التقدير:</strong> {calcResult.solarSizingReason} {calcResult.batteryReason} {calcResult.inverterReason} الإنتاج اليومي المتوقع {calcResult.expectedDailyProductionKwh} kWh.</p>
           </div>
 
           {consultationResult && (
@@ -1550,24 +1487,47 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
   launcherPosition = 'right',
 }) => {
   const [minimized, setMinimized] = useState(false);
-  const [isScrolling, setIsScrolling] = useState(false);
+  const [launcherVisible, setLauncherVisible] = useState(true);
 
-  // Mobile smart scroll visibility: hide softly while scrolling, reappear calmly when paused
+  // Hide while scrolling down, restore on upward movement or shortly after scroll settles.
   useEffect(() => {
+    let previousY = window.scrollY;
     let pauseTimer: number | undefined;
+    let frame = 0;
     const onScroll = () => {
-      setIsScrolling(true);
-      if (pauseTimer) window.clearTimeout(pauseTimer);
-      pauseTimer = window.setTimeout(() => {
-        setIsScrolling(false);
-      }, 420);
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        const currentY = window.scrollY;
+        const delta = currentY - previousY;
+        if (currentY < 80) setLauncherVisible(true);
+        else if (Math.abs(delta) > 7) setLauncherVisible(delta < 0);
+        previousY = currentY;
+        if (pauseTimer) window.clearTimeout(pauseTimer);
+        pauseTimer = window.setTimeout(() => setLauncherVisible(true), 850);
+      });
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       window.removeEventListener('scroll', onScroll);
       if (pauseTimer) window.clearTimeout(pauseTimer);
+      if (frame) window.cancelAnimationFrame(frame);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, onClose]);
 
   const positionClass =
     launcherPosition === 'left'
@@ -1579,10 +1539,8 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
       {/* Always-Visible Floating Action Button across all pages */}
       {!isOpen && (
         <div
-          className={`no-print fixed ${positionClass} z-40 flex items-center gap-1.5 transition-all duration-300 ${
-            isScrolling
-              ? 'md:opacity-100 md:translate-y-0 opacity-0 translate-y-4 pointer-events-none md:pointer-events-auto'
-              : 'opacity-100 translate-y-0'
+          className={`no-print fixed ${positionClass} z-40 flex items-center gap-1.5 transition-[opacity,transform] duration-300 ease-out motion-reduce:transition-none ${
+            launcherVisible ? 'opacity-100 translate-y-0 pointer-events-auto' : 'opacity-0 translate-y-4 pointer-events-none'
           }`}
         >
           {minimized ? (
@@ -1594,12 +1552,10 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
               }}
               aria-label="فتح مركز الطاقة الذكي"
               title="مركز الطاقة الذكي"
-              className="h-11 px-3 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] text-white shadow-2xl shadow-[#06294e]/35 flex items-center justify-center gap-1.5 border border-white/20 transition"
+              className="smart-energy-launcher h-11 px-3 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] text-white shadow-2xl shadow-[#06294e]/35 flex items-center justify-center gap-1.5 border border-white/20 transition"
             >
               <Zap className="w-4 h-4 text-[#ffb07a] dark:text-white shrink-0" />
-              <span className="text-xs font-black hidden sm:inline whitespace-nowrap">
-                مركز الطاقة الذكي
-              </span>
+              <span className="text-xs font-black whitespace-nowrap">⚡ احسب واستشر</span>
             </button>
           ) : (
             <div className="group flex items-center gap-1.5">
@@ -1607,7 +1563,7 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
                 type="button"
                 onClick={onOpen}
                 aria-label="مركز الطاقة الذكي"
-                className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white shadow-2xl shadow-[#06294e]/30 flex items-center gap-2 sm:gap-2.5 border border-white/20 transition max-w-[76vw] sm:max-w-none"
+                className="smart-energy-launcher px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white shadow-2xl shadow-[#06294e]/30 flex items-center gap-2 sm:gap-2.5 border border-white/20 transition max-w-[76vw] sm:max-w-none hover:-translate-y-0.5 hover:shadow-[#f37021]/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f37021]"
               >
                 <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-[#f37021] dark:bg-[#06294e] flex items-center justify-center shrink-0 shadow-inner">
                   <Zap className="w-4 h-4 text-white fill-white/20" />
@@ -1615,10 +1571,11 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
                 <div className="text-right leading-tight">
                   <div className="text-xs sm:text-sm font-black whitespace-nowrap flex items-center gap-1">
                     <span aria-hidden="true">⚡</span>
-                    <span>مركز الطاقة الذكي</span>
+                    <span>احسب واستشر</span>
                   </div>
-                  <div className="hidden md:block text-[10px] text-slate-200 whitespace-nowrap">
-                    الحاسبة الهندسية + المستشار الذكي
+                  <div className="flex items-center gap-1 text-[10px] text-slate-200 whitespace-nowrap">
+                    <Bot className="w-3 h-3 text-[#ffb07a] shrink-0" />
+                    <span>مركز الطاقة الذكي</span>
                   </div>
                 </div>
               </button>
@@ -1640,12 +1597,15 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
       {/* Side Panel / Smart Popup Modal */}
       {isOpen && (
         <div
-          className={`no-print fixed inset-0 z-50 bg-[#06294e]/60 dark:bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-stretch ${
+          className={`no-print fixed inset-0 z-50 bg-[#06294e]/60 dark:bg-slate-950/75 backdrop-blur-sm flex items-stretch ${
             launcherPosition === 'left' ? 'justify-end' : 'justify-start'
           }`}
           role="dialog"
           aria-modal="true"
           aria-label="مركز الطاقة الذكي"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) onClose();
+          }}
         >
           {launcherPosition === 'left' && (
             <button
@@ -1656,7 +1616,7 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
             />
           )}
           <div
-            className={`w-full sm:max-w-2xl h-[92vh] sm:h-full rounded-t-3xl sm:rounded-none shadow-2xl overflow-hidden border-t sm:border-t-0 ${
+            className={`w-full sm:w-[min(92vw,48rem)] sm:max-w-3xl h-[100dvh] sm:h-full rounded-none shadow-2xl overflow-hidden border-0 sm:border-t-0 ${
               launcherPosition === 'left' ? 'sm:border-r' : 'sm:border-l'
             } border-[#cbd5e1] dark:border-slate-800`}
           >

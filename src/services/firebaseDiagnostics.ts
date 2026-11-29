@@ -1,17 +1,22 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
   getDocs,
   limit,
   query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db } from '../firebase';
 import { AppSettings, Project, Product, SolarSystemPackage, UserProfile } from '../types';
 import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID } from '../contexts/AuthContext';
 import { saveWorkspaceSettings } from './firestoreErp';
+import { getFirebaseTelemetry, recordFirebaseError, recordFirebaseRead, recordFirebaseWrite } from './firebaseTelemetry';
 import { buildPublicShowcaseSnapshot, publishPublicShowcase } from './publicCatalogSync';
 
 export type DiagnosticCheckStatus = 'ok' | 'warning' | 'denied' | 'missing' | 'error';
@@ -56,6 +61,7 @@ export interface FirebaseDiagnosticReport {
   userDocCheck: DiagnosticOpResult;
   workspaceDocCheck: DiagnosticOpResult;
   membershipDocCheck: DiagnosticOpResult;
+  inviteDocCheck: DiagnosticOpResult;
   readSettingsTest: DiagnosticOpResult;
   readPublicCatalogTest: DiagnosticOpResult;
   readInquiriesTest: DiagnosticOpResult;
@@ -63,6 +69,10 @@ export interface FirebaseDiagnosticReport {
   writePublicCatalogTest?: DiagnosticOpResult;
   diagnosisSummary: string[];
   needsConsoleRulesPublish: boolean;
+  rulesCheckResult: DiagnosticOpResult;
+  missingCollectionCheck: DiagnosticOpResult;
+  missingDocumentCheck: DiagnosticOpResult;
+  lastPermissionError: { timestampIso: string; operation: string; path: string; code: string; message: string } | null;
 }
 
 function extractErrorCodeAndMsg(err: unknown): { code: string; message: string } {
@@ -260,6 +270,36 @@ export async function runFirebaseReadDiagnostics(params: {
     }
   }
 
+  // Rules dependency used only during invite-based onboarding; derive the same ID as hasMatchingInviteForRole().
+  let inviteDocCheck: DiagnosticOpResult = {
+    status: 'error',
+    label: 'تعذر فحص workspaceInvites',
+    detail: 'يتطلب حساباً مسجلاً ببريد إلكتروني.',
+  };
+  if (uid && email) {
+    const inviteId = email.toLowerCase().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const t0 = Date.now();
+    try {
+      const inviteSnap = await getDoc(doc(db, 'workspaceInvites', inviteId));
+      inviteDocCheck = {
+        status: inviteSnap.exists() ? 'ok' : 'missing',
+        label: inviteSnap.exists() ? 'مستند دعوة المستخدم موجود' : 'لا توجد دعوة لهذا البريد حالياً',
+        detail: `workspaceInvites/${inviteId} · ${inviteSnap.exists() ? 'موجود' : 'غير موجود'} (اعتماد شرطي للتسجيل/قبول الدعوات فقط، وليس لقراءة appSettings).`,
+        exists: inviteSnap.exists(),
+        latencyMs: Date.now() - t0,
+      };
+    } catch (err) {
+      const { code, message } = extractErrorCodeAndMsg(err);
+      inviteDocCheck = {
+        status: code.includes('permission-denied') ? 'denied' : 'error',
+        label: 'تعذر قراءة مستند دعوة المستخدم',
+        detail: message.slice(0, 180),
+        errorCode: code,
+        latencyMs: Date.now() - t0,
+      };
+    }
+  }
+
   // 5. Read Test: appSettings/rawafid-main
   let readSettingsTest: DiagnosticOpResult = {
     status: 'error',
@@ -389,7 +429,7 @@ export async function runFirebaseReadDiagnostics(params: {
     if (bootstrapAdmin && emailVerified) {
       needsConsoleRulesPublish = true;
       diagnosisSummary.push(
-        `الحساب (${email}) مُدرج كـ Bootstrap Admin ويمتلك workspaceId=${userDocWs}، لكن قاعدة بيانات Firestore رفضت العملية (permission-denied). هذا يعني أن نسخة firestore.rules المنشورة حالياً على مشروع Firebase (${firebaseConfig.projectId}) ما زالت قديمة أو تمنع قراءة مستند غير موجود أو لم تُحدَّث بعد.`
+        `الحساب (${email}) مُدرج كـ Bootstrap Admin، لكن طلب Firestore رُفض. الرفض لا يثبت وحده أن القواعد قديمة: افحص حالة البريد الموثق، وحالة عضوية workspaces/${targetWsId}/members/${uid} (الدالة isMembershipDisabled تمنع الوصول إذا كان status غير active)، ثم نفّذ المحاكاة على appSettings/${targetWsId}. لا يعيد SDK رقم سطر القاعدة.`
       );
     } else if (!hasActiveRole || userDocWs !== SHARED_WORKSPACE_ID) {
       diagnosisSummary.push(
@@ -407,6 +447,72 @@ export async function runFirebaseReadDiagnostics(params: {
       diagnosisSummary.push('مصادقة المستخدم وقراءة الإعدادات ومساحة العمل تعمل بشكل طبيعي.');
     }
   }
+
+  const appSettingsAllowed = readSettingsTest.status === 'ok' || readSettingsTest.status === 'missing';
+  const rulesCheckResult: DiagnosticOpResult = {
+    status: appSettingsAllowed ? 'ok' : readSettingsTest.status,
+    label: appSettingsAllowed
+      ? 'نجح فحص القراءة الحي للمسار appSettings/rawafid-main'
+      : 'فشل فحص القراءة الحي للمسار appSettings/rawafid-main',
+    detail: appSettingsAllowed
+      ? 'النتيجة صادرة عن Firestore باستخدام جلسة المستخدم الحالية. مرجع المصدر المحلي: firestore.rules:1009 (allow get) ثم hasWorkspaceAccess في الأسطر 112–128؛ لا تكشف SDK عن رقم السطر المرفوض في النسخة المنشورة.'
+      : `Firestore أعاد ${readSettingsTest.errorCode || readSettingsTest.status}: ${readSettingsTest.detail} مرجع المصدر المحلي للفحص: firestore.rules:1009 ثم hasWorkspaceAccess (112–128) وisMembershipDisabled (35–38). هذه مراجع محلية وليست إثباتاً بأن النسخة المنشورة مطابقة.`,
+    errorCode: readSettingsTest.errorCode,
+  };
+  const dependencyResults = [
+    { path: `users/${uid || '{uid}'}`, result: userDocCheck },
+    { path: `workspaces/${targetWsId}`, result: workspaceDocCheck },
+    { path: `workspaces/${targetWsId}/members/${uid || '{uid}'}`, result: membershipDocCheck },
+  ];
+  const missingDependencies = dependencyResults.filter(({ result }) => result.status === 'missing');
+  const missingCollectionCheck: DiagnosticOpResult = {
+    status: missingDependencies.length ? 'warning' : 'ok',
+    label: missingDependencies.length
+      ? 'بعض مستندات الاعتماد غير موجودة'
+      : 'لم يُكتشف مستند اعتماد مفقود',
+    detail: `فُحصت مستندات المستخدم/العضوية ومساحة العمل ذات الصلة بالتشخيص: ${dependencyResults
+      .map(({ path, result }) => `${path}=${result.status === 'missing' ? 'مفقود' : result.status === 'denied' ? 'مرفوض فحصه' : result.status === 'error' ? 'خطأ' : 'موجود/مقروء'}`)
+      .join(' · ')}. فحص workspaceInvites: ${inviteDocCheck.status} (${inviteDocCheck.detail}). هذا اعتماد شرطي للتسجيل/قبول الدعوات وليس لقراءة appSettings، وغياب الدعوة متوقع إذا لم تكن هناك دعوة معلقة. Firestore لا يحتفظ بوجود Collection مستقلة؛ المجموعات تنشأ بوجود مستندات فقط.`,
+  };
+  const missingDocumentCheck: DiagnosticOpResult = {
+    status: missingDependencies.length ? 'warning' : 'ok',
+    label: missingDependencies.length
+      ? `عدد المستندات المفقودة: ${missingDependencies.length}`
+      : 'المستندات الأساسية موجودة أو تعذر تحديد غيابها',
+    detail: missingDependencies.length
+      ? missingDependencies.map(({ path }) => path).join(', ')
+      : 'لم تُرجع فحوص القراءة الناجحة مستنداً مفقوداً. الحالة denied لا تعني أن المستند مفقود؛ تعني أن Rules منعت قراءة محتواه.',
+  };
+  const deniedChecks = [
+    { operation: 'get', path: 'appSettings/rawafid-main', result: readSettingsTest },
+    { operation: 'get', path: `users/${uid || '{uid}'}`, result: userDocCheck },
+    { operation: 'get', path: `workspaces/${targetWsId}`, result: workspaceDocCheck },
+    { operation: 'get', path: `workspaces/${targetWsId}/members/${uid || '{uid}'}`, result: membershipDocCheck },
+    { operation: 'get', path: `workspaceInvites/${email?.toLowerCase().replace(/[^a-zA-Z0-9_-]/g, '_') || '{emailId}'}`, result: inviteDocCheck },
+    { operation: 'get', path: `publicCatalog/${targetWsId}`, result: readPublicCatalogTest },
+    { operation: 'list', path: 'publicInquiries', result: readInquiriesTest },
+  ].filter(({ result }) => result.status === 'denied');
+  const lastDenied = deniedChecks.at(-1);
+  const latestTelemetryPermissionError = getFirebaseTelemetry().errorLog.find(
+    (entry) => entry.category === 'permission'
+  );
+  const lastPermissionError = lastDenied
+    ? {
+        timestampIso: new Date().toISOString(),
+        operation: lastDenied.operation,
+        path: lastDenied.path,
+        code: lastDenied.result.errorCode || 'permission-denied',
+        message: lastDenied.result.detail,
+      }
+    : latestTelemetryPermissionError
+      ? {
+          timestampIso: latestTelemetryPermissionError.timestampIso,
+          operation: latestTelemetryPermissionError.operation,
+          path: latestTelemetryPermissionError.path,
+          code: latestTelemetryPermissionError.code,
+          message: latestTelemetryPermissionError.message,
+        }
+      : null;
 
   return {
     checkedAtIso: new Date().toISOString(),
@@ -438,12 +544,168 @@ export async function runFirebaseReadDiagnostics(params: {
     userDocCheck,
     workspaceDocCheck,
     membershipDocCheck,
+    inviteDocCheck,
     readSettingsTest,
     readPublicCatalogTest,
     readInquiriesTest,
     diagnosisSummary,
     needsConsoleRulesPublish,
+    rulesCheckResult,
+    missingCollectionCheck,
+    missingDocumentCheck,
+    lastPermissionError,
   };
+}
+
+export type FirebasePermissionTestOperation = 'read' | 'write' | 'update' | 'delete' | 'full';
+
+export interface FirebasePermissionTestReport {
+  checkedAtIso: string;
+  operation: FirebasePermissionTestOperation;
+  workspaceId: string;
+  read: DiagnosticOpResult;
+  write: DiagnosticOpResult;
+  update: DiagnosticOpResult;
+  delete: DiagnosticOpResult;
+  full: DiagnosticOpResult;
+}
+
+/** Runs read-only checks, or temporary CRUD checks against a disposable diagnostics document. */
+export async function runFirebasePermissionTests(
+  operation: FirebasePermissionTestOperation,
+  workspaceId = SHARED_WORKSPACE_ID
+): Promise<FirebasePermissionTestReport> {
+  const uid = auth.currentUser?.uid;
+  const pending = (title: string): DiagnosticOpResult => ({
+    status: 'warning',
+    label: `${title} لم يُنفذ`,
+    detail: 'يُنفذ ضمن الفحص الكامل أو عند اختيار الاختبار المقابل.',
+  });
+  let read: DiagnosticOpResult = pending('اختبار القراءة');
+  let write: DiagnosticOpResult = pending('اختبار الإنشاء/الكتابة');
+  let update: DiagnosticOpResult = pending('اختبار التحديث');
+  let remove: DiagnosticOpResult = pending('اختبار الحذف');
+
+  const startedAt = Date.now();
+  try {
+    const settingsSnap = await getDoc(doc(db, 'appSettings', workspaceId));
+    recordFirebaseRead(`appSettings/${workspaceId}`);
+    read = {
+      status: 'ok',
+      label: 'نجح اختبار get على appSettings',
+      detail: `قُرئ appSettings/${workspaceId} بنجاح${settingsSnap.exists() ? ' والمستند موجود.' : '؛ القراءة مسموحة لكن المستند غير موجود.'}`,
+      exists: settingsSnap.exists(),
+      latencyMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    const { code, message } = extractErrorCodeAndMsg(err);
+    recordFirebaseError({ operation: 'get', path: `appSettings/${workspaceId}`, error: err });
+    read = {
+      status: code.includes('permission-denied') ? 'denied' : 'error',
+      label: 'فشل اختبار get على appSettings',
+      detail: message.slice(0, 240),
+      errorCode: code,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  if (operation === 'read') {
+    const full = { ...read, label: `نتيجة اختبار القراءة فقط: ${read.label}` };
+    return { checkedAtIso: new Date().toISOString(), operation, workspaceId, read, write, update, delete: remove, full };
+  }
+  if (!uid) {
+    const noAuth: DiagnosticOpResult = {
+      status: 'denied', label: 'اختبارات الكتابة تتطلب تسجيل الدخول',
+      detail: 'لم يوجد Firebase Auth UID للجلسة الحالية.', errorCode: 'unauthenticated',
+    };
+    return {
+      checkedAtIso: new Date().toISOString(), operation, workspaceId, read,
+      write: noAuth, update: noAuth, delete: noAuth,
+      full: { ...noAuth, label: 'فشل الاختبار الكامل: الجلسة غير مصادق عليها' },
+    };
+  }
+
+  const probeId = `diag-${uid.slice(-8)}-${Date.now()}`;
+  const probeRef = doc(db, 'workspaces', workspaceId, 'diagnostics', probeId);
+  let created = false;
+  const operationSet = (name: FirebasePermissionTestOperation) => operation === 'full' || operation === name;
+  const skipped = (label: string): DiagnosticOpResult => ({ status: 'warning', label: `${label} غير مطلوب لهذا الاختبار`, detail: `الاختبار المحدد: ${operation}.` });
+  if (!operationSet('write') && !operationSet('update') && !operationSet('delete')) {
+    write = skipped('اختبار الكتابة');
+    update = skipped('اختبار التحديث');
+    remove = skipped('اختبار الحذف');
+  } else {
+    const writeStart = Date.now();
+    try {
+      await setDoc(probeRef, {
+        id: probeId,
+        workspaceId,
+        ownerId: uid,
+        probeStep: 'created',
+        nonce: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`);
+      created = true;
+      write = { status: 'ok', label: 'نجح اختبار create/write المؤقت', detail: `أُنشئ مستند فحص مؤقت داخل workspaces/${workspaceId}/diagnostics؛ سيُحذف بعد الاختبار.`, exists: true, latencyMs: Date.now() - writeStart };
+    } catch (err) {
+      const { code, message } = extractErrorCodeAndMsg(err);
+      recordFirebaseError({ operation: 'create', path: `workspaces/${workspaceId}/diagnostics/${probeId}`, error: err });
+      write = { status: code.includes('permission-denied') ? 'denied' : 'error', label: 'فشل اختبار create/write', detail: message.slice(0, 240), errorCode: code, latencyMs: Date.now() - writeStart };
+    }
+
+    if (created && (operationSet('update') || operation === 'full')) {
+      const updateStart = Date.now();
+      try {
+        const probeSnap = await getDoc(probeRef);
+        recordFirebaseRead(`workspaces/${workspaceId}/diagnostics/${probeId}`);
+        if (!probeSnap.exists()) throw new Error('probe-not-found-after-create');
+        await updateDoc(probeRef, { probeStep: 'updated', updatedAt: serverTimestamp() });
+        recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`);
+        update = { status: 'ok', label: 'نجح اختبار get + update', detail: `قُرئ ثم حُدث ${probeId} داخل مجموعة diagnostics المؤقتة.`, exists: true, latencyMs: Date.now() - updateStart };
+      } catch (err) {
+        const { code, message } = extractErrorCodeAndMsg(err);
+        recordFirebaseError({ operation: 'update', path: `workspaces/${workspaceId}/diagnostics/${probeId}`, error: err });
+        update = { status: code.includes('permission-denied') ? 'denied' : 'error', label: 'فشل اختبار get/update', detail: message.slice(0, 240), errorCode: code, latencyMs: Date.now() - updateStart };
+      }
+    } else if (!operationSet('update') && operation !== 'full') {
+      update = skipped('اختبار التحديث');
+    } else {
+      update = { status: 'warning', label: 'تم تجاوز التحديث', detail: 'تعذر إنشاء مستند الفحص؛ لم يُنفذ update.' };
+    }
+
+    const mustDelete = created && (operationSet('delete') || operation === 'full' || operation === 'write' || operation === 'update');
+    if (mustDelete) {
+      const deleteStart = Date.now();
+      try {
+        await deleteDoc(probeRef);
+        recordFirebaseWrite(`workspaces/${workspaceId}/diagnostics/${probeId}`);
+        remove = { status: 'ok', label: 'نجح اختبار delete والتنظيف', detail: `حُذف مستند الفحص المؤقت ${probeId} بعد الاختبار.`, exists: false, latencyMs: Date.now() - deleteStart };
+      } catch (err) {
+        const { code, message } = extractErrorCodeAndMsg(err);
+        recordFirebaseError({ operation: 'delete', path: `workspaces/${workspaceId}/diagnostics/${probeId}`, error: err });
+        remove = { status: code.includes('permission-denied') ? 'denied' : 'error', label: 'فشل حذف مستند الفحص المؤقت', detail: `${message.slice(0, 200)} · معرّف المستند: ${probeId}`, errorCode: code, latencyMs: Date.now() - deleteStart };
+      }
+    } else {
+      remove = skipped('اختبار الحذف');
+    }
+  }
+
+  const requiredResults = operation === 'full'
+    ? [read, write, update, remove]
+    : operation === 'write'
+      ? [read, write, remove]
+      : operation === 'update'
+        ? [read, write, update, remove]
+        : [read, write, remove];
+  const fullOk = requiredResults.every((result) => result.status === 'ok');
+  const full: DiagnosticOpResult = {
+    status: fullOk ? 'ok' : requiredResults.some((r) => r.status === 'denied') ? 'denied' : 'warning',
+    label: fullOk ? 'نجحت اختبارات الصلاحيات المحددة' : 'اكتملت الاختبارات مع نتائج تحتاج مراجعة',
+    detail: `نوع الاختبار=${operation} · Workspace=${workspaceId} · Write يستخدم مستنداً مؤقتاً في diagnostics ويحاول حذفه بعد الانتهاء.`,
+  };
+  return { checkedAtIso: new Date().toISOString(), operation, workspaceId, read, write, update, delete: remove, full };
 }
 
 export async function runFirebaseWriteTests(params: {
