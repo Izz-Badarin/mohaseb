@@ -1771,7 +1771,7 @@ function AppContent() {
     syncUpsert('dailySales', finalSale);
 
     const oldReceivable =
-      oldSale.status !== 'canceled' && (oldSale.paymentMethod === 'credit' || oldSale.status === 'unpaid')
+      oldSale.paymentMethod === 'credit' || oldSale.status === 'unpaid'
         ? oldSale.amount
         : 0;
     const newReceivable =
@@ -2008,7 +2008,7 @@ function AppContent() {
     setInvoices((prev) => prev.map((i) => (i.id === finalInv.id ? finalInv : i)));
     syncUpsert('invoices', finalInv);
 
-    const oldOutstanding = oldInv.status === 'paid' || oldInv.status === 'canceled' ? 0 : oldInv.totalAmount;
+    const oldOutstanding = oldInv.status === 'paid' ? 0 : oldInv.totalAmount;
     const newOutstanding = finalInv.status === 'paid' || finalInv.status === 'canceled' ? 0 : finalInv.totalAmount;
     const balanceDelta = Number((newOutstanding - oldOutstanding).toFixed(2));
     const matchedClient = findMatchingClient(clients, finalInv.clientId || oldInv.clientId, finalInv.clientName);
@@ -2720,8 +2720,6 @@ function AppContent() {
                 clients={clients}
                 invoices={invoices}
                 dailySales={dailySales}
-                projects={projects}
-                checks={checks}
                 onAddClient={handleAddClient}
                 onUpdateClient={handleUpdateClient}
               />
@@ -2799,7 +2797,6 @@ function AppContent() {
                 payrolls={payrolls}
                 partners={partners}
                 partnerMovements={partnerMovements}
-                suppliers={suppliers}
                 journalEntries={journalEntries}
                 currencies={currencies}
                 onAddPartner={handleAddPartner}

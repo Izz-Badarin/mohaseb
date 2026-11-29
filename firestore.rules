@@ -24,7 +24,7 @@ service cloud.firestore {
 
     function isBootstrapAdmin() {
       return isVerified() &&
-        request.auth.token.email in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps'];
+        request.auth.token.email in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps', '24040355@arab-board.education'];
     }
 
     function isAdmin() {
