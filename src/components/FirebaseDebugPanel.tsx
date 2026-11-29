@@ -147,6 +147,10 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
   }, [settings, products, solarSystems, projects, inquiryEmails, profile]);
 
   const handleRepairMembership = async () => {
+    if (!report?.auth.isBootstrapAdmin || !report.auth.emailVerified) {
+      setRepairLogs(['إصلاح العضوية مقيّد بحساب Bootstrap Admin موثق فقط. شغّل فحص القراءة أولاً لتحديث حالة المصادقة.']);
+      return;
+    }
     setRepairing(true);
     setRepairLogs(null);
     try {
@@ -253,12 +257,12 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
 
           <button
             type="button"
-            disabled={repairing}
+            disabled={repairing || !report?.auth.isBootstrapAdmin || !report.auth.emailVerified}
             onClick={handleRepairMembership}
             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition"
           >
             {repairing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
-            <span>تهيئة وإصلاح العضوية</span>
+            <span>إصلاح العضوية (Bootstrap Admin)</span>
           </button>
 
           {report && (
@@ -591,6 +595,54 @@ export const FirebaseDebugPanel: React.FC<FirebaseDebugPanelProps> = ({
                   )}
                 </div>
               ))}
+
+              <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-3">
+                <div>
+                  <h5 className="text-xs font-black text-sky-100">تحقق العضوية مقابل شروط القواعد المحلية</h5>
+                  <p className="mt-1 text-[10px] text-slate-400 break-all">المسار المقروء مباشرة: workspaces/{report.workspace.expectedWorkspaceId}/members/{report.auth.uid || '{uid}'}</p>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[10px]">
+                  {[
+                    ['User Found', report.userDocCheck.exists === true],
+                    ['Workspace Found', report.workspaceDocCheck.exists === true],
+                    ['Membership Found', report.membershipDocCheck.exists === true],
+                    ['Email Verified', report.auth.emailVerified],
+                    ['Member UID matches Auth (integrity)', report.membershipDocCheck.data?.uidMatchesAuth === true],
+                    ['Member email matches Auth (informational)', report.membershipDocCheck.data?.emailMatchesAuth === true],
+                    ['Status Active', report.membershipDocCheck.data?.statusActive === true],
+                    ['Role Authorized', report.membershipDocCheck.data?.roleAuthorized === true],
+                    ['Workspace Matches', report.membershipDocCheck.data?.workspaceMatches === true],
+                  ].map(([label, pass]) => (
+                    <div key={String(label)} className={`rounded-md px-2 py-1.5 border ${pass ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-200' : 'border-red-500/20 bg-red-500/10 text-red-200'}`}>
+                      {pass ? '✅' : '❌'} {String(label)}
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px] text-slate-200">
+                  {[
+                    ['Current Membership Status', report.membershipDocCheck.data?.status],
+                    ['Current Role', report.membershipDocCheck.data?.role],
+                    ['Current Workspace', report.membershipDocCheck.data?.workspaceId],
+                    ['Current Member Email', report.membershipDocCheck.data?.email],
+                    ['Current Member UID', report.membershipDocCheck.data?.uid],
+                    ['approved (not used by current access predicates)', report.membershipDocCheck.data?.approved],
+                    ['active (not used; rules check status)', report.membershipDocCheck.data?.active],
+                  ].map(([label, value]) => (
+                    <div key={String(label)} className="rounded-md bg-slate-950/60 px-2 py-1.5 break-all">
+                      <span className="text-slate-400">{String(label)}:</span> {value === null || value === undefined ? '(field missing)' : String(value)}
+                    </div>
+                  ))}
+                </div>
+                <div className="rounded-lg bg-slate-950/60 p-2 text-[10px] leading-relaxed text-slate-300 space-y-1">
+                  <div>Membership predicate <code>hasWorkspaceMembership</code>: {report.membershipRuleEvaluation.membershipPredicatePasses === null ? 'غير محسوم (تعذر قراءة المستند)' : report.membershipRuleEvaluation.membershipPredicatePasses ? '✅ Pass' : '❌ Fail'}.</div>
+                  <div>Workspace access <code>hasWorkspaceAccess</code>: {report.membershipRuleEvaluation.workspaceAccessPasses === null ? 'غير محسوم' : report.membershipRuleEvaluation.workspaceAccessPasses ? '✅ Pass' : '❌ Fail'}.</div>
+                  <div>Admin predicate <code>isAdmin</code>: {report.membershipRuleEvaluation.adminPredicatePasses === null ? 'غير محسوم' : report.membershipRuleEvaluation.adminPredicatePasses ? '✅ Pass' : '❌ Fail'}.</div>
+                  <div>appSettings access gate (not full payload validation): {report.membershipRuleEvaluation.appSettingsAccessGatePasses === null ? 'غير محسوم' : report.membershipRuleEvaluation.appSettingsAccessGatePasses ? '✅ Pass' : '❌ Fail'}.</div>
+                  <div className="text-slate-400">{report.membershipRuleEvaluation.explanation}</div>
+                  <div className="text-amber-200">المراجع المحلية: firestore.rules:35–38, 45–62, 104–136, 172–183, 1058–1073. لا يعيد Firestore SDK تعبير أو رقم السطر المرفوض من النسخة المنشورة؛ زر Rules Simulator أدناه هو مصدر نتيجة المحاكاة المنشورة.</div>
+                </div>
+                <div className="text-[10px] text-slate-300">Write Permission Result: {report.writeSettingsTest ? `${report.writeSettingsTest.label} · ${report.writeSettingsTest.status} · ${report.writeSettingsTest.detail}` : 'لم يُنفّذ اختبار الكتابة بعد؛ شغّل اختبار الكتابة الفعلي.'}</div>
+              </div>
             </section>
 
             <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3">

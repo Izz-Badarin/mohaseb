@@ -63,6 +63,14 @@ export interface FirebaseDiagnosticReport {
   userDocCheck: DiagnosticOpResult;
   workspaceDocCheck: DiagnosticOpResult;
   membershipDocCheck: DiagnosticOpResult;
+  membershipRuleEvaluation: {
+    directDocumentReadable: boolean | null;
+    membershipPredicatePasses: boolean | null;
+    workspaceAccessPasses: boolean | null;
+    adminPredicatePasses: boolean | null;
+    appSettingsAccessGatePasses: boolean | null;
+    explanation: string;
+  };
   inviteDocCheck: DiagnosticOpResult;
   readSettingsTest: DiagnosticOpResult;
   readPublicCatalogTest: DiagnosticOpResult;
@@ -252,13 +260,27 @@ export async function runFirebaseReadDiagnostics(params: {
       if (mSnap.exists()) {
         const d = mSnap.data() as Record<string, any>;
         const active = d.status === 'active';
+        const authorizedRole = ['admin', 'partner', 'engineer', 'accountant'].includes(String(d.role || ''));
         membershipDocCheck = {
-          status: active ? 'ok' : 'warning',
-          label: active ? 'عضوية rawafid-main نشطة' : 'العضوية معطلة',
-          detail: `role=${d.role || '-'} | status=${d.status || '-'}`,
+          status: active && authorizedRole && d.workspaceId === targetWsId ? 'ok' : 'warning',
+          label: active && authorizedRole && d.workspaceId === targetWsId ? 'عضوية rawafid-main مستوفية لشروط الوصول المحلية' : 'العضوية لا تستوفي شرطاً محلياً واحداً أو أكثر',
+          detail: `المستند المقروء مباشرة: workspaces/${targetWsId}/members/${uid} · uid=${d.uid ?? '(مفقود)'} · email=${d.email ?? '(مفقود)'} · role=${d.role ?? '(مفقود)'} · workspaceId=${d.workspaceId ?? '(مفقود)'} · status=${d.status ?? '(مفقود)'} · approved=${d.approved ?? '(غير موجود)'} · active=${d.active ?? '(غير موجود)'}`,
           exists: true,
           latencyMs: Date.now() - t0,
-          data: { uid: d.uid, role: d.role, status: d.status, email: d.email },
+          data: {
+            uid: d.uid ?? null,
+            role: d.role ?? null,
+            status: d.status ?? null,
+            email: d.email ?? null,
+            workspaceId: d.workspaceId ?? null,
+            approved: d.approved ?? null,
+            active: d.active ?? null,
+            uidMatchesAuth: d.uid === uid,
+            emailMatchesAuth: String(d.email || '').toLowerCase() === String(email || '').toLowerCase(),
+            roleAuthorized: authorizedRole,
+            statusActive: active,
+            workspaceMatches: d.workspaceId === targetWsId,
+          },
         };
       } else {
         membershipDocCheck = {
@@ -418,6 +440,46 @@ export async function runFirebaseReadDiagnostics(params: {
     }
   }
 
+  const membershipData = membershipDocCheck.data || {};
+  const membershipFound = membershipDocCheck.exists;
+  const memberRole = String(membershipData.role || '');
+  const memberStatus = String(membershipData.status || '');
+  const memberWorkspace = String(membershipData.workspaceId || '');
+  const memberRoleAllowed = ['admin', 'partner', 'engineer', 'accountant'].includes(memberRole);
+  const localMembershipPredicate = membershipFound === undefined || membershipDocCheck.status === 'denied' || membershipDocCheck.status === 'error'
+    ? null
+    : membershipFound === true && memberStatus === 'active' && memberWorkspace === targetWsId && memberRoleAllowed;
+  const userRecordValidForWorkspace = userDocCheck.status === 'ok' &&
+    userDocWs === targetWsId && ['admin', 'partner', 'engineer', 'accountant'].includes(userDocRole);
+  const userRoleReadDenied = userDocCheck.status === 'denied' || userDocCheck.status === 'error';
+  const localWorkspaceAccess = !currentUser || !emailVerified
+    ? false
+    : bootstrapAdmin
+      ? true
+      : membershipFound === true
+        ? userRoleReadDenied
+          ? null
+          : userDocRole !== 'pending' && memberStatus === 'active' && memberWorkspace === targetWsId && memberRoleAllowed
+        : membershipFound === false
+          ? userRoleReadDenied ? null : userRecordValidForWorkspace
+          : null;
+  const localAdminPredicate = !currentUser || !emailVerified
+    ? false
+    : bootstrapAdmin
+      ? true
+      : membershipFound === true
+        ? memberStatus === 'active' && memberWorkspace === targetWsId && memberRole === 'admin'
+        : membershipFound === false && userDocCheck.status === 'ok' && userDocWs === targetWsId && userDocRole === 'admin';
+  const membershipRuleEvaluation: FirebaseDiagnosticReport['membershipRuleEvaluation'] = {
+    directDocumentReadable: membershipDocCheck.status === 'denied' || membershipDocCheck.status === 'error'
+      ? null
+      : membershipDocCheck.exists === true,
+    membershipPredicatePasses: localMembershipPredicate,
+    workspaceAccessPasses: localWorkspaceAccess,
+    adminPredicatePasses: localAdminPredicate,
+    appSettingsAccessGatePasses: localWorkspaceAccess,
+    explanation: 'تقييم محلي مطابق لبنية firestore.rules في هذا الفرع، وليس Rules Simulator. في القواعد الحالية hasWorkspaceMembership تشترط status="active" وworkspaceId المطابق ودوراً من admin/partner/engineer/accountant؛ وhasWorkspaceAccess لغير Bootstrap يشترط أيضاً ألا يكون users/{uid}.role="pending" (isUserPending). isAdmin لغير Bootstrap يشترط role="admin". Bootstrap الموثق يتجاوز شرط العضوية لمساحة rawafid-main. appSettings update يشترط hasWorkspaceAccess ولا يشترط isAdmin، إضافةً إلى صلاحية envelope وحقول الإعدادات. الحقلان approved وactive (boolean) لا يقرؤهما شرط الوصول؛ وفي إنشاء/تحديث العضوية يرفضهما isValidWorkspaceMember لأن hasOnly تسمح فقط بالحقول المعروفة (172–183). لا يكفي هذا الإسقاط المحلي لتحديد أي تعبير في النسخة المنشورة رُفض.'
+  };
   const hasActiveRole = ['admin', 'partner', 'engineer', 'accountant'].includes(userDocRole);
   const canAccessAdminPanel = Boolean(
     currentUser && emailVerified && (bootstrapAdmin || (hasActiveRole && userDocWs === SHARED_WORKSPACE_ID))
@@ -440,7 +502,7 @@ export async function runFirebaseReadDiagnostics(params: {
     if (bootstrapAdmin && emailVerified) {
       needsConsoleRulesPublish = true;
       diagnosisSummary.push(
-        `الحساب (${email}) مُدرج كـ Bootstrap Admin، لكن طلب Firestore رُفض. الرفض لا يثبت وحده أن القواعد قديمة: افحص حالة البريد الموثق، وحالة عضوية workspaces/${targetWsId}/members/${uid} (الدالة isMembershipDisabled تمنع الوصول إذا كان status غير active)، ثم نفّذ المحاكاة على appSettings/${targetWsId}. لا يعيد SDK رقم سطر القاعدة.`
+        `الحساب (${email}) مُدرج كـ Bootstrap Admin، لكن طلب Firestore رُفض. وفق القواعد المحلية الحالية، Bootstrap الموثق يتجاوز حالة العضوية في hasWorkspaceAccess لمساحة rawafid-main؛ لذا افحص نشر القواعد أولاً، ثم تحقق من مستند appSettings وحقول envelope/schema. قد تختلف القواعد المنشورة عن الملف المحلي. Firestore SDK لا يعيد رقم سطر الرفض؛ استخدم Rules Simulator في Firebase Console.`
       );
     } else if (!hasActiveRole || userDocWs !== SHARED_WORKSPACE_ID) {
       diagnosisSummary.push(
@@ -557,6 +619,7 @@ export async function runFirebaseReadDiagnostics(params: {
     userDocCheck,
     workspaceDocCheck,
     membershipDocCheck,
+    membershipRuleEvaluation,
     inviteDocCheck,
     readSettingsTest,
     readPublicCatalogTest,
