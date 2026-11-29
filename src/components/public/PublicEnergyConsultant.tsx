@@ -18,43 +18,10 @@ import {
   Sun,
 } from 'lucide-react';
 import { PublicShowcaseSnapshot } from '../../types';
-import { buildRagConsultation } from '../../utils/solarKnowledgeEngine';
-
-interface ConsultantMatchedItem {
-  id: string;
-  kind: 'product' | 'system' | 'faq';
-  title: string;
-  subtitle: string;
-  badge?: string;
-}
-
-interface ConsultantSection {
-  title: string;
-  bullets: string[];
-}
-
-interface ConsultantQuoteDraft {
-  suggestedSystemType: 'hybrid' | 'ongrid' | 'offgrid' | 'pumping';
-  estimatedKw: number;
-  estimatedPanelsCount: number;
-  panelModelLabel: string;
-  estimatedBatteryKwh: number;
-  recommendedInverter: string;
-  summaryItems: string[];
-}
-
-interface EnergyConsultantResponse {
-  ok: true;
-  language: 'ar' | 'en';
-  providerId: string;
-  providerLabel: string;
-  summary: string;
-  sections: ConsultantSection[];
-  matchedItems: ConsultantMatchedItem[];
-  quoteDraft: ConsultantQuoteDraft;
-  disclaimer: string;
-  aiNotice?: string;
-}
+import {
+  buildRagConsultation,
+  type EnergyConsultantResponse,
+} from '../../utils/solarKnowledgeEngine';
 
 interface PublicEnergyConsultantProps {
   snapshot: PublicShowcaseSnapshot;
@@ -550,9 +517,17 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
                               ? isResultEn
                                 ? 'Solar Package'
                                 : 'منظومة معتمدة'
-                              : isResultEn
-                                ? 'Technical FAQ'
-                                : 'مرجع فني'}
+                              : item.kind === 'service'
+                                ? isResultEn
+                                  ? 'Company Service'
+                                  : 'خدمة معتمدة'
+                                : item.kind === 'project'
+                                  ? isResultEn
+                                    ? 'Reference Project'
+                                    : 'مشروع منفذ'
+                                  : isResultEn
+                                    ? 'Technical FAQ'
+                                    : 'مرجع فني'}
                         </span>
                         {item.badge && (
                           <span className="text-[11px] font-bold font-mono text-[#06294e] dark:text-slate-300 bg-[#f7f9fc] dark:bg-slate-800 border border-[#cbd5e1] dark:border-slate-700 px-2 py-0.5 rounded-md">

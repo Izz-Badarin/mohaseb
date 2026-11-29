@@ -8,7 +8,7 @@ import {
   ShoppingBag,
   X,
 } from 'lucide-react';
-import { Product, PublicProductItem } from '../../types';
+import { Product, ProductConnectionType, PublicProductItem } from '../../types';
 import { isSvgFallbackImage } from '../../utils/imageCompress';
 import { getCategoryFallbackImage } from '../../utils/productThumbnails';
 
@@ -66,6 +66,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<Product['category'] | 'all'>('all');
+  const [selectedConnectionType, setSelectedConnectionType] = useState<'all' | ProductConnectionType>('all');
   const [onlyAvailable, setOnlyAvailable] = useState(false);
   const [activeProduct, setActiveProduct] = useState<PublicProductItem | null>(null);
   const [selectedModalImg, setSelectedModalImg] = useState<string>('');
@@ -92,6 +93,9 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
       if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
+      if (selectedConnectionType !== 'all' && (p.connectionType || 'هجين') !== selectedConnectionType) {
+        return false;
+      }
       if (onlyAvailable && (p.stockStatus === 'on_order' || p.stockStatus === 'out_of_stock')) return false;
       if (!q) return true;
       return (
@@ -102,14 +106,14 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
         (p.sku || '').toLowerCase().includes(q)
       );
     });
-  }, [products, searchQuery, selectedCategory, onlyAvailable]);
+  }, [products, searchQuery, selectedCategory, selectedConnectionType, onlyAvailable]);
 
   const displayedProducts = useMemo(() => {
-    if (showAll || searchQuery.trim() || selectedCategory !== 'all') {
+    if (showAll || searchQuery.trim() || selectedCategory !== 'all' || selectedConnectionType !== 'all') {
       return filteredProducts;
     }
     return filteredProducts.slice(0, 9);
-  }, [filteredProducts, showAll, searchQuery, selectedCategory]);
+  }, [filteredProducts, showAll, searchQuery, selectedCategory, selectedConnectionType]);
 
   return (
     <section id="products" className="py-10 lg:py-14">
@@ -169,12 +173,13 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
               >
                 {onlyAvailable ? 'عرض المتوفر بالمستودع فقط' : 'تصفية: المتوفر حالياً'}
               </button>
-              {(searchQuery || selectedCategory !== 'all' || onlyAvailable) && (
+              {(searchQuery || selectedCategory !== 'all' || selectedConnectionType !== 'all' || onlyAvailable) && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
                     setSelectedCategory('all');
+                    setSelectedConnectionType('all');
                     setOnlyAvailable(false);
                   }}
                   className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition whitespace-nowrap shrink-0"
@@ -183,6 +188,28 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                 </button>
               )}
             </div>
+          </div>
+
+          {/* Connection Type Quick Filter */}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">نوع النظام:</span>
+            {(['all', 'أون-جريد', 'أوف-جريد', 'هجين'] as const).map((ct) => {
+              const active = selectedConnectionType === ct;
+              return (
+                <button
+                  key={ct}
+                  type="button"
+                  onClick={() => setSelectedConnectionType(ct)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-[#f37021] text-white shadow-xs'
+                      : 'bg-[#f4f7fb] dark:bg-slate-950/90 text-slate-700 dark:text-slate-300 border border-[#d5e0ec] dark:border-slate-800 hover:border-[#06294e]/40'
+                  }`}
+                >
+                  {ct === 'all' ? 'جميع الأنظمة' : ct}
+                </button>
+              );
+            })}
           </div>
 
           {/* Interactive Category Tabs */}
@@ -231,6 +258,7 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
               onClick={() => {
                 setSearchQuery('');
                 setSelectedCategory('all');
+                setSelectedConnectionType('all');
                 setOnlyAvailable(false);
               }}
               className="px-4 py-2 rounded-xl bg-[#f37021] text-white text-xs font-bold hover:bg-[#d95d14] transition"
@@ -312,11 +340,15 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                       <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-3">
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="text-slate-500 dark:text-slate-400">
-                            وحدة التوريد:{' '}
-                            <strong className="text-slate-800 dark:text-slate-200">{product.unit}</strong>
+                            النظام:{' '}
+                            <strong className="text-[#06294e] dark:text-slate-200">
+                              {product.connectionType || 'هجين'}
+                            </strong>
+                            {' · '}
+                            وحدة: <strong className="text-slate-800 dark:text-slate-200">{product.unit}</strong>
                           </span>
                           {product.model && (
-                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[150px]">
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[130px]">
                               {product.model}
                             </span>
                           )}
@@ -488,11 +520,17 @@ export const PublicCatalogSection: React.FC<PublicCatalogSectionProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-[#f4f7fb] dark:bg-slate-950/70 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-3.5 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#f4f7fb] dark:bg-slate-950/70 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-3.5 text-xs">
                 <div>
                   <span className="text-slate-500 dark:text-slate-400 block">الموديل</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white">
                     {activeProduct.model || 'قياسي'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400 block">نوع النظام</span>
+                  <span className="font-bold text-[#06294e] dark:text-[#ff944d]">
+                    {activeProduct.connectionType || 'هجين'}
                   </span>
                 </div>
                 <div>

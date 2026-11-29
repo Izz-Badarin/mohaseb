@@ -79,6 +79,8 @@
         "category": { "type": "string", "enum": ["panels", "inverters", "batteries", "wind", "breakers", "cables", "mounting", "accessories"] },
         "brand": { "type": "string", "maxLength": 100 },
         "model": { "type": "string", "maxLength": 120 },
+        "connectionType": { "type": "string", "enum": ["أون-جريد", "أوف-جريد", "هجين"] },
+        "stockAvailability": { "type": "string", "enum": ["متوفر", "غير متوفر", "طلب مسبق"] },
         "costPrice": { "type": "number" },
         "sellingPrice": { "type": "number" },
         "stockQty": { "type": "number" },

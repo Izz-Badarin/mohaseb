@@ -1,8 +1,23 @@
 export type ConsultantLanguage = 'ar' | 'en';
 
+export interface CalculatorContextPayload {
+  systemType: 'hybrid' | 'ongrid' | 'offgrid' | 'pumping';
+  dailyKwh: number;
+  monthlyKwh: number;
+  sunHours?: number;
+  panelWatt: number;
+  panelsCount: number;
+  estimatedKw: number;
+  recommendedInverter: string;
+  batteryKwh: number;
+  annualSavingsIls: number;
+  paybackYears: number;
+  phase?: '1p' | '3p';
+}
+
 export interface ConsultantMatchedItem {
   id: string;
-  kind: 'product' | 'system' | 'faq';
+  kind: 'product' | 'system' | 'service' | 'project' | 'faq';
   title: string;
   subtitle: string;
   badge?: string;
@@ -20,6 +35,8 @@ export interface ConsultantQuoteDraft {
   panelModelLabel: string;
   estimatedBatteryKwh: number;
   recommendedInverter: string;
+  annualSavingsIls?: number;
+  paybackYears?: number;
   summaryItems: string[];
 }
 
@@ -30,6 +47,7 @@ export interface EnergyConsultantRequest {
   catalogSnapshot?: Record<string, unknown> | null;
   electricityBillKwh?: number;
   attachmentSummary?: string;
+  calculatorContext?: CalculatorContextPayload | null;
 }
 
 export interface EnergyConsultantResponse {
@@ -60,6 +78,8 @@ export interface NormalizedProduct {
   specs: string;
   unit: string;
   stockStatus: string;
+  connectionType?: string;
+  stockAvailability?: string;
 }
 
 export interface NormalizedSystem {
@@ -70,6 +90,21 @@ export interface NormalizedSystem {
   components: string[];
   warrantyYears: number;
   targetAudience: string;
+}
+
+export interface NormalizedService {
+  id: string;
+  tag: string;
+  title: string;
+  description: string;
+}
+
+export interface NormalizedProject {
+  id: string;
+  projectName: string;
+  status: string;
+  summary: string;
+  equipmentHighlights: string[];
 }
 
 export interface NormalizedFaq {
@@ -86,6 +121,8 @@ export interface CompanyKnowledgeBase {
   aiKnowledgeNotes: string;
   products: NormalizedProduct[];
   solarSystems: NormalizedSystem[];
+  services: NormalizedService[];
+  projects: NormalizedProject[];
   faqs: NormalizedFaq[];
 }
 
@@ -155,6 +192,8 @@ export function extractCompanyKnowledge(snapshot?: Record<string, unknown> | nul
 
   const rawProducts = Array.isArray(raw.products) ? raw.products : [];
   const rawSystems = Array.isArray(raw.solarSystems) ? raw.solarSystems : [];
+  const rawServices = Array.isArray(siteConfig.servicesCards) ? siteConfig.servicesCards : [];
+  const rawProjects = Array.isArray(raw.projects) ? raw.projects : [];
   const rawFaqs = Array.isArray(siteConfig.faqs) ? siteConfig.faqs : [];
 
   const products: NormalizedProduct[] = rawProducts
@@ -168,6 +207,9 @@ export function extractCompanyKnowledge(snapshot?: Record<string, unknown> | nul
       specs: String(p?.specs || '').trim(),
       unit: String(p?.unit || 'قطعة'),
       stockStatus: String(p?.stockStatus || 'available'),
+      connectionType: typeof p?.connectionType === 'string' ? p.connectionType.trim() : undefined,
+      stockAvailability:
+        typeof p?.stockAvailability === 'string' ? p.stockAvailability.trim() : undefined,
     }))
     .filter((p) => Boolean(p.name));
 
@@ -183,6 +225,29 @@ export function extractCompanyKnowledge(snapshot?: Record<string, unknown> | nul
       targetAudience: String(s?.targetAudience || 'سكني'),
     }))
     .filter((s) => Boolean(s.name));
+
+  const services: NormalizedService[] = rawServices
+    .slice(0, 15)
+    .map((sv: any, idx: number) => ({
+      id: String(sv?.id || `svc-${idx}`),
+      tag: String(sv?.tag || '').trim(),
+      title: String(sv?.title || '').trim(),
+      description: String(sv?.description || '').trim(),
+    }))
+    .filter((sv) => Boolean(sv.title));
+
+  const projects: NormalizedProject[] = rawProjects
+    .slice(0, 20)
+    .map((pr: any, idx: number) => ({
+      id: String(pr?.id || `proj-${idx}`),
+      projectName: String(pr?.projectName || '').trim(),
+      status: String(pr?.status || 'installed').trim(),
+      summary: String(pr?.summary || '').trim(),
+      equipmentHighlights: Array.isArray(pr?.equipmentHighlights)
+        ? pr.equipmentHighlights.map(String)
+        : [],
+    }))
+    .filter((pr) => Boolean(pr.projectName));
 
   const faqs: NormalizedFaq[] = rawFaqs
     .slice(0, 15)
@@ -201,6 +266,8 @@ export function extractCompanyKnowledge(snapshot?: Record<string, unknown> | nul
     aiKnowledgeNotes: String(siteConfig.aiKnowledgeNotes || ''),
     products,
     solarSystems,
+    services,
+    projects,
     faqs,
   };
 }
@@ -322,11 +389,20 @@ function chooseRecommendedInverter(
     : `${units50} × Deye 50kW Three-Phase Inverters in Parallel (${units50 * 50}kW total)`;
 }
 
+function mapSystemKeyToArabicConnection(
+  sysKey: 'hybrid' | 'ongrid' | 'offgrid' | 'pumping'
+): string {
+  if (sysKey === 'ongrid') return 'أون-جريد';
+  if (sysKey === 'offgrid' || sysKey === 'pumping') return 'أوف-جريد';
+  return 'هجين';
+}
+
 function matchCatalogRag(
   kb: CompanyKnowledgeBase,
   question: string,
   intent: ParsedEngineeringIntent,
   estimatedKw: number,
+  targetConnectionAr: string,
   lang: ConsultantLanguage
 ): { items: ConsultantMatchedItem[]; topScore: number; outOfStockMentions: string[] } {
   const qNorm = normalizeDigits(question).toLowerCase();
@@ -338,20 +414,29 @@ function matchCatalogRag(
   const stockLabels: Record<string, { ar: string; en: string }> = {
     available: { ar: 'متوفر بالمخزون', en: 'In Stock' },
     low: { ar: 'كمية محدودة', en: 'Low Stock' },
-    on_order: { ar: 'عند الطلب', en: 'On Order' },
+    on_order: { ar: 'طلب مسبق / بالتوريد', en: 'Pre-Order' },
     out_of_stock: { ar: 'غير متوفر حالياً بالمخزن', en: 'Out of Stock' },
   };
 
+  const isProdUnavailable = (p: NormalizedProduct) =>
+    p.stockStatus === 'out_of_stock' || p.stockAvailability === 'غير متوفر';
+
   const rankedAll = kb.products.map((p) => {
-    const hay = `${p.name} ${p.brand} ${p.model} ${p.specs} ${p.category}`.toLowerCase();
+    const hay = `${p.name} ${p.brand} ${p.model} ${p.specs} ${p.category} ${p.connectionType || ''}`.toLowerCase();
     let score = 0;
     if (intent.asksJinko && /jinko|جينكو|panel|لوح/.test(hay)) score += 6;
     if (intent.asksDeye && /deye|داي|inverter|انفرتر|انفيرتر|عاكس/.test(hay)) score += 6;
     if (intent.asksBattery && /batter|بطاري|lifepo4|ليثيوم/.test(hay)) score += 6;
     if (intent.asksPump && /pump|vfd|ضخ|مضخ/.test(hay)) score += 5;
-    if (p.category === 'panels' && (intent.targetKw || intent.dailyKwh)) score += 3;
-    if (p.category === 'inverters' && (intent.targetKw || intent.dailyKwh)) score += 3;
-    if (p.category === 'batteries' && (intent.asksBattery || intent.asksHybrid || intent.asksOffGrid || intent.dailyKwh)) score += 3;
+    if (p.connectionType && p.connectionType === targetConnectionAr) score += 4;
+    if (p.category === 'panels' && (intent.targetKw || intent.dailyKwh || estimatedKw > 0)) score += 3;
+    if (p.category === 'inverters' && (intent.targetKw || intent.dailyKwh || estimatedKw > 0)) score += 3;
+    if (
+      p.category === 'batteries' &&
+      (intent.asksBattery || intent.asksHybrid || intent.asksOffGrid || targetConnectionAr === 'هجين' || targetConnectionAr === 'أوف-جريد')
+    ) {
+      score += 3;
+    }
     if (qNorm.includes(String(intent.panelWatts)) && hay.includes(String(intent.panelWatts))) score += 5;
     for (const token of tokens) {
       if (token.length >= 3 && hay.includes(token)) score += 2;
@@ -360,22 +445,23 @@ function matchCatalogRag(
   });
 
   const outOfStockMentions = rankedAll
-    .filter((x) => x.p.stockStatus === 'out_of_stock' && x.score >= 6)
+    .filter((x) => isProdUnavailable(x.p) && x.score >= 6)
     .slice(0, 2)
     .map((x) => x.p.name);
 
   const inStockRanked = rankedAll
-    .filter((x) => x.p.stockStatus !== 'out_of_stock' && x.score > 0)
+    .filter((x) => !isProdUnavailable(x.p) && x.score > 0)
     .sort((a, b) => b.score - a.score);
 
   const scoredProducts = inStockRanked.slice(0, 3).map(({ p }): ConsultantMatchedItem => {
     const st = stockLabels[p.stockStatus] || stockLabels.available;
+    const arBadge = p.stockAvailability || st.ar;
     return {
       id: p.id,
       kind: 'product',
       title: p.name,
-      subtitle: [p.brand, p.model, p.specs].filter(Boolean).join(' · '),
-      badge: lang === 'ar' ? st.ar : st.en,
+      subtitle: [p.connectionType, p.brand, p.model, p.specs].filter(Boolean).join(' · '),
+      badge: lang === 'ar' ? arBadge : st.en,
     };
   });
 
@@ -403,6 +489,50 @@ function matchCatalogRag(
     title: s.name,
     subtitle: s.description.slice(0, 140),
     badge: `${s.capacityKW} kW`,
+  }));
+
+  const rankedServices = kb.services
+    .map((sv) => {
+      const hay = `${sv.tag} ${sv.title} ${sv.description}`.toLowerCase();
+      let score = 1;
+      if (targetConnectionAr === 'هجين' && /هجين|بطاري|تخزين|hybrid/.test(hay)) score += 5;
+      if (targetConnectionAr === 'أون-جريد' && /تجار|صناع|شبك|on-grid/.test(hay)) score += 4;
+      if (intent.asksPump && /زراع|رياح|ضخ|مزارع/.test(hay)) score += 5;
+      for (const token of tokens) {
+        if (token.length >= 3 && hay.includes(token)) score += 2;
+      }
+      return { sv, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const scoredServices = rankedServices.slice(0, 1).map(({ sv }): ConsultantMatchedItem => ({
+    id: sv.id,
+    kind: 'service',
+    title: sv.title,
+    subtitle: sv.description.slice(0, 140),
+    badge: lang === 'ar' ? sv.tag || 'خدمات الروافد' : 'Company Service',
+  }));
+
+  const rankedProjects = kb.projects
+    .map((pr) => {
+      const hay = `${pr.projectName} ${pr.summary} ${pr.equipmentHighlights.join(' ')}`.toLowerCase();
+      let score = 0;
+      if (intent.asksDeye && /deye/.test(hay)) score += 3;
+      if (intent.asksJinko && /jinko/.test(hay)) score += 3;
+      for (const token of tokens) {
+        if (token.length >= 3 && hay.includes(token)) score += 2;
+      }
+      return { pr, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  const scoredProjects = rankedProjects.slice(0, 1).map(({ pr }): ConsultantMatchedItem => ({
+    id: pr.id,
+    kind: 'project',
+    title: pr.projectName,
+    subtitle: pr.summary || pr.equipmentHighlights.slice(0, 3).join(' · '),
+    badge: lang === 'ar' ? 'مشروع منفّذ' : 'Reference Project',
   }));
 
   const rankedFaqs = kb.faqs
@@ -435,7 +565,13 @@ function matchCatalogRag(
   );
 
   return {
-    items: [...scoredProducts, ...scoredSystems, ...matchedFaq].slice(0, 5),
+    items: [
+      ...scoredProducts,
+      ...scoredSystems,
+      ...scoredServices,
+      ...scoredProjects,
+      ...matchedFaq,
+    ].slice(0, 6),
     topScore,
     outOfStockMentions,
   };
@@ -444,19 +580,31 @@ function matchCatalogRag(
 export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluationOutput {
   const question = String(req.question || '').trim().slice(0, 1200);
   const language = detectConsultantLanguage(question, req.language || 'auto');
-  const systemPreference = req.systemPreference || 'auto';
-  const kb = extractCompanyKnowledge(req.catalogSnapshot);
-  const intent = parseEngineeringIntent(question, req.electricityBillKwh);
+  const calcCtx = req.calculatorContext && typeof req.calculatorContext === 'object' ? req.calculatorContext : null;
+  const systemPreference =
+    req.systemPreference && req.systemPreference !== 'auto'
+      ? req.systemPreference
+      : calcCtx?.systemType === 'ongrid' || calcCtx?.systemType === 'offgrid' || calcCtx?.systemType === 'hybrid'
+        ? calcCtx.systemType
+        : 'auto';
 
-  const preferOffGrid = systemPreference === 'offgrid' || intent.asksOffGrid;
+  const kb = extractCompanyKnowledge(req.catalogSnapshot);
+  const intent = parseEngineeringIntent(question, req.electricityBillKwh || calcCtx?.monthlyKwh);
+
+  const preferOffGrid =
+    systemPreference === 'offgrid' ||
+    intent.asksOffGrid ||
+    (systemPreference === 'auto' && calcCtx?.systemType === 'offgrid');
   const preferOnGrid =
-    systemPreference === 'ongrid' || (intent.asksOnGrid && !intent.asksHybrid && !intent.asksBattery);
+    systemPreference === 'ongrid' ||
+    (intent.asksOnGrid && !intent.asksHybrid && !intent.asksBattery) ||
+    (systemPreference === 'auto' && calcCtx?.systemType === 'ongrid' && !intent.asksBattery);
   const preferHybrid = systemPreference === 'hybrid' || (!preferOffGrid && !preferOnGrid);
 
-  const PSH = 5.2;
+  const PSH = calcCtx?.sunHours && calcCtx.sunHours >= 3 && calcCtx.sunHours <= 7.5 ? calcCtx.sunHours : 5.2;
   const PR = 0.82;
-  let estimatedKw = intent.targetKw || 0;
-  let dailyKwh = intent.dailyKwh;
+  let estimatedKw = intent.targetKw || (calcCtx?.estimatedKw && calcCtx.estimatedKw > 0 ? calcCtx.estimatedKw : 0);
+  let dailyKwh = intent.dailyKwh ?? (calcCtx?.dailyKwh && calcCtx.dailyKwh > 0 ? calcCtx.dailyKwh : null);
 
   if (!estimatedKw && dailyKwh) {
     estimatedKw = Number((dailyKwh / (PSH * PR)).toFixed(1));
@@ -469,7 +617,13 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
     dailyKwh = Math.round(estimatedKw * PSH * PR);
   }
 
-  const panelWatts = intent.panelWatts || 720;
+  const hasExplicitWatt = /(\d{3,4})\s*(?:w|watt|واط|وات)/i.test(normalizeDigits(question));
+  const panelWatts = hasExplicitWatt
+    ? intent.panelWatts
+    : calcCtx?.panelWatt && calcCtx.panelWatt >= 400
+      ? calcCtx.panelWatt
+      : intent.panelWatts || 720;
+
   const minPanelsExact = Math.ceil((estimatedKw * 1000) / panelWatts);
   const recommendedPanelsOversized = Math.ceil((estimatedKw * 1080) / panelWatts);
 
@@ -514,24 +668,55 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
   const inverterRec = chooseRecommendedInverter(
     estimatedKw,
     preferHybrid || preferOffGrid,
-    intent.asksPump,
+    intent.asksPump || calcCtx?.systemType === 'pumping',
     language
   );
 
-  const systemTypeKey: ConsultantQuoteDraft['suggestedSystemType'] = intent.asksPump
-    ? 'pumping'
-    : preferOffGrid
-      ? 'offgrid'
-      : preferOnGrid
-        ? 'ongrid'
-        : 'hybrid';
+  const systemTypeKey: ConsultantQuoteDraft['suggestedSystemType'] =
+    intent.asksPump || calcCtx?.systemType === 'pumping'
+      ? 'pumping'
+      : preferOffGrid
+        ? 'offgrid'
+        : preferOnGrid
+          ? 'ongrid'
+          : 'hybrid';
 
-  const ragMatch = matchCatalogRag(kb, question, intent, estimatedKw, language);
+  const targetConnectionAr = mapSystemKeyToArabicConnection(systemTypeKey);
+  const ragMatch = matchCatalogRag(
+    kb,
+    question,
+    intent,
+    estimatedKw,
+    targetConnectionAr,
+    language
+  );
   const matchedProducts = ragMatch.items.filter((i) => i.kind === 'product');
 
   const pvKwExact = ((minPanelsExact * panelWatts) / 1000).toFixed(2);
   const pvKwRecommended = ((recommendedPanelsOversized * panelWatts) / 1000).toFixed(2);
   const estDailyGen = Math.round(Number(pvKwRecommended) * PSH * PR);
+
+  // Economic ROI metrics (Palestine standard residential/commercial electricity tariff ~ 0.62 ILS/kWh)
+  const annualYieldKwh = estDailyGen * 340;
+  const computedAnnualSavingsIls = Math.round(annualYieldKwh * 0.62);
+  const annualSavingsIls =
+    calcCtx?.annualSavingsIls && calcCtx.annualSavingsIls > 0
+      ? Math.round(calcCtx.annualSavingsIls)
+      : computedAnnualSavingsIls;
+  const basePaybackYears =
+    systemTypeKey === 'ongrid'
+      ? 3.4
+      : systemTypeKey === 'pumping'
+        ? 3.1
+        : systemTypeKey === 'offgrid'
+          ? 5.4
+          : 4.5;
+  const paybackYears =
+    calcCtx?.paybackYears && calcCtx.paybackYears > 0
+      ? Number(calcCtx.paybackYears.toFixed(1))
+      : Number(Math.max(2.6, basePaybackYears - Math.min(0.8, estimatedKw / 80)).toFixed(1));
+
+  const usingCalcBaseline = Boolean(calcCtx && !intent.targetKw);
 
   let result: EnergyConsultantResponse;
   if (language === 'en') {
@@ -545,10 +730,14 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         ? `Note: "${ragMatch.outOfStockMentions.join(', ')}" is currently marked Out of Stock in our warehouse; please check available equivalents above.`
         : '';
 
+    const calcPrefix = usingCalcBaseline && calcCtx
+      ? `Based on your Smart Calculator results (${calcCtx.dailyKwh} kWh/day load, ~${calcCtx.estimatedKw} kW array, ~${annualSavingsIls.toLocaleString()} ILS annual savings): `
+      : '';
+
     const summary = intent.targetKw
-      ? `For a ${estimatedKw} kW solar project using Jinko ${panelWatts}W panels and Deye inverter architecture, you need approximately ${minPanelsExact} to ${recommendedPanelsOversized} panels (${pvKwExact}–${pvKwRecommended} kWp).`
-      : intent.dailyKwh
-        ? `For a daily load of ${dailyKwh} kWh/day, we recommend a ~${estimatedKw} kW PV array (${minPanelsExact} × Jinko ${panelWatts}W panels) paired with ${snappedBatteryKwh > 0 ? `${snappedBatteryKwh} kWh of Deye LiFePO4 storage` : 'grid-tied net-metering'}.`
+      ? `For a ${estimatedKw} kW solar project using Jinko ${panelWatts}W panels and Deye inverter architecture, you need approximately ${minPanelsExact} to ${recommendedPanelsOversized} panels (${pvKwExact}–${pvKwRecommended} kWp) with ~${paybackYears} years estimated payback.`
+      : intent.dailyKwh || usingCalcBaseline
+        ? `${calcPrefix}We recommend a ~${estimatedKw} kW ${systemTypeKey.toUpperCase()} system (${minPanelsExact}–${recommendedPanelsOversized} × Jinko ${panelWatts}W panels) paired with ${snappedBatteryKwh > 0 ? `${snappedBatteryKwh} kWh of Deye LiFePO4 storage` : 'grid-tied net-metering'}, generating ~${annualSavingsIls.toLocaleString()} ILS/year in electricity savings.`
         : matchedProducts.length > 0
           ? `Based on Al-Rawafid Energy’s product database (${matchedProducts[0].title}) and engineering sizing standards (~${estimatedKw} kW reference), here is your tailored catalog & system guide:`
           : `Based on Al-Rawafid Energy’s engineering knowledge base with Jinko N-Type panels and Deye equipment, here is your preliminary technical sizing guide (~${estimatedKw} kW reference).`;
@@ -566,7 +755,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `Target Inverter / System Capacity: ${estimatedKw} kW (${estimatedKw > 10 ? 'Three-Phase 380V' : 'Single-Phase 230V'}).`,
             `Minimum Jinko ${panelWatts}W Panels (1.0 DC/AC ratio): ${minPanelsExact} panels = ${pvKwExact} kWp.`,
             `Recommended Optimal Array (~1.08 DC/AC ratio for thermal & cable losses): ${recommendedPanelsOversized} panels = ${pvKwRecommended} kWp.`,
-            `Estimated Daily Solar Yield (5.2 Peak Sun Hours × 82% PR): ~${estDailyGen} kWh/day.`,
+            `Estimated Daily Solar Yield (${PSH} Peak Sun Hours × 82% PR): ~${estDailyGen} kWh/day.`,
           ],
         },
         {
@@ -575,16 +764,17 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `Recommended Inverter: ${inverterRec}.`,
             snappedBatteryKwh > 0
               ? `Recommended Storage Bank: ${recommendedBatteryModulesLabel} (calculated for ${dailyKwh} kWh/day load @ 85% DoD LiFePO4).`
-              : 'Operation Mode: Grid-Tied (On-Grid) without batteries for maximum daytime bill reduction and ROI.',
+              : 'Operation Mode: Grid-Tied (On-Grid) without batteries for maximum daytime bill reduction and fastest ROI.',
             catalogHighlight,
             ...(stockNote ? [stockNote] : []),
           ],
         },
         {
-          title: '3. Efficiency & Cost-Saving Engineering Tips',
+          title: '3. Financial Savings, Payback & Efficiency',
           bullets: [
-            'Shift heavy daytime loads (water heaters, HVAC, industrial motors) to peak solar hours (10:00 AM – 3:30 PM) to minimize battery cycling.',
-            'For projects ≥ 50 kW, split MPPT strings evenly across Deye high-voltage inverters with smart meter zero-export or net-metering configuration.',
+            `Estimated Annual Bill Savings: ~${annualSavingsIls.toLocaleString()} ILS/year (~$${Math.round(annualSavingsIls / 3.65).toLocaleString()} USD/year).`,
+            `Estimated Investment Payback Period: ~${paybackYears} years, followed by 20+ years of near-zero-cost energy production.`,
+            'Shift heavy daytime loads (water heaters, HVAC, industrial motors) to peak solar hours (10:00 AM – 3:30 PM) to maximize direct self-consumption.',
           ],
         },
       ],
@@ -596,11 +786,14 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         panelModelLabel: `Jinko ${panelWatts}W N-Type`,
         estimatedBatteryKwh: snappedBatteryKwh,
         recommendedInverter: inverterRec,
+        annualSavingsIls,
+        paybackYears,
         summaryItems: [
-          `AI Energy Consultant Draft — ${systemTypeKey.toUpperCase()} (~${estimatedKw} kW)`,
+          `Smart Energy Center — ${systemTypeKey.toUpperCase()} (~${estimatedKw} kW)`,
           `${minPanelsExact}–${recommendedPanelsOversized} × Jinko ${panelWatts}W N-Type Panels`,
           inverterRec,
           ...(recommendedBatteryModulesLabel ? [recommendedBatteryModulesLabel] : []),
+          `Est. Annual Savings: ~${annualSavingsIls.toLocaleString()} ILS | Payback: ~${paybackYears} yrs`,
         ],
       },
       disclaimer: MANDATORY_DISCLAIMER_EN,
@@ -614,7 +807,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
   } else {
     const catalogHighlight =
       matchedProducts.length > 0
-        ? `معدات مطابقة من مستودع الروافد: ${matchedProducts.map((m) => `${m.title} (${m.badge})`).join(' | ')}.`
+        ? `معدات مطابقة متوفرة من مستودع الروافد (${targetConnectionAr}): ${matchedProducts.map((m) => `${m.title} (${m.badge})`).join(' | ')}.`
         : 'تُجهز المنظومة بلوحة حماية كاملة DC/AC ومانعات صواعق SPD ونظام تأريض نحاسي مطابق للمواصفات.';
 
     const stockNote =
@@ -622,10 +815,14 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         ? `تنبيه توفر المخزون: الصنف "${ragMatch.outOfStockMentions.join('، ')}" موسوم حالياً بـ "غير متوفر بالمخزن"، ويُرجى مراجعة البدائل المتوفرة في القائمة أدناه.`
         : '';
 
+    const calcPrefixAr = usingCalcBaseline && calcCtx
+      ? `بناءً على بيانات الحاسبة الذكية المُدخلة (استهلاك يومي ${calcCtx.dailyKwh} kWh، قدرة ${estimatedKw} kW، ونظام ${targetConnectionAr}): `
+      : '';
+
     const summary = intent.targetKw
-      ? `لمشروع بقدرة ${estimatedKw} كيلوواط باستخدام ألواح جينكو ${panelWatts} واط وانفرترات Deye، يلزم كحد أدنى ${minPanelsExact} لوحاً (${pvKwExact} kWp)، ويُوصى هندسياً بتركيب ${recommendedPanelsOversized} لوحاً (${pvKwRecommended} kWp) لتعويض فواقد الحرارة والكوابل وتحقيق أعلى إنتاج فعلي.`
-      : intent.dailyKwh
-        ? `لاستهلاك يومي قدره ${dailyKwh} كيلوواط ساعة/يوم، يُنصح بمنظومة شمسية بقدرة تقارب ${estimatedKw} كيلوواط (${minPanelsExact}–${recommendedPanelsOversized} لوح Jinko ${panelWatts}W) مع ${snappedBatteryKwh > 0 ? `بنك بطاريات ليثيوم بسعة ${snappedBatteryKwh} kWh` : 'ربط شبكي لتقليل الفاتورة'}.`
+      ? `لمشروع بقدرة ${estimatedKw} كيلوواط (${targetConnectionAr}) باستخدام ألواح جينكو ${panelWatts} واط وانفرترات Deye، يلزم كحد أدنى ${minPanelsExact} لوحاً (${pvKwExact} kWp)، ويُوصى هندسياً بتركيب ${recommendedPanelsOversized} لوحاً (${pvKwRecommended} kWp) مع وفر سنوي تقديري ~${annualSavingsIls.toLocaleString()} ₪ وفترة استرداد ~${paybackYears} سنوات.`
+      : intent.dailyKwh || usingCalcBaseline
+        ? `${calcPrefixAr}يُنصح بمنظومة شمسية بقدرة تقارب ${estimatedKw} كيلوواط (${minPanelsExact}–${recommendedPanelsOversized} لوح Jinko ${panelWatts}W) مع ${snappedBatteryKwh > 0 ? `بنك بطاريات ليثيوم بسعة ${snappedBatteryKwh} kWh` : 'ربط شبكي On-Grid لتقليل الفاتورة'}، لتحقيق وفر سنوي يقدّر بـ ${annualSavingsIls.toLocaleString()} ₪ واسترداد رأسمالي خلال ~${paybackYears} سنوات.`
         : matchedProducts.length > 0
           ? `اعتماداً على قاعدة بيانات المنتجات في شركة الروافد (${matchedProducts[0].title}) والمعايير الهندسية المعتمدة، إليك التوصية المبدئية (لقدرة مرجعية ${estimatedKw} كيلوواط):`
           : `وفق قاعدة المعرفة الهندسية لشركة الروافد ومنتجات Deye وJinko المعتمدة، إليك التوصية الهندسية الأولية وحساب الكميات المبدئي لقدرة مرجعية ${estimatedKw} كيلوواط:`;
@@ -640,10 +837,10 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         {
           title: '1. الحساب الهندسي للكميات والألواح المطلوبة',
           bullets: [
-            `القدرة المستهدفة للمنظومة: ${estimatedKw} كيلوواط (${estimatedKw > 10 ? 'ثلاثية الطور 3 فاز' : 'أحادية الطور 1 فاز'}).`,
+            `القدرة المستهدفة للمنظومة: ${estimatedKw} كيلوواط (${estimatedKw > 10 ? 'ثلاثية الطور 3 فاز' : 'أحادية الطور 1 فاز'}) — تصنيف: ${targetConnectionAr}.`,
             `العدد الأدنى لألواح Jinko ${panelWatts}W (نسبة DC/AC = 1.0): ${minPanelsExact} لوح شمسي بقدرة إجمالية ${pvKwExact} kWp.`,
             `العدد المُوصى به عملياً (نسبة تحميل ~1.08 لتعويض الحرارة والغبار): ${recommendedPanelsOversized} لوح شمسي بقدرة ${pvKwRecommended} kWp.`,
-            `الإنتاج اليومي المتوقع في الخليل وفلسطين (5.2 ساعة ذروة × كفاءة 82%): قرابة ${estDailyGen} كيلوواط ساعة/يوم.`,
+            `الإنتاج اليومي المتوقع (${PSH} ساعة ذروة × كفاءة 82%): قرابة ${estDailyGen} كيلوواط ساعة/يوم.`,
           ],
         },
         {
@@ -651,17 +848,18 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
           bullets: [
             `الانفرتر المقترح: ${inverterRec}.`,
             snappedBatteryKwh > 0
-              ? `سعة البطاريات المقترحة: ${recommendedBatteryModulesLabel} (محسوبة لتغطية نحو 60%–85% من الاستهلاك الليلي والانقطاعات عند عمق تفريغ آمن 85% لليثيوم LiFePO4).`
+              ? `سعة البطاريات المقترحة: ${recommendedBatteryModulesLabel} (محسوبة لتغطية الاستهلاك الليلي والانقطاعات عند عمق تفريغ آمن 85% لليثيوم LiFePO4).`
               : 'نمط التشغيل المقترح: منظومة On-Grid متصلة بالشبكة بدون بطاريات لتحقيق أعلى وفر مالي وأسرع استرداد لرأس المال نهاراً.',
             catalogHighlight,
             ...(stockNote ? [stockNote] : []),
           ],
         },
         {
-          title: '3. إرشادات رفع الكفاءة وتقليل استهلاك الكهرباء',
+          title: '3. التوفير السنوي وفترة الاسترداد وكفاءة التشغيل',
           bullets: [
-            'جدولة الأحمال الثقيلة (سخانات المياه، الغسالات، المضخات، التكييف) خلال ذروة الشمس (10 صباحاً – 3:30 عصراً) يقلل الضغط على البطاريات ويطيل عمرها.',
-            'ألواح Jinko N-Type ثنائية الوجه تحقق إنتاجية إضافية على الأسطح الفاتحة والهياكل المرتفعة مع ضمان إنتاج 25 سنة.',
+            `التوفير السنوي المتوقع في فاتورة الكهرباء: نحو ${annualSavingsIls.toLocaleString()} ₪ سنوياً (قرابة $${Math.round(annualSavingsIls / 3.65).toLocaleString()}).`,
+            `فترة الاسترداد الاستثمارية التقديرية (ROI): حوالي ${paybackYears} سنوات، تليها أكثر من 20 سنة من الإنتاج الشمسي شبه المجاني.`,
+            'جدولة الأحمال الثقيلة (سخانات المياه، التكييف، المضخات) نهاراً خلال ذروة الشمس (10 صباحاً – 3:30 عصراً) يرفع الكفاءة ويقلل الضغط على البطاريات.',
           ],
         },
       ],
@@ -673,19 +871,14 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         panelModelLabel: `Jinko ${panelWatts}W N-Type`,
         estimatedBatteryKwh: snappedBatteryKwh,
         recommendedInverter: inverterRec,
+        annualSavingsIls,
+        paybackYears,
         summaryItems: [
-          `استشارة المهندس الذكي — نظام ${
-            systemTypeKey === 'hybrid'
-              ? 'هجين (Hybrid)'
-              : systemTypeKey === 'offgrid'
-                ? 'معزول (Off-Grid)'
-                : systemTypeKey === 'pumping'
-                  ? 'ضخ زراعي (VFD)'
-                  : 'متصل بالشبكة (On-Grid)'
-          } بقدرة ~${estimatedKw} kW`,
+          `مركز الطاقة الذكي — نظام ${targetConnectionAr} بقدرة ~${estimatedKw} kW`,
           `الألواح: ${minPanelsExact} إلى ${recommendedPanelsOversized} × لوح Jinko ${panelWatts}W N-Type`,
           `الانفرتر: ${inverterRec}`,
           ...(recommendedBatteryModulesLabel ? [`البطاريات: ${recommendedBatteryModulesLabel}`] : []),
+          `التوفير السنوي المتوقع: ~${annualSavingsIls.toLocaleString()} ₪ | الاسترداد: ~${paybackYears} سنوات`,
         ],
       },
       disclaimer: MANDATORY_DISCLAIMER_AR,
@@ -698,10 +891,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
     };
   }
 
-  // RAG sufficiency decision:
-  // If user gave sizing figures OR matched catalog/FAQ records strongly OR asked core Deye/Jinko/Battery/System questions,
-  // internal DB + engineering math answers accurately without needing an external LLM call.
-  const hasSizingNumbers = Boolean(intent.targetKw || intent.dailyKwh || intent.monthlyKwh);
+  const hasSizingNumbers = Boolean(intent.targetKw || intent.dailyKwh || intent.monthlyKwh || calcCtx);
   const hasStrongCatalogHit = ragMatch.topScore >= 6 || ragMatch.items.length >= 2;
   const hasCoreDomainIntent =
     intent.asksDeye ||
@@ -718,7 +908,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
     .slice(0, 35)
     .map(
       (p) =>
-        `- [${p.id}] ${p.name} | Brand: ${p.brand} | Model: ${p.model} | Stock: ${p.stockStatus}${
+        `- [${p.id}] ${p.name} | Type: ${p.connectionType || 'هجين'} | Brand: ${p.brand} | Model: ${p.model} | Stock: ${p.stockAvailability || p.stockStatus}${
           p.specs ? ` | Specs: ${p.specs}` : ''
         }`
     )
@@ -732,6 +922,11 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
     )
     .join('\n');
 
+  const serviceLines = kb.services
+    .slice(0, 10)
+    .map((sv) => `- [${sv.id}] ${sv.title} (${sv.tag}): ${sv.description}`)
+    .join('\n');
+
   const faqLines = kb.faqs
     .slice(0, 10)
     .map((f) => `- Q: ${f.question}\n  A: ${f.answer}`)
@@ -740,9 +935,11 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
   const ragContextPrompt = [
     `Company: ${kb.companyNameAr} (${kb.companyNameEn}), Location: ${kb.locationAr}, WhatsApp: ${kb.whatsappNumber}`,
     kb.aiKnowledgeNotes ? `Admin Engineering Notes:\n${kb.aiKnowledgeNotes}` : '',
+    calcCtx ? `Visitor Smart Calculator Context:\n${JSON.stringify(calcCtx)}` : '',
     `Standard Technical Specs:\n${CURATED_TECHNICAL_KB}`,
     productLines ? `Live Warehouse Products:\n${productLines}` : '',
     systemLines ? `Company Turnkey Solar Systems:\n${systemLines}` : '',
+    serviceLines ? `Company Services:\n${serviceLines}` : '',
     faqLines ? `Company FAQs:\n${faqLines}` : '',
     `Reference Deterministic Calculations:\n${JSON.stringify({
       estimatedKw: result.quoteDraft.estimatedKw,
@@ -750,6 +947,8 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
       panelModel: result.quoteDraft.panelModelLabel,
       estimatedBatteryKwh: result.quoteDraft.estimatedBatteryKwh,
       recommendedInverter: result.quoteDraft.recommendedInverter,
+      annualSavingsIls: result.quoteDraft.annualSavingsIls,
+      paybackYears: result.quoteDraft.paybackYears,
       summary: result.summary,
     })}`,
   ]

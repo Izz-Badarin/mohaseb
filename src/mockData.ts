@@ -358,6 +358,8 @@ export const initialProducts: Product[] = [
     serialNumbers: ['JK-720-2026-001', 'JK-720-2026-002'],
     supplierName: 'وكيل Jinko المعتمد - الخليل',
     supplierPrice: 380,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/30/Solar_array-3.jpg/960px-Solar_array-3.jpg',
   },
   {
@@ -376,6 +378,8 @@ export const initialProducts: Product[] = [
     serialNumbers: ['JK-585-2026-011'],
     supplierName: 'وكيل Jinko المعتمد - الخليل',
     supplierPrice: 315,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/3cf77b1f-11a9-45a2-9a9b-1faf6d184501/thumb/',
   },
   {
@@ -394,6 +398,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 325,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e1/Solar_panels_on_a_roof.jpg/960px-Solar_panels_on_a_roof.jpg',
   },
   {
@@ -412,6 +418,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 185,
+    connectionType: 'أوف-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/bc/Eco-Camper_125W_Flexible_Solar_Panel.jpg/960px-Eco-Camper_125W_Flexible_Solar_Panel.jpg',
   },
 
@@ -432,6 +440,8 @@ export const initialProducts: Product[] = [
     serialNumbers: ['DEYE-12K-2026-101'],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 6100,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/42/Dornbirn-SMA_Sunny_Boy_inverter-01ASD.jpg/960px-Dornbirn-SMA_Sunny_Boy_inverter-01ASD.jpg',
   },
   {
@@ -450,6 +460,8 @@ export const initialProducts: Product[] = [
     serialNumbers: ['DEYE-8K-2026-004'],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 4450,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/6f41826f-88df-49d2-aac3-f46d94b49596/thumb/',
   },
   {
@@ -468,6 +480,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 2950,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/14/Inverter_SMA_Sunny_Boy_SB_2800i-02ASD.jpg/960px-Inverter_SMA_Sunny_Boy_SB_2800i-02ASD.jpg',
   },
   {
@@ -486,6 +500,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 22500,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9f/Sunsathi_inverter.jpg/960px-Sunsathi_inverter.jpg',
   },
   {
@@ -504,6 +520,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 4800,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/a2b164e3-7bd6-4159-b482-f7cac8405d3e/thumb/',
   },
   {
@@ -522,6 +540,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 2650,
+    connectionType: 'أوف-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/95a40dc9-083a-4f70-875b-9d9e9894e142/thumb/',
   },
 
@@ -542,6 +562,8 @@ export const initialProducts: Product[] = [
     serialNumbers: ['DEYE-BAT-16-001'],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 6000,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6f/Tesla_Powerwall_in_Kenya.jpg/960px-Tesla_Powerwall_in_Kenya.jpg',
   },
   {
@@ -560,6 +582,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 3450,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/29/Tesla_Powerwall_%2844121297432%29.jpg/960px-Tesla_Powerwall_%2844121297432%29.jpg',
   },
   {
@@ -578,6 +602,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 2850,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7c/Telecomm_batteries.jpg/960px-Telecomm_batteries.jpg',
   },
   {
@@ -596,6 +622,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 820,
+    connectionType: 'أوف-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2c/12V_VRLA_Battery.jpg/960px-12V_VRLA_Battery.jpg',
   },
 
@@ -616,6 +644,8 @@ export const initialProducts: Product[] = [
     serialNumbers: ['WIND-3K-2026-01'],
     supplierName: 'شركة الآفاق للحلول الريحية',
     supplierPrice: 4200,
+    connectionType: 'أوف-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Vertical_Axis_Wind_Turbines.jpg/960px-Vertical_Axis_Wind_Turbines.jpg',
   },
   {
@@ -634,6 +664,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة الآفاق للحلول الريحية',
     supplierPrice: 7400,
+    connectionType: 'أوف-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/28/Evance_R9000_5kW_small_domestic_wind_turbine.JPG/960px-Evance_R9000_5kW_small_domestic_wind_turbine.JPG',
   },
   {
@@ -652,6 +684,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة الآفاق للحلول الريحية',
     supplierPrice: 1150,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/e8b354f2-6306-4749-800e-849e31c6c5ef/thumb/',
   },
 
@@ -672,6 +706,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 350,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3f/MCB_Hager_C10.jpg/960px-MCB_Hager_C10.jpg',
   },
   {
@@ -690,6 +726,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 420,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/SwitchboardSurgeProtector-40kA-DinRail.jpg/960px-SwitchboardSurgeProtector-40kA-DinRail.jpg',
   },
   {
@@ -708,6 +746,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مورد اللوحات الكهربائية',
     supplierPrice: 950,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Intelligent_Transfer_Switch.jpg/960px-Intelligent_Transfer_Switch.jpg',
   },
   {
@@ -726,6 +766,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مورد اللوحات الكهربائية',
     supplierPrice: 540,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/36/Solar_combiner_box.jpg/960px-Solar_combiner_box.jpg',
   },
   {
@@ -744,6 +786,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 145,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/dfc60714-9b7b-40cf-be5f-123db7f290bd/thumb/',
   },
   {
@@ -762,6 +806,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مورد اللوحات الكهربائية',
     supplierPrice: 220,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/5def7ccb-d080-4e52-9d69-e789519ad11d/thumb/',
   },
 
@@ -782,6 +828,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 420,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/4807bbc1-e78b-405d-ae97-b92cad17ad3f/thumb/',
   },
   {
@@ -800,6 +848,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 295,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/5e664303-2ec9-4996-9b54-fe1fdaa7952d/thumb/',
   },
   {
@@ -818,6 +868,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 7.5,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/132a774e-728a-4707-ab15-0ff7f573ce33/thumb/',
   },
   {
@@ -836,6 +888,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 28,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0d/%D0%9D%D0%B0%D0%BA%D0%BE%D0%BD%D0%B5%D1%87%D0%BD%D0%B8%D0%BA%D0%B8_%D0%BD%D0%B0_%D1%80%D0%B0%D0%B7%D0%B4%D0%B5%D0%BB%D1%8B%D0%B2%D0%B0%D0%B5%D0%BC%D1%83%D1%8E_%D0%B6%D0%B8%D0%BB%D1%83_112113.jpg/960px-%D0%9D%D0%B0%D0%BA%D0%BE%D0%BD%D0%B5%D1%87%D0%BD%D0%B8%D0%BA%D0%B8_%D0%BD%D0%B0_%D1%80%D0%B0%D0%B7%D0%B4%D0%B5%D0%BB%D1%8B%D0%B2%D0%B0%D0%B5%D0%BC%D1%83%D1%8E_%D0%B6%D0%B8%D0%BB%D1%83_112113.jpg',
   },
   {
@@ -854,6 +908,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 36,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5d/20_kV_cables_manufactured_by_General_Cable_%285%29.jpg/960px-20_kV_cables_manufactured_by_General_Cable_%285%29.jpg',
   },
   {
@@ -872,6 +928,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 6.5,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/2ddfe387-a419-4c36-b1a5-c84caa8526e4/thumb/',
   },
   {
@@ -890,6 +948,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'شركة القواطع الصناعية',
     supplierPrice: 165,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/0b822246-ac46-4bd8-83c4-e5777a9a04f1/thumb/',
   },
   {
@@ -908,6 +968,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 8.5,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/01cd7bc5-24d2-47e6-a669-224a73d111bb/thumb/',
   },
 
@@ -928,6 +990,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 2100,
+    connectionType: 'أوف-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/95/Ground_mounted_solar_panels.gk.jpg/960px-Ground_mounted_solar_panels.gk.jpg',
   },
   {
@@ -946,6 +1010,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 68,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/8f2b7acd-39a6-4921-a55b-58cc32c91667/thumb/',
   },
   {
@@ -964,6 +1030,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 5.5,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/f6391a0a-f306-48bb-a6bf-9ebfd2aed417/thumb/',
   },
   {
@@ -982,6 +1050,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 12,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/0/01/Thing_film_solar_on_standing_seam_metal_roof.webp/960px-Thing_film_solar_on_standing_seam_metal_roof.webp',
   },
   {
@@ -1000,6 +1070,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مشغل الحديد والهياكل - الخليل',
     supplierPrice: 45,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/bb8f3dfa-8ed8-4e17-a30d-de8f1245521d/thumb/',
   },
 
@@ -1020,6 +1092,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'المستودع الرئيسي - Deye',
     supplierPrice: 190,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1d/Logarex_smart_household_electricity_meter_build_year_2023.jpg/960px-Logarex_smart_household_electricity_meter_build_year_2023.jpg',
   },
   {
@@ -1038,6 +1112,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 290,
+    connectionType: 'أون-جريد',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://api.openverse.org/v1/images/981612c9-5f06-412d-80e1-002f0baedf91/thumb/',
   },
   {
@@ -1056,6 +1132,8 @@ export const initialProducts: Product[] = [
     serialNumbers: [],
     supplierName: 'مستودع الطاقة السريع (نقدي)',
     supplierPrice: 85,
+    connectionType: 'هجين',
+    stockAvailability: 'متوفر',
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2f/Cable_ties.jpg/960px-Cable_ties.jpg',
   },
 ];

@@ -719,12 +719,20 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
           .filter((g: string | undefined): g is string => Boolean(g))
           .slice(0, 6)
       : undefined;
+    const validConn = ['أون-جريد', 'أوف-جريد', 'هجين'].includes(p?.connectionType)
+      ? p.connectionType
+      : undefined;
+    const validAvail = ['متوفر', 'غير متوفر', 'طلب مسبق'].includes(p?.stockAvailability)
+      ? p.stockAvailability
+      : undefined;
     return {
       id: String(p?.id || '').slice(0, 80),
       name: String(p?.name || '').slice(0, 180),
       category: String(p?.category || 'accessories').slice(0, 40),
       brand: String(p?.brand || '').slice(0, 80),
       model: String(p?.model || '').slice(0, 100),
+      ...(validConn ? { connectionType: validConn } : {}),
+      ...(validAvail ? { stockAvailability: validAvail } : {}),
       specs: typeof p?.specs === 'string' ? p.specs.slice(0, 320) : undefined,
       unit: String(p?.unit || 'قطعة').slice(0, 30),
       stockStatus: ['available', 'low', 'on_order', 'out_of_stock'].includes(p?.stockStatus) ? p.stockStatus : 'available',
@@ -1206,6 +1214,32 @@ async function startServer() {
         req.body?.catalogSnapshot && typeof req.body.catalogSnapshot === 'object'
           ? req.body.catalogSnapshot
           : null;
+      const rawCalc =
+        req.body?.calculatorContext && typeof req.body.calculatorContext === 'object'
+          ? req.body.calculatorContext
+          : null;
+      const calculatorContext = rawCalc
+        ? {
+            systemType: (['hybrid', 'ongrid', 'offgrid', 'pumping'].includes(rawCalc.systemType)
+              ? rawCalc.systemType
+              : 'hybrid') as 'hybrid' | 'ongrid' | 'offgrid' | 'pumping',
+            dailyKwh: Math.max(0, Math.min(50000, Number(rawCalc.dailyKwh) || 0)),
+            monthlyKwh: Math.max(0, Math.min(1500000, Number(rawCalc.monthlyKwh) || 0)),
+            sunHours: Number(rawCalc.sunHours) > 0 ? Math.min(8, Number(rawCalc.sunHours)) : 5.2,
+            panelWatt: Math.max(300, Math.min(900, Number(rawCalc.panelWatt) || 720)),
+            panelsCount: Math.max(1, Math.min(10000, Number(rawCalc.panelsCount) || 1)),
+            estimatedKw: Math.max(1, Math.min(2000, Number(rawCalc.estimatedKw) || 5)),
+            recommendedInverter:
+              typeof rawCalc.recommendedInverter === 'string'
+                ? rawCalc.recommendedInverter.slice(0, 140)
+                : '',
+            batteryKwh: Math.max(0, Math.min(5000, Number(rawCalc.batteryKwh) || 0)),
+            annualSavingsIls: Math.max(0, Math.min(50000000, Number(rawCalc.annualSavingsIls) || 0)),
+            paybackYears: Math.max(0, Math.min(30, Number(rawCalc.paybackYears) || 0)),
+            phase: (rawCalc.phase === '1p' ? '1p' : '3p') as '1p' | '3p',
+          }
+        : null;
+
       const requestPayload = {
         question,
         language: (req.body?.language === 'ar' || req.body?.language === 'en'
@@ -1223,6 +1257,7 @@ async function startServer() {
           typeof req.body?.attachmentSummary === 'string'
             ? req.body.attachmentSummary.slice(0, 1000)
             : undefined,
+        calculatorContext,
       };
 
       const response = await handleEnergyConsultantRequest(

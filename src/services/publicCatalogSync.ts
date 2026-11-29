@@ -83,13 +83,31 @@ function sanitizeProductForPublic(
   const qty = Number(product.stockQty) || 0;
   const minLimit = Number(product.minLimit) || 0;
   const isMarkedOutOfStock = outOfStockIds?.has(String(product.id || '')) ?? false;
+  const explicitAvailability = product.stockAvailability;
   const stockStatus: PublicProductItem['stockStatus'] = isMarkedOutOfStock
     ? 'out_of_stock'
-    : qty <= 0
-      ? 'on_order'
-      : qty <= minLimit
-        ? 'low'
-        : 'available';
+    : explicitAvailability === 'غير متوفر'
+      ? 'out_of_stock'
+      : explicitAvailability === 'طلب مسبق'
+        ? 'on_order'
+        : explicitAvailability === 'متوفر'
+          ? qty > 0 && qty <= minLimit
+            ? 'low'
+            : 'available'
+          : qty <= 0
+            ? 'on_order'
+            : qty <= minLimit
+              ? 'low'
+              : 'available';
+
+  const resolvedAvailability: Product['stockAvailability'] = isMarkedOutOfStock
+    ? 'غير متوفر'
+    : explicitAvailability ||
+      (stockStatus === 'out_of_stock'
+        ? 'غير متوفر'
+        : stockStatus === 'on_order'
+          ? 'طلب مسبق'
+          : 'متوفر');
 
   const fallbackImg = getCategoryFallbackImage(
     product.category,
@@ -117,12 +135,20 @@ function sanitizeProductForPublic(
         .slice(0, 6)
     : [];
 
+  const validConnectionType =
+    product.connectionType &&
+    (['أون-جريد', 'أوف-جريد', 'هجين'] as const).includes(product.connectionType)
+      ? product.connectionType
+      : undefined;
+
   return {
     id: String(product.id || '').slice(0, 80),
     name: String(product.name || '').slice(0, 180),
     category: product.category,
     brand: String(product.brand || '').slice(0, 80),
     model: String(product.model || '').slice(0, 100),
+    ...(validConnectionType ? { connectionType: validConnectionType } : {}),
+    stockAvailability: resolvedAvailability,
     specs: product.specs ? String(product.specs).slice(0, 320) : undefined,
     unit: String(product.unit || 'قطعة').slice(0, 30),
     stockStatus,
@@ -1199,12 +1225,24 @@ export function subscribePublicShowcase(
         : ['available', 'low', 'on_order', 'out_of_stock'].includes(rawStatus)
           ? rawStatus
           : 'available';
+      const connType = ['أون-جريد', 'أوف-جريد', 'هجين'].includes(p?.connectionType)
+        ? (p.connectionType as PublicProductItem['connectionType'])
+        : undefined;
+      const stockAvail = ['متوفر', 'غير متوفر', 'طلب مسبق'].includes(p?.stockAvailability)
+        ? (p.stockAvailability as PublicProductItem['stockAvailability'])
+        : stockStatus === 'out_of_stock'
+          ? 'غير متوفر'
+          : stockStatus === 'on_order'
+            ? 'طلب مسبق'
+            : 'متوفر';
       return {
         id: pid,
         name: String(p?.name || ''),
         category: p?.category || 'accessories',
         brand: String(p?.brand || ''),
         model: String(p?.model || ''),
+        ...(connType ? { connectionType: connType } : {}),
+        stockAvailability: stockAvail,
         specs: typeof p?.specs === 'string' ? p.specs : undefined,
         unit: String(p?.unit || 'قطعة'),
         stockStatus,

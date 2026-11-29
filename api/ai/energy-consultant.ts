@@ -24,6 +24,29 @@ export default async function handler(req: any, res: any) {
     return;
   }
 
+  const rawCalc = body.calculatorContext && typeof body.calculatorContext === 'object' ? body.calculatorContext : null;
+  const calculatorContext = rawCalc
+    ? {
+        systemType: (['hybrid', 'ongrid', 'offgrid', 'pumping'].includes(rawCalc.systemType)
+          ? rawCalc.systemType
+          : 'hybrid') as 'hybrid' | 'ongrid' | 'offgrid' | 'pumping',
+        dailyKwh: Math.max(0, Math.min(50000, Number(rawCalc.dailyKwh) || 0)),
+        monthlyKwh: Math.max(0, Math.min(1500000, Number(rawCalc.monthlyKwh) || 0)),
+        sunHours: Number(rawCalc.sunHours) > 0 ? Math.min(8, Number(rawCalc.sunHours)) : 5.2,
+        panelWatt: Math.max(300, Math.min(900, Number(rawCalc.panelWatt) || 720)),
+        panelsCount: Math.max(1, Math.min(10000, Number(rawCalc.panelsCount) || 1)),
+        estimatedKw: Math.max(1, Math.min(2000, Number(rawCalc.estimatedKw) || 5)),
+        recommendedInverter:
+          typeof rawCalc.recommendedInverter === 'string'
+            ? rawCalc.recommendedInverter.slice(0, 140)
+            : '',
+        batteryKwh: Math.max(0, Math.min(5000, Number(rawCalc.batteryKwh) || 0)),
+        annualSavingsIls: Math.max(0, Math.min(50000000, Number(rawCalc.annualSavingsIls) || 0)),
+        paybackYears: Math.max(0, Math.min(30, Number(rawCalc.paybackYears) || 0)),
+        phase: (rawCalc.phase === '1p' ? '1p' : '3p') as '1p' | '3p',
+      }
+    : null;
+
   const normalizedReq = {
     question,
     language: (body.language === 'ar' || body.language === 'en' ? body.language : 'auto') as
@@ -39,6 +62,7 @@ export default async function handler(req: any, res: any) {
       typeof body.electricityBillKwh === 'number' ? body.electricityBillKwh : undefined,
     attachmentSummary:
       typeof body.attachmentSummary === 'string' ? body.attachmentSummary.slice(0, 1000) : undefined,
+    calculatorContext,
   };
 
   try {

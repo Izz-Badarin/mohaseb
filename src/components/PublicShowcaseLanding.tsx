@@ -76,10 +76,16 @@ import {
 } from '../types';
 import { buildWhatsAppUrl } from '../utils/whatsapp';
 import { RawafidLogo } from './RawafidLogo';
-import { PublicBomCalculator } from './public/PublicBomCalculator';
+import type { EnergyConsultantResponse } from '../utils/solarKnowledgeEngine';
 import { PublicCatalogSection } from './public/PublicCatalogSection';
-import { PublicEnergyConsultant } from './public/PublicEnergyConsultant';
 import { PublicInquiryDrawer, PublicInquiryItem } from './public/PublicInquiryDrawer';
+import {
+  DEFAULT_SMART_CALC_STATE,
+  SmartCalculatorState,
+  SmartCenterPanelTab,
+  SmartEnergyCenter,
+  SmartEnergyWorkspace,
+} from './public/SmartEnergyCenter';
 
 export type PublicSectionId =
   | 'home'
@@ -204,6 +210,16 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
   const [inquiryItems, setInquiryItems] = useState<PublicInquiryItem[]>([]);
   const [inquiryDrawerOpen, setInquiryDrawerOpen] = useState(false);
+
+  // Unified Smart Energy Center state (shared across Hero, Home inline workspace, Calculator tab, and Floating Drawer)
+  const [smartCenterOpen, setSmartCenterOpen] = useState(false);
+  const [smartCenterTab, setSmartCenterTab] = useState<SmartCenterPanelTab>('calculator');
+  const [smartCalcState, setSmartCalcState] = useState<SmartCalculatorState>(
+    DEFAULT_SMART_CALC_STATE
+  );
+  const [smartConsultationResult, setSmartConsultationResult] =
+    useState<EnergyConsultantResponse | null>(null);
+  const [smartQuestionText, setSmartQuestionText] = useState('');
 
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [storageImgFailed, setStorageImgFailed] = useState(false);
@@ -376,33 +392,6 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
         },
       ];
     });
-    setInquiryDrawerOpen(true);
-  };
-
-  const addBomToInquiry = (title: string, summary: string) => {
-    const bomId = `bom-${Date.now()}`;
-    setInquiryItems((prev) => [
-      ...prev,
-      {
-        id: bomId,
-        title,
-        subtitle: summary.replace(/\n/g, ' · '),
-        qty: 1,
-      },
-    ]);
-  };
-
-  const addConsultationToInquiry = (title: string, items: string[]) => {
-    const consultId = `consult-${Date.now()}`;
-    setInquiryItems((prev) => [
-      ...prev,
-      {
-        id: consultId,
-        title,
-        subtitle: items.join(' · '),
-        qty: 1,
-      },
-    ]);
     setInquiryDrawerOpen(true);
   };
 
@@ -731,13 +720,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          const el = document.getElementById('ai-energy-consultant');
-                          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          setSmartCenterTab('calculator');
+                          setSmartCenterOpen(true);
                         }}
                         className="px-5 py-3 rounded-xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
                       >
                         <Bot className="w-4 h-4 shrink-0 text-[#ff944d]" />
-                        <span>استشر مهندس الطاقة الذكي</span>
+                        <span>مركز الطاقة الذكي</span>
                       </button>
                       <button
                         type="button"
@@ -845,15 +834,26 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   </button>
                 </div>
 
-                {/* Interactive AI Energy Consultant Section (Public, Zero Login, Bilingual) */}
+                {/* Unified Smart Energy Center (Smart Calculator + AI Energy Consultant + Quote & Export) */}
                 <div id="ai-energy-consultant" className="scroll-mt-24">
-                  <PublicEnergyConsultant
+                  <SmartEnergyWorkspace
                     snapshot={snapshot}
-                    sectionTitle={siteConfig.aiConsultantTitle}
-                    sectionSubtitle={siteConfig.aiConsultantSubtitle}
-                    onAddConsultationToInquiry={addConsultationToInquiry}
-                    onSendConsultationWhatsApp={(msg) => openWhatsAppInquiry(msg)}
+                    calcState={smartCalcState}
+                    onChangeCalcState={setSmartCalcState}
+                    activeTab={smartCenterTab}
+                    onChangeTab={setSmartCenterTab}
+                    consultationResult={smartConsultationResult}
+                    onChangeConsultationResult={setSmartConsultationResult}
+                    questionText={smartQuestionText}
+                    onChangeQuestionText={setSmartQuestionText}
+                    onSendWhatsApp={(msg) => openWhatsAppInquiry(msg)}
                     onJumpToCatalog={() => switchSection('products')}
+                    variant="inline"
+                    sectionTitle={
+                      siteConfig.aiConsultantTitle ||
+                      'مركز الطاقة الذكي — الحاسبة والمستشار الهندسي'
+                    }
+                    sectionSubtitle={siteConfig.aiConsultantSubtitle}
                   />
                 </div>
 
@@ -1674,18 +1674,31 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
             </section>
           )}
 
-          {/* SECTION 6: ENGINEERING BOM CALCULATOR */}
+          {/* SECTION 6: UNIFIED SMART ENERGY CENTER (CALCULATOR + AI CONSULTANT) */}
           {activeSection === 'calculator' && (
-            <PublicBomCalculator
-              sectionTitle={siteConfig.calculatorTitle}
-              sectionSubtitle={siteConfig.calculatorSubtitle}
-              onSendBomWhatsApp={(summaryText) =>
-                openWhatsAppInquiry(
-                  `السلام عليكم، أرجو اعتماد جدول الكميات التالي من حاسبة ${company.companyNameAr}:\n\n${summaryText}`
-                )
-              }
-              onAddBomToInquiry={addBomToInquiry}
-            />
+            <section id="calculator" className="py-10 lg:py-14">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <SmartEnergyWorkspace
+                  snapshot={snapshot}
+                  calcState={smartCalcState}
+                  onChangeCalcState={setSmartCalcState}
+                  activeTab={smartCenterTab}
+                  onChangeTab={setSmartCenterTab}
+                  consultationResult={smartConsultationResult}
+                  onChangeConsultationResult={setSmartConsultationResult}
+                  questionText={smartQuestionText}
+                  onChangeQuestionText={setSmartQuestionText}
+                  onSendWhatsApp={(msg) => openWhatsAppInquiry(msg)}
+                  onJumpToCatalog={() => switchSection('products')}
+                  variant="inline"
+                  sectionTitle={
+                    siteConfig.calculatorTitle ||
+                    'مركز الطاقة الذكي — الحاسبة الهندسية والمستشار الذكي'
+                  }
+                  sectionSubtitle={siteConfig.calculatorSubtitle}
+                />
+              </div>
+            </section>
           )}
 
           {/* SECTION 7: CONTACT, TWO OFFICES (AL-SAMOU & DURA) & SITE VISIT REQUEST */}
@@ -1978,6 +1991,24 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           onRemoveItem={removeInquiryItem}
           onClearItems={() => setInquiryItems([])}
           onSendWhatsApp={handleSendDrawerWhatsApp}
+        />
+
+        {/* Always-Accessible Floating Smart Energy Center Launcher & Side Panel */}
+        <SmartEnergyCenter
+          snapshot={snapshot}
+          isOpen={smartCenterOpen}
+          onOpen={() => setSmartCenterOpen(true)}
+          onClose={() => setSmartCenterOpen(false)}
+          calcState={smartCalcState}
+          onChangeCalcState={setSmartCalcState}
+          activeTab={smartCenterTab}
+          onChangeTab={setSmartCenterTab}
+          consultationResult={smartConsultationResult}
+          onChangeConsultationResult={setSmartConsultationResult}
+          questionText={smartQuestionText}
+          onChangeQuestionText={setSmartQuestionText}
+          onSendWhatsApp={(msg) => openWhatsAppInquiry(msg)}
+          onJumpToCatalog={() => switchSection('products')}
         />
 
         {/* Staff & Management Login Modal */}

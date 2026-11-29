@@ -45,9 +45,9 @@ const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
     'contractId', 'stockDeducted', 'cogsJournalId',
   ],
   products: [
-    'id', 'name', 'category', 'brand', 'model', 'costPrice', 'sellingPrice',
-    'stockQty', 'minLimit', 'unit', 'serialNumbers', 'supplierName',
-    'supplierPrice', 'imageUrl', 'thumbnailUrl', 'galleryImages', 'specs', 'sku',
+    'id', 'name', 'category', 'brand', 'model', 'connectionType', 'stockAvailability',
+    'costPrice', 'sellingPrice', 'stockQty', 'minLimit', 'unit', 'serialNumbers',
+    'supplierName', 'supplierPrice', 'imageUrl', 'thumbnailUrl', 'galleryImages', 'specs', 'sku',
   ],
   clients: ['id', 'name', 'phone', 'email', 'address', 'balance', 'clientType'],
   suppliers: [
@@ -199,6 +199,8 @@ function sanitizeEntityForRules(
   capStr('mimeType', 60);
   capStr('uploadedAt', 64);
   capStr('specs', 500);
+  capStr('connectionType', 40);
+  capStr('stockAvailability', 40);
   capStr('cancelReason', 400);
   capStr('canceledAt', 64);
   capStr('editedAt', 64);

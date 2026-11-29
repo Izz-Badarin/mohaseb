@@ -2801,6 +2801,7 @@ function AppContent() {
                 products={products}
                 onAddSystem={handleAddSolarSystem}
                 onUpdateSystem={handleUpdateSolarSystem}
+                onUpdateProduct={handleUpdateProduct}
                 onAddProject={handleAddProject}
                 initialSubTab={solarSubTab}
                 navNonce={navNonce}

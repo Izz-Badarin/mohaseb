@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { MaintenanceTicket, Product, Project, Supplier } from '../types';
+import {
+  MaintenanceTicket,
+  Product,
+  ProductConnectionType,
+  ProductStockAvailability,
+  Project,
+  Supplier,
+} from '../types';
 import {
   Package,
   Plus,
@@ -47,6 +54,50 @@ const CATEGORY_LABELS: Record<Product['category'], string> = {
   accessories: 'ملحقات وأدوات فحص',
 };
 
+const CONNECTION_TYPE_OPTIONS: Array<{ id: 'all' | ProductConnectionType; label: string }> = [
+  { id: 'all', label: 'جميع الأنظمة' },
+  { id: 'أون-جريد', label: 'أون-جريد (On-Grid)' },
+  { id: 'أوف-جريد', label: 'أوف-جريد (Off-Grid)' },
+  { id: 'هجين', label: 'هجين (Hybrid)' },
+];
+
+const STOCK_AVAILABILITY_OPTIONS: ProductStockAvailability[] = [
+  'متوفر',
+  'غير متوفر',
+  'طلب مسبق',
+];
+
+function resolveConnectionType(prod: Pick<Product, 'connectionType'>): ProductConnectionType {
+  return prod.connectionType || 'هجين';
+}
+
+function resolveStockAvailability(
+  prod: Pick<Product, 'stockAvailability' | 'stockQty'>
+): ProductStockAvailability {
+  if (prod.stockAvailability) return prod.stockAvailability;
+  return prod.stockQty > 0 ? 'متوفر' : 'غير متوفر';
+}
+
+function getStockAvailabilityBadgeClass(status: ProductStockAvailability): string {
+  if (status === 'متوفر') {
+    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+  }
+  if (status === 'طلب مسبق') {
+    return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+  }
+  return 'bg-rose-500/15 text-rose-300 border-rose-500/35';
+}
+
+function getConnectionTypeBadgeClass(type: ProductConnectionType): string {
+  if (type === 'أون-جريد') {
+    return 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+  }
+  if (type === 'أوف-جريد') {
+    return 'bg-orange-500/15 text-orange-300 border-orange-500/35';
+  }
+  return 'bg-amber-500/15 text-amber-300 border-amber-500/35';
+}
+
 export const InventoryView: React.FC<InventoryViewProps> = ({
   products,
   suppliers = [],
@@ -63,6 +114,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedConnectionType, setSelectedConnectionType] = useState<'all' | ProductConnectionType>('all');
   const [onlyLowStock, setOnlyLowStock] = useState<boolean>(Boolean(initialOnlyLowStock));
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
 
@@ -102,6 +154,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     unit: 'قطعة',
     supplierName: suppliers[0]?.name || 'وكيل Jinko المعتمد - الخليل',
     supplierPriceDisplay: 380,
+    connectionType: 'هجين' as ProductConnectionType,
+    stockAvailability: 'متوفر' as ProductStockAvailability,
     imageUrl: '',
     thumbnailUrl: '' as string | undefined,
     galleryImages: [] as string[],
@@ -129,8 +183,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       (p.specs || '').toLowerCase().includes(q) ||
       p.supplierName.toLowerCase().includes(q);
     const matchesCat = selectedCategory === 'all' || p.category === selectedCategory;
+    const matchesConnection =
+      selectedConnectionType === 'all' || resolveConnectionType(p) === selectedConnectionType;
     const matchesLow = !onlyLowStock || p.stockQty <= p.minLimit;
-    return matchesSearch && matchesCat && matchesLow;
+    return matchesSearch && matchesCat && matchesConnection && matchesLow;
   });
 
   const totalInventoryCostValue = products.reduce(
@@ -159,6 +215,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       unit: 'قطعة',
       supplierName: suppliers[0]?.name || 'وكيل Jinko المعتمد - الخليل',
       supplierPriceDisplay: convertFromIls(380),
+      connectionType: 'هجين',
+      stockAvailability: 'متوفر',
       imageUrl: '',
       thumbnailUrl: undefined,
       galleryImages: [],
@@ -182,6 +240,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       unit: prod.unit,
       supplierName: prod.supplierName,
       supplierPriceDisplay: convertFromIls(prod.supplierPrice || prod.costPrice),
+      connectionType: resolveConnectionType(prod),
+      stockAvailability: resolveStockAvailability(prod),
       imageUrl: prod.imageUrl || '',
       thumbnailUrl: prod.thumbnailUrl,
       galleryImages: Array.isArray(prod.galleryImages) ? prod.galleryImages : [],
@@ -267,6 +327,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         minLimit: Number(formState.minLimit),
         unit: formState.unit,
         supplierName: formState.supplierName,
+        connectionType: formState.connectionType,
+        stockAvailability: formState.stockAvailability,
         imageUrl: resolvedImg,
         thumbnailUrl: formState.thumbnailUrl || undefined,
         galleryImages: cleanGallery,
@@ -288,6 +350,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         unit: formState.unit,
         serialNumbers: [`SN-${Math.floor(Math.random() * 89999 + 10000)}`],
         supplierName: formState.supplierName,
+        connectionType: formState.connectionType,
+        stockAvailability: formState.stockAvailability,
         imageUrl: resolvedImg,
         thumbnailUrl: formState.thumbnailUrl || undefined,
         galleryImages: cleanGallery,
@@ -415,6 +479,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ))}
         </div>
 
+        {/* Quick Connection Type Filter */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+          <span className="text-[11px] font-bold text-slate-400">تصنيف نوع النظام:</span>
+          {CONNECTION_TYPE_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setSelectedConnectionType(opt.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
+                selectedConnectionType === opt.id
+                  ? 'bg-sky-500 text-slate-950 border-sky-400 shadow-sm'
+                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600 hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
         <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between pt-2 border-t border-slate-800/80">
           <div className="relative flex-1 max-w-md">
             <Search className="absolute right-3.5 top-2.5 w-4 h-4 text-slate-400" />
@@ -532,6 +615,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </div>
 
                   <div className="p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${getConnectionTypeBadgeClass(
+                          resolveConnectionType(prod)
+                        )}`}
+                      >
+                        {resolveConnectionType(prod)}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${getStockAvailabilityBadgeClass(
+                          resolveStockAvailability(prod)
+                        )}`}
+                      >
+                        {resolveStockAvailability(prod)}
+                      </span>
+                    </div>
                     <h3 className="font-bold text-white text-sm leading-snug line-clamp-2">{prod.name}</h3>
                     <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
                       <span>
@@ -638,6 +737,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <thead className="text-xs text-slate-400 bg-slate-950/50 uppercase border-b border-slate-800">
                 <tr>
                   <th className="px-4 py-3.5">الصورة والصنف</th>
+                  <th className="px-4 py-3.5">نوع النظام والتوفر</th>
                   <th className="px-4 py-3.5">المورد وسعره</th>
                   <th className="px-4 py-3.5">سعر البيع</th>
                   <th className="px-4 py-3.5">الكمية</th>
@@ -650,6 +750,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   const isLow = prod.stockQty <= prod.minLimit;
                   const fallbackThumb = getCategoryFallbackImage(prod.category, prod.brand || prod.name);
                   const imgSrc = prod.thumbnailUrl || prod.imageUrl || fallbackThumb;
+                  const connType = resolveConnectionType(prod);
+                  const availability = resolveStockAvailability(prod);
                   return (
                     <tr key={prod.id} className="hover:bg-slate-800/40 transition">
                       <td className="px-4 py-3.5">
@@ -674,6 +776,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               </span>
                             </div>
                           </div>
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3.5 text-xs">
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md border font-bold text-[11px] whitespace-nowrap ${getConnectionTypeBadgeClass(
+                              connType
+                            )}`}
+                          >
+                            {connType}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border font-bold text-[11px] whitespace-nowrap ${getStockAvailabilityBadgeClass(
+                              availability
+                            )}`}
+                          >
+                            {availability}
+                          </span>
                         </div>
                       </td>
 
@@ -1011,6 +1132,45 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     onChange={(e) => setFormState({ ...formState, model: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none"
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">تصنيف نوع النظام (Connection Type)</label>
+                  <select
+                    value={formState.connectionType}
+                    onChange={(e) =>
+                      setFormState({
+                        ...formState,
+                        connectionType: e.target.value as ProductConnectionType,
+                      })
+                    }
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="أون-جريد">أون-جريد (On-Grid)</option>
+                    <option value="أوف-جريد">أوف-جريد (Off-Grid)</option>
+                    <option value="هجين">هجين (Hybrid)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">حالة التوفر في المخزون (Availability)</label>
+                  <select
+                    value={formState.stockAvailability}
+                    onChange={(e) =>
+                      setFormState({
+                        ...formState,
+                        stockAvailability: e.target.value as ProductStockAvailability,
+                      })
+                    }
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+                  >
+                    {STOCK_AVAILABILITY_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

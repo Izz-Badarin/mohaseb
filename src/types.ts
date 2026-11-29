@@ -253,12 +253,17 @@ export interface SavedQuotation {
   updatedAt: string;
 }
 
+export type ProductConnectionType = 'أون-جريد' | 'أوف-جريد' | 'هجين';
+export type ProductStockAvailability = 'متوفر' | 'غير متوفر' | 'طلب مسبق';
+
 export interface Product {
   id: string;
   name: string;
   category: 'panels' | 'inverters' | 'batteries' | 'wind' | 'breakers' | 'cables' | 'mounting' | 'accessories';
   brand: string;
   model: string;
+  connectionType?: ProductConnectionType;
+  stockAvailability?: ProductStockAvailability;
   costPrice: number;
   sellingPrice: number;
   stockQty: number;
@@ -626,6 +631,8 @@ export interface PublicProductItem {
   category: Product['category'];
   brand: string;
   model: string;
+  connectionType?: ProductConnectionType;
+  stockAvailability?: ProductStockAvailability;
   specs?: string;
   unit: string;
   stockStatus: PublicStockStatus;

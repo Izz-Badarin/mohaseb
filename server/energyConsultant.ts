@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   buildRagConsultation,
+  type CalculatorContextPayload,
   type CompanyKnowledgeBase,
   type ConsultantLanguage,
   type ConsultantSection,
@@ -36,6 +37,7 @@ interface ConsultantContext {
   systemPreference: 'hybrid' | 'ongrid' | 'offgrid' | 'auto';
   electricityBillKwh?: number;
   attachmentSummary?: string;
+  calculatorContext?: CalculatorContextPayload | null;
   kb: CompanyKnowledgeBase;
   intent: ParsedEngineeringIntent;
   ragContextPrompt: string;
@@ -81,6 +83,9 @@ const geminiFreeTierProvider: EnergyConsultantProvider = {
         'Ground every recommendation strictly in the company catalog, Deye inverters, Jinko Solar panels, LiFePO4 batteries, and accurate solar engineering math provided below. Never invent prices or false guarantees.',
         ctx.attachmentSummary ? `Uploaded Document/Bill Summary: ${ctx.attachmentSummary}` : '',
         ctx.electricityBillKwh ? `Monthly Electricity Consumption: ${ctx.electricityBillKwh} kWh/month` : '',
+        ctx.calculatorContext
+          ? `Visitor Smart Calculator Metrics: ${JSON.stringify(ctx.calculatorContext)}`
+          : '',
         `Customer Preference: ${ctx.systemPreference}`,
         `Customer Question: ${ctx.question}`,
         `--- COMPANY RAG KNOWLEDGE BASE ---\n${ctx.ragContextPrompt}`,
@@ -275,6 +280,7 @@ export async function handleEnergyConsultantRequest(
     systemPreference: reqBody.systemPreference || 'auto',
     electricityBillKwh: reqBody.electricityBillKwh,
     attachmentSummary: reqBody.attachmentSummary,
+    calculatorContext: reqBody.calculatorContext || null,
     kb: ragEval.kb,
     intent: ragEval.intent,
     ragContextPrompt: ragEval.ragContextPrompt,
