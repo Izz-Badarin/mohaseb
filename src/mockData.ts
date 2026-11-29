@@ -27,8 +27,8 @@ export const COMPANY_INFO = {
   nameEn: 'RAWAFED ENERGY SOLUTIONS',
   taglineAr: 'أنظمة الطاقة الشمسية وطاقة الرياح وتخزين الطاقة • وكلاء Deye & Jinko',
   taglineEn: 'Solar, Wind & Energy Storage Systems',
-  locationAr: 'الخليل - فلسطين',
-  locationEn: 'Hebron - Palestine',
+  locationAr: 'الخليل (مكتب السموع · مكتب دورا) - فلسطين',
+  locationEn: 'Hebron (Al-Samou & Dura Offices) - Palestine',
   agentsAr: 'وكلاء Deye & Jinko المعتمدون',
   agentsEn: 'Authorized Agents for Deye & Jinko',
   managers: [

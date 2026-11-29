@@ -300,6 +300,7 @@
         "components": { "type": "array", "maxItems": 30 },
         "warrantyYears": { "type": "number" },
         "targetAudience": { "type": "string", "enum": ["سكني", "تجاري", "زراعي"] },
+        "imageUrl": { "type": "string", "maxLength": 190000 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -438,6 +439,7 @@
         "waReminderLogs": { "type": "object" },
         "readAlertIds": { "type": "array", "maxItems": 500 },
         "dismissedAlertIds": { "type": "array", "maxItems": 500 },
+        "publicSiteConfig": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -563,6 +565,7 @@
         "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "company": { "type": "object" },
+        "siteConfig": { "type": "object" },
         "products": { "type": "array", "maxItems": 200 },
         "solarSystems": { "type": "array", "maxItems": 50 },
         "projects": { "type": "array", "maxItems": 40 },

@@ -74,6 +74,7 @@ import { ReportsPartnersHubView, ReportsSubTab } from './components/ReportsPartn
 import { SettingsView } from './components/SettingsView';
 import { QuickActionsMenu } from './components/QuickActionsMenu';
 import { PublicShowcaseLanding } from './components/PublicShowcaseLanding';
+import { PublicSiteAdminView } from './components/PublicSiteAdminView';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
 import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './contexts/AuthContext';
 import {
@@ -889,7 +890,7 @@ function AppContent() {
         solarSystems,
         projects,
       });
-      void publishPublicShowcase(snapshot);
+      void publishPublicShowcase(snapshot, settings.publicSiteConfig?.inquiryEmails);
     }, 900);
 
     return () => window.clearTimeout(timer);
@@ -1016,6 +1017,16 @@ function AppContent() {
     syncUpsert('projects', updatedProj);
   };
 
+  const handleUpdateProject = (updatedProj: Project) => {
+    setProjects((prev) => prev.map((p) => (p.id === updatedProj.id ? updatedProj : p)));
+    syncUpsert('projects', updatedProj);
+  };
+
+  const handleDeleteProject = (projId: string) => {
+    setProjects((prev) => prev.filter((p) => p.id !== projId));
+    syncDelete('projects', projId);
+  };
+
   const handleToggleMilestoneStatus = (projId: string, milestoneId: string) => {
     const proj = projects.find((p) => p.id === projId);
     const ms = proj?.milestones.find((m) => m.id === milestoneId);
@@ -1115,6 +1126,11 @@ function AppContent() {
   const handleUpdateSolarSystem = (sys: SolarSystemPackage) => {
     setSolarSystems((prev) => prev.map((s) => (s.id === sys.id ? sys : s)));
     syncUpsert('solarSystems', sys);
+  };
+
+  const handleDeleteSolarSystem = (sysId: string) => {
+    setSolarSystems((prev) => prev.filter((s) => s.id !== sysId));
+    syncDelete('solarSystems', sysId);
   };
 
   const handleAddCurrency = (cur: Currency) => {
@@ -2782,6 +2798,22 @@ function AppContent() {
                 onDeletePartnerMovement={handleDeletePartnerMovement}
                 initialSubTab={reportsSubTab}
                 navNonce={navNonce}
+              />
+            )}
+            {activeTab === 'public-site' && (
+              <PublicSiteAdminView
+                products={products}
+                solarSystems={solarSystems}
+                projects={projects}
+                onAddProduct={handleAddProduct}
+                onUpdateProduct={handleUpdateProduct}
+                onDeleteProduct={handleDeleteProduct}
+                onAddSolarSystem={handleAddSolarSystem}
+                onUpdateSolarSystem={handleUpdateSolarSystem}
+                onDeleteSolarSystem={handleDeleteSolarSystem}
+                onAddProject={handleAddProject}
+                onUpdateProject={handleUpdateProject}
+                onDeleteProject={handleDeleteProject}
               />
             )}
             {activeTab === 'settings' && (

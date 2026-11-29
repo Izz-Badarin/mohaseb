@@ -80,7 +80,7 @@ const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
   ],
   solarSystems: [
     'id', 'name', 'capacityKW', 'price', 'description', 'components',
-    'warrantyYears', 'targetAudience',
+    'warrantyYears', 'targetAudience', 'imageUrl',
   ],
   currencies: ['id', 'code', 'name', 'symbol', 'rateToUSD'],
   partners: ['id', 'name', 'role', 'sharePercentage', 'investedCapital', 'phone', 'notes'],
@@ -121,6 +121,7 @@ const SETTINGS_FIELDS = [
   'showPriceWarnings', 'showEngineeringWarnings', 'convertDisplayByRate',
   'theme', 'suppliersDirectory', 'customWaTemplates', 'expiryAlertWindowDays',
   'waScheduleConfig', 'waReminderLogs', 'readAlertIds', 'dismissedAlertIds',
+  'publicSiteConfig',
 ];
 
 interface DocMeta {
@@ -423,7 +424,24 @@ export async function saveWorkspaceSettings(
       createdAt: meta?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
+  } catch (error: any) {
+    const code = String(error?.code || error?.message || '').toLowerCase();
+    if ('publicSiteConfig' in clean && code.includes('permission')) {
+      const withoutPublic = { ...clean };
+      delete withoutPublic.publicSiteConfig;
+      try {
+        await setDoc(doc(db, 'appSettings', workspaceId), {
+          ...withoutPublic,
+          workspaceId,
+          ownerId: meta?.ownerId || uid,
+          createdAt: meta?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.WRITE, `appSettings/${workspaceId}`);
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, `appSettings/${workspaceId}`);
   }
 }

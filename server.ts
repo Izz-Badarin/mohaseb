@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
+import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -15,12 +16,41 @@ const isProduction = process.env.NODE_ENV === 'production';
 const DAILY_IMAGE_LIMIT = 30;
 const imageRateMap = new Map<string, { day: string; count: number; lastAt: number }>();
 
+const DEFAULT_INQUIRY_RECIPIENTS = [
+  'eng.izzbadarin@gmail.com',
+  'p8440@ppu.edu.ps',
+];
+
+const BOOTSTRAP_ADMIN_EMAILS = new Set([
+  'eng.izzbadarin@gmail.com',
+  '24040355@arab-board.education',
+  'p8440@ppu.edu.ps',
+]);
+
+const PUBLIC_OFFICE_DEPT_LABELS = [
+  'قسم الهندسة والمبيعات — مكتب السموع',
+  'قسم المشاريع والخدمة — مكتب دورا',
+];
+
 function getClientIp(req: Request): string {
   const fwd = req.headers['x-forwarded-for'];
   if (typeof fwd === 'string' && fwd.trim()) {
     return fwd.split(',')[0].trim();
   }
   return req.ip || 'local';
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isValidEmailAddress(val: unknown): val is string {
+  return typeof val === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim());
 }
 
 function checkImageRateLimit(ip: string): { allowed: boolean; remaining: number; reason?: string } {
@@ -88,7 +118,7 @@ const CATEGORY_PHOTO_HINTS: Record<string, { subject: string; arSpecs: string }>
   },
   cables: {
     subject: 'coiled red and black tinned copper PV solar power cable 6mm UV-resistant insulated wire',
-    arSpecs: 'كابل نحاس مطلي بالقصدير معزول بطبقة مزدوجة مقاومة للأشعة فوق البنفسجية UV',
+    arSpecs: 'كابل نحاس مطلي بالقصدير معزول بطبقة مزدوجة مقاومة للأشعة فوق البنفسية UV',
   },
   mounting: {
     subject: 'anodized extruded aluminum solar panel mounting rail L-foot roof bracket and mid-clamp hardware',
@@ -184,6 +214,7 @@ async function fetchPollinationsImage(promptText: string): Promise<{ dataUrl: st
 interface FirebaseAppletConfig {
   apiKey?: string;
   projectId?: string;
+  firestoreDatabaseId?: string;
 }
 
 function loadFirebaseAppletConfig(): FirebaseAppletConfig {
@@ -195,7 +226,9 @@ function loadFirebaseAppletConfig(): FirebaseAppletConfig {
   }
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; emailVerified: boolean } | null> {
+async function verifyFirebaseIdToken(
+  idToken: string
+): Promise<{ uid: string; email: string; emailVerified: boolean } | null> {
   const cfg = loadFirebaseAppletConfig();
   if (!cfg.apiKey || !idToken || idToken.length > 4096) return null;
   try {
@@ -219,9 +252,49 @@ async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; em
   }
 }
 
+async function verifyAuthorizedMember(
+  idToken: string
+): Promise<{ uid: string; email: string; role: string } | null> {
+  const verified = await verifyFirebaseIdToken(idToken);
+  if (!verified) return null;
+  if (BOOTSTRAP_ADMIN_EMAILS.has(verified.email)) {
+    return { uid: verified.uid, email: verified.email, role: 'admin' };
+  }
+
+  const cfg = loadFirebaseAppletConfig();
+  if (!cfg.projectId) return null;
+  const dbId = cfg.firestoreDatabaseId || '(default)';
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(verified.uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) return null;
+    const docData = (await resp.json()) as {
+      fields?: {
+        role?: { stringValue?: string };
+        workspaceId?: { stringValue?: string };
+      };
+    };
+    const role = docData.fields?.role?.stringValue || '';
+    const workspaceId = docData.fields?.workspaceId?.stringValue || '';
+    if (
+      workspaceId === 'rawafid-main' &&
+      ['admin', 'partner', 'engineer', 'accountant'].includes(role)
+    ) {
+      return { uid: verified.uid, email: verified.email, role };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 const CACHE_DIR = path.resolve(__dirname, '.cache');
 const PUBLIC_SHOWCASE_FILE = path.join(CACHE_DIR, 'public-showcase.json');
 const PUBLIC_INQUIRIES_FILE = path.join(CACHE_DIR, 'public-inquiries.json');
+const INQUIRY_RECIPIENTS_FILE = path.join(CACHE_DIR, 'inquiry-recipients.json');
+
 let memoryPublicShowcase: Record<string, unknown> | null = null;
 const inquiryRateMap = new Map<string, number>();
 
@@ -236,13 +309,221 @@ function readPersistedPublicShowcase(): Record<string, unknown> | null {
   try {
     if (fs.existsSync(PUBLIC_SHOWCASE_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(PUBLIC_SHOWCASE_FILE, 'utf8')) as Record<string, unknown>;
-      memoryPublicShowcase = parsed;
-      return parsed;
+      const sanitized = sanitizePublicPayloadServer(parsed);
+      if (sanitized) {
+        memoryPublicShowcase = sanitized;
+        return sanitized;
+      }
     }
   } catch {
     // Ignore malformed cache
   }
   return null;
+}
+
+function readPersistedInquiries(): any[] {
+  try {
+    if (fs.existsSync(PUBLIC_INQUIRIES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PUBLIC_INQUIRIES_FILE, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+  return [];
+}
+
+function saveInquiryRecipients(rawList: unknown): string[] {
+  if (!Array.isArray(rawList)) return resolveInquiryRecipients();
+  const clean = rawList
+    .filter(isValidEmailAddress)
+    .map((e) => e.trim().toLowerCase())
+    .slice(0, 6);
+  if (clean.length === 0) return resolveInquiryRecipients();
+  ensureCacheDir();
+  fs.writeFileSync(INQUIRY_RECIPIENTS_FILE, JSON.stringify(clean), 'utf8');
+  return clean;
+}
+
+function resolveInquiryRecipients(): string[] {
+  const fromEnv = (process.env.INQUIRY_RECIPIENT_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(isValidEmailAddress);
+  if (fromEnv.length > 0) return fromEnv;
+
+  try {
+    if (fs.existsSync(INQUIRY_RECIPIENTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(INQUIRY_RECIPIENTS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) {
+        const clean = parsed.filter(isValidEmailAddress).map((e) => e.trim().toLowerCase());
+        if (clean.length > 0) return clean;
+      }
+    }
+  } catch {
+    // Fallback to defaults
+  }
+
+  return DEFAULT_INQUIRY_RECIPIENTS;
+}
+
+function getEmailDeliveryStatus(): { emailConfigured: boolean; provider: 'smtp' | 'resend' | 'none' } {
+  if (process.env.SMTP_USER && process.env.SMTP_PASS) {
+    return { emailConfigured: true, provider: 'smtp' };
+  }
+  if (process.env.RESEND_API_KEY) {
+    return { emailConfigured: true, provider: 'resend' };
+  }
+  return { emailConfigured: false, provider: 'none' };
+}
+
+async function sendInquiryEmailNotification(
+  record: {
+    id: string;
+    name: string;
+    phone: string;
+    company?: string;
+    city?: string;
+    notes?: string;
+    itemsSummary: string[];
+    createdAt: string;
+  },
+  recipients: string[]
+): Promise<{ delivered: boolean; provider: string; error?: string }> {
+  const targetList = recipients.filter(isValidEmailAddress);
+  if (targetList.length === 0) {
+    return { delivered: false, provider: 'none', error: 'لا توجد عناوين بريد مستلمة صالحة.' };
+  }
+
+  const subject = `طلب معاينة / عرض سعر جديد من الموقع — ${record.name} (${record.phone})`;
+  const textLines = [
+    'وصل طلب جديد عبر الواجهة الخارجية لشركة الروافد لحلول الطاقة البديلة:',
+    `الرقم المرجعي: ${record.id}`,
+    `الاسم: ${record.name}`,
+    `رقم الهاتف: ${record.phone}`,
+    record.company ? `الموقع / المنشأة: ${record.company}` : '',
+    record.city ? `المدينة / المنطقة: ${record.city}` : '',
+    '--- البنود / التفاصيل المطلوبة ---',
+    ...(record.itemsSummary.length > 0
+      ? record.itemsSummary.map((item, i) => `${i + 1}. ${item}`)
+      : ['طلب معاينة ميدانية أو استشارة عامة']),
+    record.notes ? `ملاحظات العميل: ${record.notes}` : '',
+    `وقت الإرسال: ${record.createdAt}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const htmlItems =
+    record.itemsSummary.length > 0
+      ? record.itemsSummary.map((item) => `<li>${escapeHtml(item)}</li>`).join('')
+      : '<li>طلب معاينة ميدانية أو استشارة عامة</li>';
+
+  const html = `
+    <div dir="rtl" style="font-family: Arial, Tahoma, sans-serif; background:#f8fafc; padding:24px; color:#0f172a;">
+      <div style="max-width:600px; margin:0 auto; background:#ffffff; border:1px solid #cbd5e1; border-radius:14px; overflow:hidden;">
+        <div style="background:#0f172a; color:#f59e0b; padding:18px 24px;">
+          <h2 style="margin:0; font-size:18px;">طلب معاينة / استفسار جديد — الروافد لحلول الطاقة البديلة</h2>
+        </div>
+        <div style="padding:20px 24px; font-size:14px; line-height:1.8;">
+          <p style="margin:0 0 12px;"><strong>الاسم:</strong> ${escapeHtml(record.name)}</p>
+          <p style="margin:0 0 12px;"><strong>رقم الهاتف:</strong> <span dir="ltr">${escapeHtml(record.phone)}</span></p>
+          ${record.company ? `<p style="margin:0 0 12px;"><strong>الموقع / المنشأة:</strong> ${escapeHtml(record.company)}</p>` : ''}
+          ${record.city ? `<p style="margin:0 0 12px;"><strong>المدينة / المنطقة:</strong> ${escapeHtml(record.city)}</p>` : ''}
+          <p style="margin:14px 0 6px;"><strong>البنود المطلوبة:</strong></p>
+          <ul style="margin:0 0 14px; padding-right:20px;">${htmlItems}</ul>
+          ${record.notes ? `<p style="margin:0 0 12px;"><strong>ملاحظات العميل:</strong><br/>${escapeHtml(record.notes)}</p>` : ''}
+          <hr style="border:none; border-top:1px solid #e2e8f0; margin:16px 0;" />
+          <p style="margin:0; font-size:12px; color:#64748b;">رقم الطلب: ${escapeHtml(record.id)} · ${escapeHtml(record.createdAt)}</p>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Option 1: SMTP via Nodemailer (supports Gmail SMTP automatically when SMTP_USER ends with @gmail.com)
+  if (process.env.SMTP_USER && process.env.SMTP_PASS) {
+    try {
+      const smtpUser = process.env.SMTP_USER.trim();
+      const smtpHost =
+        process.env.SMTP_HOST?.trim() ||
+        (smtpUser.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+      const smtpPort = Number(process.env.SMTP_PORT) || (smtpHost === 'smtp.gmail.com' ? 465 : 587);
+
+      if (!smtpHost) {
+        return {
+          delivered: false,
+          provider: 'smtp',
+          error: 'يرجى تحديد SMTP_HOST في إعدادات الخادم.',
+        };
+      }
+
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpPort === 465,
+        auth: {
+          user: smtpUser,
+          pass: process.env.SMTP_PASS.trim(),
+        },
+      });
+
+      await transporter.sendMail({
+        from: `"الروافد لحلول الطاقة" <${smtpUser}>`,
+        to: targetList.join(', '),
+        subject,
+        text: textLines,
+        html,
+      });
+
+      return { delivered: true, provider: 'smtp' };
+    } catch (err: any) {
+      console.error('SMTP inquiry delivery failed:', err?.message || err);
+      return {
+        delivered: false,
+        provider: 'smtp',
+        error: 'تعذر الإرسال عبر خادم SMTP — تم حفظ الطلب في لوحة الإدارة.',
+      };
+    }
+  }
+
+  // Option 2: Resend HTTP API
+  if (process.env.RESEND_API_KEY) {
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+        },
+        body: JSON.stringify({
+          from: 'Al-Rawafid Energy <onboarding@resend.dev>',
+          to: targetList,
+          subject,
+          text: textLines,
+          html,
+        }),
+      });
+      if (!resp.ok) {
+        return {
+          delivered: false,
+          provider: 'resend',
+          error: 'تعذر الإرسال عبر Resend — تم حفظ الطلب في لوحة الإدارة.',
+        };
+      }
+      return { delivered: true, provider: 'resend' };
+    } catch {
+      return {
+        delivered: false,
+        provider: 'resend',
+        error: 'تعذر الاتصال بخدمة Resend — تم حفظ الطلب في لوحة الإدارة.',
+      };
+    }
+  }
+
+  return {
+    delivered: false,
+    provider: 'none',
+    error: 'لم يتم ضبط بيانات البريد (SMTP_USER / SMTP_PASS أو RESEND_API_KEY) في الخادم بعد.',
+  };
 }
 
 function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
@@ -272,6 +553,7 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
           : [],
         warrantyYears: Math.max(1, Number(s?.warrantyYears) || 10),
         targetAudience: ['سكني', 'تجاري', 'زراعي'].includes(s?.targetAudience) ? s.targetAudience : 'سكني',
+        ...(typeof s?.imageUrl === 'string' && s.imageUrl ? { imageUrl: s.imageUrl.slice(0, 75000) } : {}),
       }))
     : [];
   const projects = Array.isArray(raw.projects)
@@ -281,7 +563,6 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
         status: ['survey', 'quotation', 'active', 'installed', 'warranty'].includes(pr?.status)
           ? pr.status
           : 'installed',
-        assignedEngineer: typeof pr?.assignedEngineer === 'string' ? pr.assignedEngineer.slice(0, 100) : undefined,
         startDate: typeof pr?.startDate === 'string' ? pr.startDate.slice(0, 32) : undefined,
         sitePhotos: Array.isArray(pr?.sitePhotos)
           ? pr.sitePhotos.slice(0, 3).map((img: any) => String(img || '').slice(0, 80000))
@@ -298,13 +579,13 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
     companyNameEn: String(c.companyNameEn || 'RAWAFED ENERGY SOLUTIONS').slice(0, 140),
     taglineAr: String(c.taglineAr || '').slice(0, 220),
     taglineEn: String(c.taglineEn || '').slice(0, 220),
-    locationAr: String(c.locationAr || 'الخليل - فلسطين').slice(0, 160),
-    locationEn: String(c.locationEn || 'Hebron - Palestine').slice(0, 160),
+    locationAr: String(c.locationAr || 'الخليل (مكتب السموع · مكتب دورا) - فلسطين').slice(0, 160),
+    locationEn: String(c.locationEn || 'Hebron (Al-Samou & Dura Offices) - Palestine').slice(0, 160),
     agentsAr: String(c.agentsAr || '').slice(0, 180),
     agentsEn: String(c.agentsEn || '').slice(0, 180),
     managers: Array.isArray(c.managers)
-      ? c.managers.slice(0, 6).map((m: any) => ({
-          name: String(m?.name || '').slice(0, 100),
+      ? c.managers.slice(0, 6).map((m: any, idx: number) => ({
+          name: PUBLIC_OFFICE_DEPT_LABELS[idx] || `قسم الاستشارات والمشاريع ${idx + 1}`,
           phone: String(m?.phone || '').slice(0, 30),
         }))
       : [],
@@ -315,9 +596,19 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
     theme: typeof c.theme === 'string' ? c.theme.slice(0, 40) : 'rawafid',
   };
 
+  let siteConfig: Record<string, unknown> | undefined;
+  if (raw.siteConfig && typeof raw.siteConfig === 'object') {
+    const { inquiryEmails: _stripPrivateEmails, ...restSite } = raw.siteConfig as Record<string, any>;
+    siteConfig = {
+      ...restSite,
+      heroImageUrl: typeof restSite.heroImageUrl === 'string' ? restSite.heroImageUrl.slice(0, 140000) : '',
+    };
+  }
+
   return {
     workspaceId: String(raw.workspaceId || 'rawafid-main').slice(0, 80),
     company,
+    ...(siteConfig ? { siteConfig } : {}),
     products,
     solarSystems,
     projects,
@@ -330,12 +621,26 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const mail = getEmailDeliveryStatus();
     res.json({
       ok: true,
       service: 'rawafid-erp',
       freeImageGeneration: true,
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      emailConfigured: mail.emailConfigured,
+      emailProvider: mail.provider,
     });
+  });
+
+  app.get('/api/email-status', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const member = await verifyAuthorizedMember(token);
+    if (!member) {
+      res.status(401).json({ error: 'مطلوب تسجيل دخول إداري مخوّل.' });
+      return;
+    }
+    res.json(getEmailDeliveryStatus());
   });
 
   app.get('/api/public-showcase', (_req: Request, res: Response) => {
@@ -348,8 +653,8 @@ async function startServer() {
     try {
       const authHeader = req.headers.authorization || '';
       const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const verified = await verifyFirebaseIdToken(token);
-      if (!verified) {
+      const member = await verifyAuthorizedMember(token);
+      if (!member) {
         res.status(401).json({ error: 'مطلوب مصادقة Firebase صالحة لتحديث الواجهة العامة.' });
         return;
       }
@@ -358,6 +663,10 @@ async function startServer() {
       if (!sanitized) {
         res.status(400).json({ error: 'صيغة بيانات الكتالوج العام غير صالحة.' });
         return;
+      }
+
+      if (Array.isArray(req.body?.privateInquiryEmails)) {
+        saveInquiryRecipients(req.body.privateInquiryEmails);
       }
 
       memoryPublicShowcase = sanitized;
@@ -370,7 +679,26 @@ async function startServer() {
     }
   });
 
-  app.post('/api/public-inquiries', (req: Request, res: Response) => {
+  app.get('/api/public-inquiries', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const member = await verifyAuthorizedMember(token);
+    if (!member) {
+      res.status(401).json({ error: 'مطلوب تسجيل دخول إداري مخوّل لعرض رسائل العملاء.' });
+      return;
+    }
+
+    const inquiries = readPersistedInquiries();
+    const mail = getEmailDeliveryStatus();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      inquiries,
+      emailConfigured: mail.emailConfigured,
+      provider: mail.provider,
+    });
+  });
+
+  app.post('/api/public-inquiries', async (req: Request, res: Response) => {
     try {
       const ip = getClientIp(req);
       const now = Date.now();
@@ -396,7 +724,7 @@ async function startServer() {
 
       inquiryRateMap.set(ip, now);
       const id = `inq-${now}`;
-      const record = {
+      const baseRecord = {
         id,
         name,
         phone,
@@ -407,19 +735,21 @@ async function startServer() {
         createdAt: new Date().toISOString(),
       };
 
+      const recipients = resolveInquiryRecipients();
+      const emailResult = await sendInquiryEmailNotification(baseRecord, recipients);
+
+      const record = {
+        ...baseRecord,
+        emailDelivered: emailResult.delivered,
+        emailProvider: emailResult.provider,
+        ...(emailResult.error ? { emailError: emailResult.error } : {}),
+      };
+
       ensureCacheDir();
-      let list: any[] = [];
-      if (fs.existsSync(PUBLIC_INQUIRIES_FILE)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(PUBLIC_INQUIRIES_FILE, 'utf8'));
-          if (Array.isArray(parsed)) list = parsed;
-        } catch {
-          list = [];
-        }
-      }
+      const list = readPersistedInquiries();
       list.unshift(record);
       fs.writeFileSync(PUBLIC_INQUIRIES_FILE, JSON.stringify(list.slice(0, 200)), 'utf8');
-      res.json({ ok: true, id });
+      res.json({ ok: true, id, emailDelivered: emailResult.delivered });
     } catch (err) {
       console.error('Public inquiry save failed:', err);
       res.status(500).json({ error: 'تعذر حفظ الطلب على الخادم.' });
@@ -472,7 +802,6 @@ async function startServer() {
       let suggestedSpecs = specs || catHint.arSpecs;
       let usedGemini = false;
 
-      // Optional enhancement via Gemini when GEMINI_API_KEY is available
       if (process.env.GEMINI_API_KEY) {
         try {
           const ai = getGeminiClient();

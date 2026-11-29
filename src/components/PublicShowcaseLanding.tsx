@@ -1,38 +1,62 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUpLeft,
+  Award,
   BatteryCharging,
   Building2,
+  Calculator,
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Compass,
   Copy,
+  Edit3,
   ExternalLink,
+  FolderKanban,
+  Headphones,
+  HeartHandshake,
+  Home,
+  Layers,
+  Leaf,
   Lock,
   Loader2,
   LogIn,
   LogOut,
   MapPin,
-  Menu,
+  Megaphone,
   MessageCircle,
+  Moon,
+  Package,
   Phone,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Sun,
-  UserCheck,
+  Target,
   Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import heroSolarImg from '../assets/images/rawafid_solar_hero_1795963600124.jpg';
 import hybridStorageImg from '../assets/images/rawafid_hybrid_storage_1795963600759.jpg';
 import windCommercialImg from '../assets/images/rawafid_wind_commercial_1795963600837.jpg';
+import sysResidentialImg from '../assets/images/solar_system_residential_1795966109946.jpg';
+import sysCommercialImg from '../assets/images/solar_system_commercial_1795966109763.jpg';
+import sysAgriculturalImg from '../assets/images/solar_system_agricultural_1795966109492.jpg';
+import projVillaImg from '../assets/images/project_villa_hebron_1795966109694.jpg';
+import projIndustrialImg from '../assets/images/project_industrial_plant_1795966110429.jpg';
 import { COMPANY_INFO } from '../mockData';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  DEFAULT_PUBLIC_OFFICES,
+  DEFAULT_PUBLIC_SITE_CONFIG,
+  DEFAULT_PUBLIC_VALUES,
   getDefaultPublicShowcaseSnapshot,
+  sanitizePublicSiteConfig,
   submitPublicInquiry,
   subscribePublicShowcase,
 } from '../services/publicCatalogSync';
@@ -48,9 +72,28 @@ import { PublicBomCalculator } from './public/PublicBomCalculator';
 import { PublicCatalogSection } from './public/PublicCatalogSection';
 import { PublicInquiryDrawer, PublicInquiryItem } from './public/PublicInquiryDrawer';
 
-const HERO_SOLAR_IMG = heroSolarImg;
-const HYBRID_STORAGE_IMG = hybridStorageImg;
-const WIND_COMMERCIAL_IMG = windCommercialImg;
+export type PublicSectionId =
+  | 'home'
+  | 'services'
+  | 'systems'
+  | 'products'
+  | 'projects'
+  | 'calculator'
+  | 'contact';
+
+const SECTION_TABS: Array<{
+  id: PublicSectionId;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'home', label: 'الرئيسية', icon: Home },
+  { id: 'services', label: 'الخدمات', icon: Sparkles },
+  { id: 'systems', label: 'المنظومات', icon: Layers },
+  { id: 'products', label: 'المنتجات', icon: Package },
+  { id: 'projects', label: 'المشاريع', icon: FolderKanban },
+  { id: 'calculator', label: 'الحاسبة', icon: Calculator },
+  { id: 'contact', label: 'تواصل معنا', icon: MessageCircle },
+];
 
 const PROJECT_STATUS_LABELS: Record<PublicProjectShowcaseItem['status'], string> = {
   survey: 'معاينة ودراسة هندسية',
@@ -60,35 +103,75 @@ const PROJECT_STATUS_LABELS: Record<PublicProjectShowcaseItem['status'], string>
   warranty: 'تحت الكفالة والمتابعة',
 };
 
-const COMPETITIVE_ADVANTAGES = [
-  {
-    index: '01',
-    title: 'وكالات عالمية معتمدة',
-    desc: 'موزعون ووكلاء لألواح Jinko Solar وعواكس وبطاريات Deye الأصلية بأرقام تسلسلية مسجّلة.',
-  },
-  {
-    index: '02',
-    title: 'إشراف هندسي مباشر',
-    desc: 'دراسة أحمال وحساب زوايا الميل والتأريض بإشراف مباشر من م. مالك حريبات وم. عز الدين بدارين.',
-  },
-  {
-    index: '03',
-    title: 'عقود رسمية وضمانات واضحة',
-    desc: 'كل مشروع موثّق بعقد توريد وتركيب يحدد جدول المعدات، مدة الكفالة، ومواعيد الصيانة.',
-  },
-  {
-    index: '04',
-    title: 'مخزون فعلي وخدمة ما بعد البيع',
-    desc: 'توافر القطع والبطاريات وقواطع الحماية في مستودعاتنا بالخليل يضمن سرعة التنفيذ والاستجابة.',
-  },
-];
+const VALUE_ICONS = [Award, ShieldCheck, CheckCircle2, Sparkles, Leaf, Headphones];
+
+const PUBLIC_THEME_STORAGE_KEY = 'rawafid_public_theme';
+
+function resolveInitialPublicTheme(): 'dark' | 'light' {
+  if (typeof window === 'undefined') return 'dark';
+  try {
+    const saved = window.localStorage.getItem(PUBLIC_THEME_STORAGE_KEY);
+    return saved === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function resolveInitialSectionFromHash(): PublicSectionId {
+  if (typeof window === 'undefined') return 'home';
+  const raw = window.location.hash.replace('#', '').trim() as PublicSectionId;
+  return SECTION_TABS.some((t) => t.id === raw) ? raw : 'home';
+}
+
+function getSystemFallbackImage(targetAudience: PublicSolarSystemItem['targetAudience']): string {
+  if (targetAudience === 'تجاري') return sysCommercialImg;
+  if (targetAudience === 'زراعي') return sysAgriculturalImg;
+  return sysResidentialImg;
+}
+
+function getProjectFallbackImage(projectName: string, idx: number): string {
+  const lower = projectName.toLowerCase();
+  if (
+    lower.includes('زراع') ||
+    lower.includes('بئر') ||
+    lower.includes('مزرع') ||
+    lower.includes('ضخ') ||
+    lower.includes('agri')
+  ) {
+    return sysAgriculturalImg;
+  }
+  if (
+    lower.includes('مصنع') ||
+    lower.includes('تجار') ||
+    lower.includes('شركة') ||
+    lower.includes('مول') ||
+    lower.includes('ثلاج') ||
+    lower.includes('30kw') ||
+    lower.includes('50kw')
+  ) {
+    return projIndustrialImg;
+  }
+  if (idx % 3 === 1) return projIndustrialImg;
+  if (idx % 3 === 2) return sysAgriculturalImg;
+  return projVillaImg;
+}
 
 interface PublicShowcaseLandingProps {
   unauthorizedUserEmail?: string | null;
+  previewMode?: boolean;
+  previewSnapshot?: PublicShowcaseSnapshot;
+  initialSection?: PublicSectionId;
+  onExitPreview?: () => void;
+  onEditSection?: (section: PublicSectionId) => void;
 }
 
 export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   unauthorizedUserEmail,
+  previewMode = false,
+  previewSnapshot,
+  initialSection,
+  onExitPreview,
+  onEditSection,
 }) => {
   const {
     isSigningIn,
@@ -98,13 +181,16 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     clearAuthError,
   } = useAuth();
 
-  const [snapshot, setSnapshot] = useState<PublicShowcaseSnapshot>(() =>
+  const [publicTheme, setPublicTheme] = useState<'dark' | 'light'>(resolveInitialPublicTheme);
+  const [fetchedSnapshot, setFetchedSnapshot] = useState<PublicShowcaseSnapshot>(() =>
     getDefaultPublicShowcaseSnapshot()
   );
-  const [loginModalOpen, setLoginModalOpen] = useState(
-    Boolean(unauthorizedUserEmail || authError)
+  const [activeSection, setActiveSection] = useState<PublicSectionId>(
+    () => initialSection || resolveInitialSectionFromHash()
   );
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [loginModalOpen, setLoginModalOpen] = useState(
+    Boolean(!previewMode && (unauthorizedUserEmail || authError))
+  );
   const [audienceFilter, setAudienceFilter] = useState<'all' | 'سكني' | 'تجاري' | 'زراعي'>('all');
 
   const [inquiryItems, setInquiryItems] = useState<PublicInquiryItem[]>([]);
@@ -125,17 +211,51 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     null
   );
 
+  // Sync Tailwind .dark class for root & persist choice cleanly
   useEffect(() => {
+    try {
+      window.localStorage.setItem(PUBLIC_THEME_STORAGE_KEY, publicTheme);
+    } catch {
+      // Ignore storage error
+    }
+    const rootEl = document.documentElement;
+    const prevHadDark = rootEl.classList.contains('dark');
+    rootEl.classList.toggle('dark', publicTheme === 'dark');
+    return () => {
+      rootEl.classList.toggle('dark', prevHadDark);
+    };
+  }, [publicTheme]);
+
+  useEffect(() => {
+    if (previewMode && previewSnapshot) return;
     const unsub = subscribePublicShowcase((nextSnapshot) => {
-      setSnapshot(nextSnapshot);
+      setFetchedSnapshot(nextSnapshot);
     });
     return () => unsub();
-  }, []);
+  }, [previewMode, previewSnapshot]);
 
-  // Keep SEO Title, Canonical URL & Structured JSON-LD synced with company info
+  const snapshot = previewMode && previewSnapshot ? previewSnapshot : fetchedSnapshot;
+  const company = snapshot.company;
+  const siteConfig = useMemo(
+    () => sanitizePublicSiteConfig(snapshot.siteConfig || DEFAULT_PUBLIC_SITE_CONFIG, true, false),
+    [snapshot.siteConfig]
+  );
+
+  // Reset image error flags if admin updates image URLs
   useEffect(() => {
-    const companyName = snapshot.company.companyNameAr || COMPANY_INFO.nameAr;
-    document.title = `${companyName} — أنظمة الطاقة الشمسية والتخزين الذكي`;
+    setHeroImgFailed(false);
+  }, [siteConfig.heroImageUrl]);
+
+  useEffect(() => {
+    setStorageImgFailed(false);
+    setWindImgFailed(false);
+  }, [siteConfig.servicesCards]);
+
+  // Keep SEO Title & Canonical URL synced with company info
+  useEffect(() => {
+    if (previewMode) return;
+    const companyName = company.companyNameAr || COMPANY_INFO.nameAr;
+    document.title = `${companyName} — حلول الطاقة المتجددة والتخزين الذكي`;
 
     const canonicalHref = window.location.origin + window.location.pathname;
     let canonicalEl = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
@@ -145,15 +265,32 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
       document.head.appendChild(canonicalEl);
     }
     canonicalEl.href = canonicalHref;
-  }, [snapshot.company.companyNameAr]);
+  }, [company.companyNameAr, previewMode]);
 
-  const company = snapshot.company;
-  const managersList =
-    company.managers && company.managers.length > 0 ? company.managers : COMPANY_INFO.managers;
-  const primaryPhone = managersList[0]?.phone || '0594345464';
+  const switchSection = (sec: PublicSectionId) => {
+    setActiveSection(sec);
+    if (!previewMode && typeof window !== 'undefined') {
+      const nextHash = sec === 'home' ? '' : `#${sec}`;
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${window.location.search}${nextHash}`
+        );
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
-  const openWhatsAppInquiry = (messageBody: string) => {
-    const href = buildWhatsAppUrl(primaryPhone, messageBody);
+  const officesList =
+    siteConfig.offices && siteConfig.offices.length > 0
+      ? siteConfig.offices
+      : DEFAULT_PUBLIC_OFFICES;
+  const primaryPhone =
+    officesList[0]?.phone || company.managers?.[0]?.phone || '0594345464';
+
+  const openWhatsAppInquiry = (messageBody: string, targetPhone?: string) => {
+    const href = buildWhatsAppUrl(targetPhone || primaryPhone, messageBody);
     const link = document.createElement('a');
     link.href = href;
     link.target = '_blank';
@@ -162,6 +299,31 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     link.click();
     link.remove();
   };
+
+  const visibleProducts = useMemo(() => {
+    const hidden = new Set(siteConfig.hiddenProductIds || []);
+    return snapshot.products.filter((p) => !hidden.has(p.id));
+  }, [snapshot.products, siteConfig.hiddenProductIds]);
+
+  const visibleSystems = useMemo(() => {
+    const hidden = new Set(siteConfig.hiddenSystemIds || []);
+    return snapshot.solarSystems.filter((s) => !hidden.has(s.id));
+  }, [snapshot.solarSystems, siteConfig.hiddenSystemIds]);
+
+  const visibleProjects = useMemo(() => {
+    const hidden = new Set(siteConfig.hiddenProjectIds || []);
+    return snapshot.projects.filter((pr) => !hidden.has(pr.id));
+  }, [snapshot.projects, siteConfig.hiddenProjectIds]);
+
+  const filteredSystems = useMemo(() => {
+    if (audienceFilter === 'all') return visibleSystems;
+    return visibleSystems.filter((s) => s.targetAudience === audienceFilter);
+  }, [visibleSystems, audienceFilter]);
+
+  const availableProductsCount = useMemo(
+    () => visibleProducts.filter((p) => p.stockStatus !== 'on_order').length,
+    [visibleProducts]
+  );
 
   const addProductToInquiry = (product: PublicProductItem) => {
     setInquiryItems((prev) => {
@@ -231,16 +393,6 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     [inquiryItems]
   );
 
-  const filteredSystems = useMemo(() => {
-    if (audienceFilter === 'all') return snapshot.solarSystems;
-    return snapshot.solarSystems.filter((s) => s.targetAudience === audienceFilter);
-  }, [snapshot.solarSystems, audienceFilter]);
-
-  const availableProductsCount = useMemo(
-    () => snapshot.products.filter((p) => p.stockStatus !== 'on_order').length,
-    [snapshot.products]
-  );
-
   const handleSendDrawerWhatsApp = (customer: {
     name: string;
     phone: string;
@@ -286,7 +438,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     if (res.ok) {
       setVisitFeedback({
         type: 'ok',
-        text: `تم تسجيل طلبك بنجاح! سيتواصل معك ${managersList[0]?.name || 'فريق الروافد'} في أقرب وقت.`,
+        text: 'تم استلام طلبك بنجاح وإحالته إلى الفريق الهندسي في شركة الروافد — سنتواصل معك في أقرب وقت.',
       });
       setVisitName('');
       setVisitCompany('');
@@ -300,972 +452,1403 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     }
   };
 
+  const serviceCards =
+    siteConfig.servicesCards && siteConfig.servicesCards.length > 0
+      ? siteConfig.servicesCards
+      : DEFAULT_PUBLIC_SITE_CONFIG.servicesCards || [];
+  const svc1 = serviceCards[0];
+  const svc2 = serviceCards[1];
+  const restServices = serviceCards.slice(2);
+  const agenciesList =
+    siteConfig.agencies && siteConfig.agencies.length > 0
+      ? siteConfig.agencies
+      : DEFAULT_PUBLIC_SITE_CONFIG.agencies || [];
+  const advantagesList =
+    siteConfig.advantages && siteConfig.advantages.length > 0
+      ? siteConfig.advantages
+      : DEFAULT_PUBLIC_SITE_CONFIG.advantages || [];
+  const valuesList =
+    siteConfig.values && siteConfig.values.length > 0 ? siteConfig.values : DEFAULT_PUBLIC_VALUES;
+
+  const resolvedHeroImage = siteConfig.heroImageUrl || heroSolarImg;
+  const resolvedSvc1Image = svc1?.imageUrl || hybridStorageImg;
+  const resolvedSvc2Image = svc2?.imageUrl || windCommercialImg;
+  const eyebrowText =
+    siteConfig.heroEyebrow ||
+    `مكتب السموع · مكتب دورا (${company.locationAr || 'الخليل - فلسطين'}) · ${company.agentsAr || COMPANY_INFO.agentsAr}`;
+
   return (
-    <div dir="rtl" className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Strict 3-Zone Sticky Header (h-16 / 64px) */}
-      <header className="sticky top-0 z-40 bg-slate-950/92 backdrop-blur-md border-b border-slate-800/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
-          {/* Zone 1: Single-line Brand Title */}
-          <a
-            href="#top"
-            className="flex items-center gap-2.5 text-sm sm:text-base font-extrabold text-white whitespace-nowrap shrink-0"
-          >
-            <RawafidLogo
-              variant="icon"
-              width={44}
-              height={32}
-              customSrc={company.logoDataUrl || undefined}
-            />
-            <span>{company.companyNameAr || COMPANY_INFO.nameAr}</span>
-          </a>
-
-          {/* Zone 2: Clean Single-Line Nav Links */}
-          <nav
-            aria-label="التنقل الرئيسي"
-            className="hidden md:flex items-center gap-6 text-sm font-semibold text-slate-300"
-          >
-            <a
-              href="#services"
-              className="hover:text-amber-400 transition-colors whitespace-nowrap shrink-0"
-            >
-              الخدمات
-            </a>
-            <a
-              href="#systems"
-              className="hover:text-amber-400 transition-colors whitespace-nowrap shrink-0"
-            >
-              الأنظمة
-            </a>
-            <a
-              href="#products"
-              className="hover:text-amber-400 transition-colors whitespace-nowrap shrink-0"
-            >
-              المنتجات
-            </a>
-            <a
-              href="#projects"
-              className="hover:text-amber-400 transition-colors whitespace-nowrap shrink-0"
-            >
-              المشاريع
-            </a>
-            <a
-              href="#calculator"
-              className="hover:text-amber-400 transition-colors whitespace-nowrap shrink-0"
-            >
-              الحاسبة
-            </a>
-          </nav>
-
-          {/* Zone 3: Single Primary Login CTA + Mobile Menu Toggle */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(true)}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black flex items-center gap-2 transition whitespace-nowrap shrink-0"
-            >
-              <LogIn className="w-4 h-4 shrink-0" />
-              <span>{unauthorizedUserEmail ? 'حالة الدخول' : 'تسجيل الدخول'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen((v) => !v)}
-              className="md:hidden p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 hover:text-white"
-              aria-label="فتح قائمة التنقل"
-            >
-              {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile Nav Drawer */}
-        {mobileNavOpen && (
-          <div className="md:hidden border-t border-slate-800 bg-slate-950 px-4 py-3 flex flex-wrap gap-2 text-xs font-bold">
-            {[
-              { href: '#services', label: 'الخدمات' },
-              { href: '#systems', label: 'الأنظمة' },
-              { href: '#products', label: 'المنتجات' },
-              { href: '#projects', label: 'المشاريع' },
-              { href: '#calculator', label: 'الحاسبة' },
-              { href: '#contact', label: 'تواصل معنا' },
-            ].map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileNavOpen(false)}
-                className="px-3 py-2 rounded-lg bg-slate-900 text-slate-200 hover:text-amber-400"
-              >
-                {item.label}
-              </a>
-            ))}
-          </div>
-        )}
-      </header>
-
-      <main id="top" className="flex-1">
-        {/* 1. Hero Section */}
-        <section className="border-b border-slate-900">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-16 space-y-10">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
-              <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
-                <div className="text-xs sm:text-sm font-bold text-amber-400 flex flex-wrap items-center gap-2">
-                  <span>{company.locationAr || COMPANY_INFO.locationAr}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{company.agentsAr || COMPANY_INFO.agentsAr}</span>
-                </div>
-
-                <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black text-white leading-[1.2] text-balance">
-                  حلول الطاقة الشمسية والتخزين الذكي بمعايير هندسية موثوقة
-                </h1>
-
-                <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-2xl">
-                  بإشراف {managersList.map((m) => m.name).join(' و')} — نصمّم ونورّد وننفّذ أنظمة الطاقة الشمسية الهجينة، بطاريات LiFePO4، ومحطات الرياح للمنازل والمصانع والمزارع بكفالات حقيقية موثّقة بعقود رسمية.
-                </p>
-
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <a
-                    href="#contact"
-                    className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-black flex items-center gap-2 transition whitespace-nowrap"
-                  >
-                    <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span>اطلب معاينة وعرض سعر</span>
-                  </a>
-                  <a
-                    href="#products"
-                    className="px-5 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap"
-                  >
-                    <span>تصفح المنتجات والمخزون</span>
-                    <ArrowUpLeft className="w-4 h-4 shrink-0" />
-                  </a>
-                </div>
-              </div>
-
-              <div className="lg:col-span-6">
-                <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-900 aspect-[16/9] lg:h-full lg:aspect-auto min-h-[260px] shadow-2xl">
-                  {!heroImgFailed ? (
-                    <img
-                      src={HERO_SOLAR_IMG}
-                      alt="تركيب ألواح طاقة شمسية حديثة من تنفيذ شركة الروافد"
-                      loading="eager"
-                      fetchPriority="high"
-                      referrerPolicy="no-referrer"
-                      onError={() => setHeroImgFailed(true)}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-slate-950 to-amber-950/30 p-8 text-center gap-3">
-                      <Sun className="w-14 h-14 text-amber-400" />
-                      <span className="text-sm font-bold text-slate-200">
-                        {company.companyNameAr || COMPANY_INFO.nameAr}
-                      </span>
-                    </div>
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-transparent pointer-events-none" />
-                  <div className="absolute bottom-4 right-4 left-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
-                    <span className="font-bold">تنفيذ هندسي معتمد · الخليل وكافة المحافظات</span>
-                    <span className="text-amber-300 font-semibold">Solar · Hybrid · Storage</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Full-Width 4-Metric Trust Strip Driven by Live Data */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-6 border-t border-slate-800/80">
-              <div className="bg-slate-900/70 border border-slate-800/90 rounded-2xl p-4 sm:p-5">
-                <div className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums">
-                  {availableProductsCount}+
-                </div>
-                <div className="text-xs text-slate-400 mt-1">
-                  صنف ومعدّة متوفرة بالمستودع
-                </div>
-              </div>
-              <div className="bg-slate-900/70 border border-slate-800/90 rounded-2xl p-4 sm:p-5">
-                <div className="text-2xl sm:text-3xl font-black text-amber-400 font-mono tabular-nums">
-                  {snapshot.solarSystems.length}
-                </div>
-                <div className="text-xs text-slate-400 mt-1">
-                  باقات وأنظمة طاقة معتمدة
-                </div>
-              </div>
-              <div className="bg-slate-900/70 border border-slate-800/90 rounded-2xl p-4 sm:p-5">
-                <div className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums">
-                  {snapshot.projects.length > 0 ? snapshot.projects.length : '100%'}
-                </div>
-                <div className="text-xs text-slate-400 mt-1">
-                  {snapshot.projects.length > 0
-                    ? 'مشاريع منشورة في السجل الحي'
-                    : 'إشراف هندسي وعقود موثّقة'}
-                </div>
-              </div>
-              <div className="bg-slate-900/70 border border-slate-800/90 rounded-2xl p-4 sm:p-5">
-                <div className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono tabular-nums">
-                  25 سنة
-                </div>
-                <div className="text-xs text-slate-400 mt-1">
-                  ضمان إنتاج الألواح الشمسية
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* 2. Core Engineering Services & Visual Showcases */}
-        <section id="services" className="py-16 lg:py-20 border-b border-slate-900 bg-slate-900/30">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-              <div className="space-y-2 max-w-2xl">
-                <div className="text-xs font-bold text-amber-400">خدماتنا الهندسية المتخصصة</div>
-                <h2 className="text-2xl sm:text-3xl font-black text-white">
-                  منظومة متكاملة من الدراسة الهندسية وحتى الصيانة الدورية
-                </h2>
-                <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-                  ندمج خبرة التصميم الكهربائي مع معدات Deye وJinko الأصلية لضمان أعلى عائد طاقي وأمان تشغيلي طويل الأمد.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  openWhatsAppInquiry(
-                    `السلام عليكم، أود حجز استشارة هندسية مع ${company.companyNameAr}`
-                  )
-                }
-                className="self-start md:self-auto px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0"
-              >
-                <MessageCircle className="w-4 h-4 shrink-0" />
-                <span>استشارة هندسية عبر واتساب</span>
-              </button>
-            </div>
-
-            {/* Asymmetric Bento Services Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              <div className="lg:col-span-6 bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between">
-                <div className="aspect-[4/3] bg-slate-950 overflow-hidden">
-                  {!storageImgFailed ? (
-                    <img
-                      src={HYBRID_STORAGE_IMG}
-                      alt="انفرترات Deye الهجينة وبطاريات الليثيوم"
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      onError={() => setStorageImgFailed(true)}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center p-8 gap-3 text-slate-300">
-                      <BatteryCharging className="w-12 h-12 text-amber-400" />
-                      <span className="text-sm font-bold">أنظمة الهجين والتخزين</span>
-                    </div>
-                  )}
-                </div>
-                <div className="p-6 space-y-2">
-                  <div className="text-xs font-bold text-amber-400">01. الأنظمة الهجينة وتخزين الليثيوم</div>
-                  <h3 className="text-xl font-black text-white">
-                    استمرارية كهرباء بلا انقطاع بأنظمة Deye & LiFePO4
-                  </h3>
-                  <p className="text-sm text-slate-300 leading-relaxed">
-                    انفرترات هجينة أحادية وثلاثية الطور (5kW – 50kW) مع بطاريات ليثيوم عالية الأمان وتحول UPS فوري مع مراقبة كاملة عبر التطبيق.
-                  </p>
-                </div>
-              </div>
-
-              <div className="lg:col-span-6 grid grid-cols-1 gap-6">
-                <div className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden grid grid-cols-1 sm:grid-cols-12 items-stretch">
-                  <div className="sm:col-span-5 aspect-[4/3] sm:aspect-auto bg-slate-950 overflow-hidden">
-                    {!windImgFailed ? (
-                      <img
-                        src={WIND_COMMERCIAL_IMG}
-                        alt="مشاريع طاقة شمسية للمصانع والمزارع وطاقة الرياح"
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        onError={() => setWindImgFailed(true)}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center p-6">
-                        <Wind className="w-10 h-10 text-amber-400" />
-                      </div>
-                    )}
-                  </div>
-                  <div className="sm:col-span-7 p-5 sm:p-6 flex flex-col justify-center space-y-2">
-                    <div className="text-xs font-bold text-amber-400">
-                      02. المصانع والمزارع وطاقة الرياح
-                    </div>
-                    <h3 className="text-lg font-black text-white">
-                      محطات تجارية ومضخات آبار وتوربينات رياح هجينة
-                    </h3>
-                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                      تقليص فاتورة الكهرباء التجارية وتشغيل الغواطس الزراعية بثبات مع حلول الرياح العمودية والأفقية للمواقع المفتوحة.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-2">
-                    <div className="text-xs font-bold text-amber-400">03. هياكل وحماية قياسية</div>
-                    <h3 className="text-base font-black text-white">تثبيت مؤكسد وحماية DC/AC</h3>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      هياكل ألومنيوم وحديد مجلفن على الساخن مع مانعات صواعق SPD وتأريض نحاسي معتمد.
-                    </p>
-                  </div>
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-2">
-                    <div className="text-xs font-bold text-amber-400">04. عقود وصيانة دورية</div>
-                    <h3 className="text-base font-black text-white">ضمانات وفحص ميداني سنوي</h3>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      زيارات فحص وتنظيف ومعايرة الألواح والبطاريات بعقود صيانة موثّقة واستجابة سريعة للأعطال.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Authorized Agencies Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
-              {[
-                { name: 'Deye', note: 'انفرترات هجينة وبطاريات' },
-                { name: 'Jinko Solar', note: 'ألواح N-Type 585W – 720W' },
-                { name: 'LiFePO4 BESS', note: 'تخزين 6000 دورة شحن' },
-                { name: 'Wind Hybrid', note: 'توربينات رياح هجينة' },
-              ].map((brand) => (
-                <div
-                  key={brand.name}
-                  className="bg-slate-950/80 border border-slate-800 rounded-xl px-4 py-4 text-center"
+    <div dir="rtl" className={publicTheme === 'dark' ? 'dark' : ''}>
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
+        {/* Editable Announcement / Promo Banner */}
+        {siteConfig.promoEnabled && siteConfig.promoText && (
+          <div className="bg-amber-500 text-slate-950 px-4 py-2 text-xs sm:text-sm font-bold">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-3 text-center">
+              <span className="inline-flex items-center gap-1.5 font-black">
+                <Megaphone className="w-4 h-4 shrink-0" />
+                <span>{siteConfig.promoBadge || 'معاينة هندسية مجانية'}:</span>
+              </span>
+              <span>{siteConfig.promoText}</span>
+              {siteConfig.promoCtaLabel && (
+                <button
+                  type="button"
+                  onClick={() => switchSection('contact')}
+                  className="px-3 py-1 rounded-lg bg-slate-950 text-amber-400 text-xs font-black hover:bg-slate-900 transition whitespace-nowrap"
                 >
-                  <div className="text-base sm:text-lg font-black text-white">{brand.name}</div>
-                  <div className="text-xs text-slate-400 mt-1">{brand.note}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* 3. Live Solar System Packages (Synced from ERP solarSystems) */}
-        <section id="systems" className="py-16 lg:py-20 border-b border-slate-900">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-              <div className="space-y-2 max-w-2xl">
-                <div className="text-xs font-bold text-amber-400">
-                  عروض الأنظمة والباقات المعتمدة
-                </div>
-                <h2 className="text-2xl sm:text-3xl font-black text-white">
-                  منظومات شمسية وهجينة متكاملة وجاهزة للتنفيذ
-                </h2>
-                <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-                  مواصفات وباقات هندسية محدّثة مباشرة من نظام الشركة، شاملة المعاينة والتركيب والكفالات المعتمدة بدون أي أسعار معلنة.
-                </p>
-              </div>
-
-              {/* Interactive Audience Filter */}
-              <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-xl self-start md:self-auto">
-                {(['all', 'سكني', 'تجاري', 'زراعي'] as const).map((aud) => (
-                  <button
-                    key={aud}
-                    type="button"
-                    onClick={() => setAudienceFilter(aud)}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 ${
-                      audienceFilter === aud
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    {aud === 'all' ? 'الكل' : aud}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {filteredSystems.length === 0 ? (
-              <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
-                لا توجد باقات مصنّفة تحت هذا التبويب حالياً — تواصل معنا لتفصيل منظومة خاصة لاحتياجك.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {filteredSystems.map((sys) => (
-                  <article
-                    key={sys.id}
-                    className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6 hover:border-amber-500/40 transition-colors"
-                  >
-                    <div className="space-y-4">
-                      <div className="flex items-center justify-between gap-3 text-xs">
-                        <span className="font-bold text-amber-400">
-                          {sys.targetAudience} · قدرة {sys.capacityKW} kW
-                        </span>
-                        <span className="text-emerald-400 font-semibold flex items-center gap-1 whitespace-nowrap">
-                          <ShieldCheck className="w-4 h-4 shrink-0" />
-                          <span>ضمان {sys.warrantyYears} سنة</span>
-                        </span>
-                      </div>
-
-                      <h3 className="text-xl font-black text-white leading-snug">{sys.name}</h3>
-                      <p className="text-sm text-slate-300 leading-relaxed">{sys.description}</p>
-
-                      {sys.components.length > 0 && (
-                        <ul className="pt-3 border-t border-slate-800/80 space-y-2 text-xs sm:text-sm text-slate-300">
-                          {sys.components.map((comp, idx) => (
-                            <li key={`${sys.id}-c-${idx}`} className="flex items-start gap-2">
-                              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                              <span>{comp}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-
-                    <div className="pt-4 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div>
-                        <span className="text-[11px] text-slate-400 block">التسعير والاعتماد</span>
-                        <span className="text-sm font-bold text-amber-400">
-                          عرض سعر هندسي حسب المعاينة
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => addSystemToInquiry(sys)}
-                          className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition whitespace-nowrap"
-                        >
-                          أضف للاستفسار
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openWhatsAppInquiry(
-                              `السلام عليكم، أود الاستفسار وطلب عرض سعر للباقة: ${sys.name} (${sys.capacityKW} kW)`
-                            )
-                          }
-                          className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>اطلب عرض سعر</span>
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* 4. Live Warehouse Products Catalog */}
-        <PublicCatalogSection
-          products={snapshot.products}
-          inquiryIds={inquiryIds}
-          inquiryCount={totalInquiryQty}
-          onAddToInquiry={addProductToInquiry}
-          onOpenInquiryDrawer={() => setInquiryDrawerOpen(true)}
-        />
-
-        {/* 5. Executed Projects & Competitive Advantages */}
-        <section id="projects" className="py-16 lg:py-20 border-b border-slate-900">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-14">
-            {/* Projects Sub-block */}
-            <div className="space-y-8">
-              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-                <div className="space-y-2 max-w-2xl">
-                  <div className="text-xs font-bold text-amber-400">
-                    سجل الأعمال والمشاريع الهندسية
-                  </div>
-                  <h2 className="text-2xl sm:text-3xl font-black text-white">
-                    مشاريع منفّذة وقطاعات نخدمها بكفاءة
-                  </h2>
-                  <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-                    نعرض ملخص المشاريع الهندسية الموثّقة من نظام الشركة مع الحفاظ التام على خصوصية بيانات العملاء والمعلومات المالية.
-                  </p>
-                </div>
-              </div>
-
-              {snapshot.projects.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {snapshot.projects.slice(0, 6).map((proj) => (
-                    <article
-                      key={proj.id}
-                      className="bg-slate-900/90 border border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between"
-                    >
-                      {proj.sitePhotos.length > 0 && (
-                        <div className="aspect-[16/9] bg-slate-950 border-b border-slate-800 overflow-hidden">
-                          <img
-                            src={proj.sitePhotos[0]}
-                            alt={proj.projectName}
-                            loading="lazy"
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                      )}
-                      <div className="p-5 sm:p-6 space-y-3 flex-1 flex flex-col justify-between">
-                        <div className="space-y-2">
-                          <div className="text-xs font-semibold text-amber-400">
-                            {PROJECT_STATUS_LABELS[proj.status]}
-                            {proj.startDate ? ` · ${proj.startDate}` : ''}
-                          </div>
-                          <h3 className="text-lg font-black text-white leading-snug">
-                            {proj.projectName}
-                          </h3>
-                          {proj.summary && (
-                            <p className="text-xs text-slate-400 leading-relaxed line-clamp-2">
-                              {proj.summary}
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="pt-3 border-t border-slate-800/80 space-y-2 text-xs text-slate-300">
-                          {proj.equipmentHighlights.length > 0 && (
-                            <div className="text-slate-300 leading-relaxed">
-                              <span className="text-slate-400">المكونات: </span>
-                              {proj.equipmentHighlights.slice(0, 3).join(' · ')}
-                            </div>
-                          )}
-                          {proj.assignedEngineer && (
-                            <div className="flex items-center gap-1.5 text-slate-400">
-                              <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                              <span>المهندس المشرف: {proj.assignedEngineer}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {[
-                    {
-                      icon: Sun,
-                      sector: 'القطاع السكني والفلل',
-                      title: 'أنظمة هجينة 5kW – 15kW للمنازل الحديثة',
-                      desc: 'تغطية الأحمال المنزلية والمكيفات مع بطاريات LiFePO4 لتجاوز انقطاعات الكهرباء بهدوء تام.',
-                    },
-                    {
-                      icon: Building2,
-                      sector: 'القطاع التجاري والصناعي',
-                      title: 'محطات ثلاثية الطور للمصانع ومخازن التبريد',
-                      desc: 'أنظمة 25kW – 100kW+ مع موازنة الأحمال وتقليص الفاتورة الشهرية بأعلى عائد استثماري.',
-                    },
-                    {
-                      icon: Compass,
-                      sector: 'القطاع الزراعي والمناطق المفتوحة',
-                      title: 'تشغيل الآبار الزراعية والطاقة الهجينة بالرياح',
-                      desc: 'عواكس ضخ VFD وتوربينات رياح عمودية وأفقية مصممة لظروف العمل الميداني المستمر.',
-                    },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <article
-                        key={item.sector}
-                        className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 space-y-3"
-                      >
-                        <div className="flex items-center gap-2 text-xs font-bold text-amber-400">
-                          <Icon className="w-4 h-4 shrink-0" />
-                          <span>{item.sector}</span>
-                        </div>
-                        <h3 className="text-lg font-black text-white leading-snug">{item.title}</h3>
-                        <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                          {item.desc}
-                        </p>
-                      </article>
-                    );
-                  })}
-                </div>
+                  {siteConfig.promoCtaLabel}
+                </button>
               )}
             </div>
-
-            {/* Competitive Advantages Grid */}
-            <div className="pt-8 border-t border-slate-800/80 space-y-6">
-              <div className="space-y-1">
-                <div className="text-xs font-bold text-amber-400">لماذا يختارنا العملاء</div>
-                <h3 className="text-xl sm:text-2xl font-black text-white">
-                  نقاط القوة والمزايا التنافسية لشركة الروافد
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                {COMPETITIVE_ADVANTAGES.map((adv) => (
-                  <div
-                    key={adv.index}
-                    className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-2.5"
-                  >
-                    <div className="text-xs font-mono font-black text-amber-400">{adv.index}.</div>
-                    <h4 className="text-base font-black text-white">{adv.title}</h4>
-                    <p className="text-xs text-slate-400 leading-relaxed">{adv.desc}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
-        </section>
+        )}
 
-        {/* 6. Interactive Solar BOM Calculator */}
-        <PublicBomCalculator
-          onSendBomWhatsApp={(summaryText) =>
-            openWhatsAppInquiry(
-              `السلام عليكم، أرجو اعتماد جدول الكميات التالي من حاسبة ${company.companyNameAr}:\n\n${summaryText}`
-            )
-          }
-          onAddBomToInquiry={addBomToInquiry}
-        />
+        {/* Strict 3-Zone Sticky Header */}
+        <header className="sticky top-0 z-40 bg-white/92 dark:bg-slate-950/92 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+            {/* Zone 1: Single-line Brand Title */}
+            <button
+              type="button"
+              onClick={() => switchSection('home')}
+              className="flex items-center gap-2.5 text-sm sm:text-base font-extrabold text-slate-900 dark:text-white whitespace-nowrap shrink-0 text-right"
+            >
+              <RawafidLogo
+                variant="icon"
+                width={44}
+                height={32}
+                customSrc={company.logoDataUrl || undefined}
+              />
+              <span>{company.companyNameAr || COMPANY_INFO.nameAr}</span>
+            </button>
 
-        {/* 7. Engineering Leadership & Site Visit Request Form */}
-        <section id="contact" className="py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Leadership & Direct Calls */}
-            <div className="lg:col-span-6 space-y-6">
-              <div className="space-y-3">
-                <div className="text-xs font-bold text-amber-400">القيادة والإشراف الهندسي</div>
-                <h2 className="text-2xl sm:text-3xl font-black text-white">
-                  تواصل مباشر مع إدارة ومهندسي شركة الروافد
-                </h2>
-                <p className="text-sm text-slate-400 leading-relaxed">
-                  احجز موعد معاينة ميدانية لموقعك أو استشر فريقنا الهندسي لاختيار السعة والبطاريات الأنسب لاستهلاكك الفعلي.
-                </p>
-                <div className="flex items-center gap-2 text-sm text-slate-300 pt-1">
-                  <MapPin className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>{company.locationAr || COMPANY_INFO.locationAr}</span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {managersList.map((mgr) => (
-                  <div
-                    key={`${mgr.name}-${mgr.phone}`}
-                    className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-3"
-                  >
-                    <div className="text-xs font-semibold text-amber-400">إدارة وإشراف هندسي</div>
-                    <div className="font-black text-white text-base">{mgr.name}</div>
-                    <div className="text-sm font-mono text-slate-300 tabular-nums">{mgr.phone}</div>
-                    <div className="flex items-center gap-2 pt-1">
-                      <a
-                        href={`tel:${mgr.phone}`}
-                        className="flex-1 py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-                      >
-                        <Phone className="w-3.5 h-3.5 shrink-0" />
-                        <span>اتصال</span>
-                      </a>
-                      <a
-                        href={buildWhatsAppUrl(
-                          mgr.phone,
-                          `السلام عليكم ${mgr.name}، أود الاستفسار عن أنظمة الطاقة الشمسية من شركة الروافد.`
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>واتساب</span>
-                      </a>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Lead Capture / Consultation Form */}
-            <div className="lg:col-span-6 bg-slate-900/90 border border-slate-800 rounded-2xl p-6 sm:p-7 space-y-5">
-              <div className="space-y-1">
-                <div className="text-xs font-bold text-amber-400 flex items-center gap-1.5">
-                  <ClipboardCheck className="w-4 h-4" />
-                  <span>نموذج طلب معاينة أو عرض سعر رسمي</span>
-                </div>
-                <h3 className="text-xl font-black text-white">أرسل بيانات مشروعك الآن</h3>
-              </div>
-
-              <form onSubmit={handleVisitFormSubmit} className="space-y-3.5 text-xs sm:text-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="visit-name" className="block text-xs text-slate-300 font-semibold mb-1">
-                      الاسم الكريم *
-                    </label>
-                    <input
-                      id="visit-name"
-                      type="text"
-                      required
-                      value={visitName}
-                      onChange={(e) => setVisitName(e.target.value)}
-                      placeholder="الاسم الكامل"
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-xs focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="visit-phone" className="block text-xs text-slate-300 font-semibold mb-1">
-                      رقم الهاتف *
-                    </label>
-                    <input
-                      id="visit-phone"
-                      type="tel"
-                      required
-                      dir="ltr"
-                      value={visitPhone}
-                      onChange={(e) => setVisitPhone(e.target.value)}
-                      placeholder="059xxxxxxx"
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-xs font-mono focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="visit-company" className="block text-xs text-slate-300 font-semibold mb-1">
-                    اسم المنشأة أو الموقع (اختياري)
-                  </label>
-                  <input
-                    id="visit-company"
-                    type="text"
-                    value={visitCompany}
-                    onChange={(e) => setVisitCompany(e.target.value)}
-                    placeholder="منزل سكني، مصنع، مزرعة — المدينة"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-xs focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="visit-notes" className="block text-xs text-slate-300 font-semibold mb-1">
-                    تفاصيل الطلب أو الأحمال المطلوبة
-                  </label>
-                  <textarea
-                    id="visit-notes"
-                    rows={3}
-                    value={visitNotes}
-                    onChange={(e) => setVisitNotes(e.target.value)}
-                    placeholder="مثال: أرغب بمنظومة 12kW هجينة مع بطاريات لمنزل في الخليل..."
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-xs focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {visitFeedback && (
-                  <div
-                    className={`p-3 rounded-xl text-xs font-bold flex items-start gap-2 ${
-                      visitFeedback.type === 'ok'
-                        ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
-                        : 'bg-red-500/15 border border-red-500/40 text-red-200'
+            {/* Zone 2: Clean Section Tab Navigation */}
+            <nav
+              aria-label="أقسام الموقع"
+              className="hidden lg:flex items-center gap-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-1"
+            >
+              {SECTION_TABS.map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeSection === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => switchSection(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'bg-amber-500 text-slate-950 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-white dark:hover:bg-slate-800/70'
                     }`}
                   >
-                    {visitFeedback.type === 'ok' && <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />}
-                    <span>{visitFeedback.text}</span>
-                  </div>
-                )}
-
-                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                  <button
-                    type="submit"
-                    disabled={visitSubmitting}
-                    className="flex-1 py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
-                  >
-                    {visitSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                    <span>إرسال الطلب للمهندسين</span>
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tab.label}</span>
                   </button>
+                );
+              })}
+            </nav>
+
+            {/* Zone 3: Theme Switcher + Primary Action */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPublicTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                title={publicTheme === 'dark' ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
+                aria-label={publicTheme === 'dark' ? 'تفعيل الوضع النهاري' : 'تفعيل الوضع الليلي'}
+                className="px-2.5 sm:px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+              >
+                {publicTheme === 'dark' ? (
+                  <>
+                    <Sun className="w-4 h-4 shrink-0 text-amber-400" />
+                    <span className="hidden sm:inline">نهاري</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-4 h-4 shrink-0 text-slate-700" />
+                    <span className="hidden sm:inline">ليلي</span>
+                  </>
+                )}
+              </button>
+
+              {previewMode ? (
+                <>
+                  {onEditSection && (
+                    <button
+                      type="button"
+                      onClick={() => onEditSection(activeSection)}
+                      className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">تعديل هذا القسم</span>
+                    </button>
+                  )}
+                  {onExitPreview && (
+                    <button
+                      type="button"
+                      onClick={onExitPreview}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                      <span>عودة للوحة الإدارة</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setLoginModalOpen(true)}
+                  className="px-3.5 sm:px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black flex items-center gap-2 transition whitespace-nowrap shrink-0"
+                >
+                  <LogIn className="w-4 h-4 shrink-0" />
+                  <span>{unauthorizedUserEmail ? 'حالة الدخول' : 'تسجيل الدخول'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Mobile / Tablet Single-Tap Horizontal Section Switcher */}
+          <div className="lg:hidden border-t border-slate-200 dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
+            {SECTION_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeSection === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => switchSection(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </header>
+
+        {/* Main Active Section Viewport */}
+        <main className="flex-1">
+          {/* SECTION 1: HOME */}
+          {activeSection === 'home' && (
+            <section className="py-10 lg:py-14">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+                {/* Hero Row */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+                  <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
+                    <div className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400">
+                      {eyebrowText}
+                    </div>
+
+                    <h1 className="text-3xl sm:text-4xl lg:text-[2.65rem] font-black text-slate-900 dark:text-white leading-[1.22] text-balance">
+                      {siteConfig.heroTitle}
+                    </h1>
+
+                    <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                      {siteConfig.heroSubtitle}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => switchSection('contact')}
+                        className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
+                      >
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>{siteConfig.heroPrimaryCta || 'اطلب معاينة وعرض سعر'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => switchSection('products')}
+                        className="px-5 py-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap"
+                      >
+                        <span>{siteConfig.heroSecondaryCta || 'تصفح المنتجات والمخزون'}</span>
+                        <ArrowUpLeft className="w-4 h-4 shrink-0" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-6">
+                    <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 aspect-[16/9] lg:h-full lg:aspect-auto min-h-[270px] shadow-xl">
+                      {!heroImgFailed ? (
+                        <img
+                          src={resolvedHeroImage}
+                          alt={siteConfig.heroTitle || 'تركيب ألواح طاقة شمسية حديثة'}
+                          loading="eager"
+                          fetchPriority="high"
+                          referrerPolicy="no-referrer"
+                          onError={() => setHeroImgFailed(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-slate-950 to-amber-950/30 p-8 text-center gap-3">
+                          <Sun className="w-14 h-14 text-amber-400" />
+                          <span className="text-sm font-bold text-slate-200">
+                            {company.companyNameAr || COMPANY_INFO.nameAr}
+                          </span>
+                        </div>
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-transparent pointer-events-none" />
+                      <div className="absolute bottom-4 right-4 left-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-100">
+                        <span className="font-bold">{siteConfig.heroImageCaption}</span>
+                        <span className="text-amber-300 font-semibold">Solar · Hybrid · Storage</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live 4-Metric Trust Strip */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-6 border-t border-slate-200 dark:border-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => switchSection('products')}
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-amber-500/50 border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-sm dark:shadow-none"
+                  >
+                    <div className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white font-mono tabular-nums">
+                      {availableProductsCount}+
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      صنف ومعدّة متوفرة بالمستودع
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchSection('systems')}
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-amber-500/50 border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-sm dark:shadow-none"
+                  >
+                    <div className="text-2xl sm:text-3xl font-black text-amber-600 dark:text-amber-400 font-mono tabular-nums">
+                      {visibleSystems.length}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      باقات ومنظومات طاقة معتمدة
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchSection('projects')}
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-amber-500/50 border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-sm dark:shadow-none"
+                  >
+                    <div className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white font-mono tabular-nums">
+                      {visibleProjects.length > 0 ? visibleProjects.length : '100%'}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      {visibleProjects.length > 0
+                        ? 'مشاريع منشورة في السجل الحي'
+                        : 'إشراف هندسي وعقود موثّقة'}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchSection('services')}
+                    className="text-right bg-white dark:bg-slate-900/70 hover:border-amber-500/50 border border-slate-200 dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-sm dark:shadow-none"
+                  >
+                    <div className="text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                      25 سنة
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      ضمان إنتاج الألواح الشمسية
+                    </div>
+                  </button>
+                </div>
+
+                {/* Editorial Block: من نحن */}
+                <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm dark:shadow-none">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    <div className="lg:col-span-5 space-y-2.5">
+                      <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                        {siteConfig.aboutTag || 'من نحن'}
+                      </div>
+                      <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-snug">
+                        {siteConfig.aboutTitle}
+                      </h2>
+                      <div className="flex flex-wrap gap-2 pt-2">
+                        {officesList.map((off) => (
+                          <div
+                            key={off.id}
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5"
+                          >
+                            <MapPin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>{off.name}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="lg:col-span-7 space-y-3 text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <p>{siteConfig.aboutText}</p>
+                      {siteConfig.aboutSecondaryText && (
+                        <p className="text-sm text-slate-500 dark:text-slate-400">
+                          {siteConfig.aboutSecondaryText}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Vision & Mission 2-Column Block */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <article className="bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-3 shadow-sm dark:shadow-none">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                        <Compass className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                      </div>
+                      <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                        {siteConfig.visionTitle || 'رؤيتنا'}
+                      </h2>
+                    </div>
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {siteConfig.visionText}
+                    </p>
+                  </article>
+
+                  <article className="bg-white dark:bg-slate-900/85 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-3 shadow-sm dark:shadow-none">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                        <Target className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                      </div>
+                      <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                        {siteConfig.missionTitle || 'رسالتنا'}
+                      </h2>
+                    </div>
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {siteConfig.missionText}
+                    </p>
+                  </article>
+                </div>
+
+                {/* Core Values (قيمنا - 6 Cards) */}
+                <div className="space-y-5">
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                      {siteConfig.valuesTag || 'مبادئنا الراسخة'}
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.valuesTitle || 'قيمنا'}
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {valuesList.map((val, idx) => {
+                      const ValIcon = VALUE_ICONS[idx % VALUE_ICONS.length];
+                      return (
+                        <article
+                          key={val.id || idx}
+                          className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5 shadow-sm dark:shadow-none"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                              <ValIcon className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                            </div>
+                            <h3 className="text-base font-black text-slate-900 dark:text-white">
+                              {val.title}
+                            </h3>
+                          </div>
+                          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {val.description}
+                          </p>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Our Promise Highlight Callout */}
+                <div className="bg-gradient-to-l from-amber-500/15 via-amber-500/10 to-white dark:from-amber-500/15 dark:via-slate-900 dark:to-slate-900 border border-amber-500/35 rounded-2xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                  <div className="space-y-2 max-w-3xl">
+                    <div className="inline-flex items-center gap-2 text-xs font-black text-amber-700 dark:text-amber-400">
+                      <HeartHandshake className="w-4 h-4" />
+                      <span>{siteConfig.promiseTitle || 'وعدنا لعملائنا'}</span>
+                    </div>
+                    <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-relaxed">
+                      {siteConfig.promiseText}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => switchSection('contact')}
+                      className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black transition whitespace-nowrap"
+                    >
+                      احجز معاينة ميدانية
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchSection('calculator')}
+                      className="px-4 py-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
+                    >
+                      احسب منظومتك
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Section Directory */}
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                      تصفح أقسام الشركة
+                    </h2>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      اختر القسم المطلوب للانتقال المباشر
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {[
+                      {
+                        id: 'services' as PublicSectionId,
+                        icon: Sparkles,
+                        title: 'الخدمات والوكالات المعتمدة',
+                        desc: 'الأنظمة الهجينة، تخزين الليثيوم، القطاع التجاري والزراعي، والإدارة الذكية.',
+                      },
+                      {
+                        id: 'systems' as PublicSectionId,
+                        icon: Layers,
+                        title: 'المنظومات والباقات الجاهزة',
+                        desc: `${visibleSystems.length} باقات سكنية وتجارية وزراعية مع المواصفات بدون أسعار معلنة.`,
+                      },
+                      {
+                        id: 'products' as PublicSectionId,
+                        icon: Package,
+                        title: 'معرض المنتجات والمستودع',
+                        desc: `${visibleProducts.length} منتج ومعدّة بصور وتصنيفات وبحث فوري وقائمة استفسار.`,
+                      },
+                      {
+                        id: 'projects' as PublicSectionId,
+                        icon: FolderKanban,
+                        title: 'المشاريع المنفّذة والمزايا',
+                        desc: 'نماذج من أعمال الروافد الهندسية ونقاط القوة التنافسية.',
+                      },
+                      {
+                        id: 'calculator' as PublicSectionId,
+                        icon: Calculator,
+                        title: 'الحاسبة الهندسية للمنظومات',
+                        desc: 'احسب عدد الألواح وحجم العاكس والبطاريات وأرسلها فوراً للفريق الهندسي.',
+                      },
+                      {
+                        id: 'contact' as PublicSectionId,
+                        icon: Phone,
+                        title: 'التواصل وطلب المعاينة',
+                        desc: 'تواصل مباشرة مع مكتب السموع ومكتب دورا أو أرسل طلب معاينة هندسية.',
+                      },
+                    ].map((card) => {
+                      const Icon = card.icon;
+                      return (
+                        <button
+                          key={card.id}
+                          type="button"
+                          onClick={() => switchSection(card.id)}
+                          className="text-right bg-white dark:bg-slate-900/80 hover:bg-amber-50/40 dark:hover:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-500/50 rounded-2xl p-5 space-y-2 transition group shadow-sm dark:shadow-none"
+                        >
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-sm">
+                              <Icon className="w-4 h-4 shrink-0" />
+                              <span>{card.title}</span>
+                            </div>
+                            <ArrowUpLeft className="w-4 h-4 text-slate-400 dark:text-slate-500 group-hover:text-amber-600 dark:group-hover:text-amber-400 transition" />
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {card.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* SECTION 2: SERVICES & AGENCIES */}
+          {activeSection === 'services' && (
+            <section className="py-10 lg:py-14">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
+                <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                  <div className="space-y-2 max-w-2xl">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                      {siteConfig.servicesSectionTag}
+                    </div>
+                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.servicesSectionTitle}
+                    </h2>
+                    <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {siteConfig.servicesSectionSubtitle}
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() =>
                       openWhatsAppInquiry(
-                        [
-                          `السلام عليكم، طلب معاينة عبر موقع ${company.companyNameAr}`,
-                          visitName ? `الاسم: ${visitName}` : '',
-                          visitPhone ? `الهاتف: ${visitPhone}` : '',
-                          visitCompany ? `الموقع/المنشأة: ${visitCompany}` : '',
-                          visitNotes ? `التفاصيل: ${visitNotes}` : '',
-                        ]
-                          .filter(Boolean)
-                          .join('\n')
+                        `السلام عليكم، أود حجز استشارة هندسية مع ${company.companyNameAr}`
                       )
                     }
-                    className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition whitespace-nowrap"
+                    className="self-start md:self-auto px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0"
                   >
-                    <MessageCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>إرسال واتساب</span>
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </section>
-      </main>
-
-      {/* Quiet Footer */}
-      <footer className="border-t border-slate-900 bg-slate-950 py-7">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-400">
-          <div>
-            © {new Date().getFullYear()} {company.companyNameAr || COMPANY_INFO.nameAr} —{' '}
-            {company.locationAr || COMPANY_INFO.locationAr}
-          </div>
-          <div className="flex flex-wrap items-center gap-5">
-            <a href="#services" className="hover:text-amber-400 transition">
-              الخدمات
-            </a>
-            <a href="#systems" className="hover:text-amber-400 transition">
-              عروض الأنظمة
-            </a>
-            <a href="#products" className="hover:text-amber-400 transition">
-              معرض المنتجات
-            </a>
-            <a href="#calculator" className="hover:text-amber-400 transition">
-              الحاسبة الهندسية
-            </a>
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(true)}
-              className="text-slate-300 hover:text-amber-400 transition font-bold"
-            >
-              بوابة الإدارة وفريق العمل
-            </button>
-          </div>
-        </div>
-      </footer>
-
-      {/* Compact Floating Inquiry Bag Trigger (appears only when visitor adds items) */}
-      {totalInquiryQty > 0 && !inquiryDrawerOpen && (
-        <button
-          type="button"
-          onClick={() => setInquiryDrawerOpen(true)}
-          className="fixed bottom-4 left-4 z-40 px-4 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-2xl shadow-amber-500/25 flex items-center gap-2 transition"
-        >
-          <ShoppingBag className="w-4 h-4 shrink-0" />
-          <span>قائمة الاستفسار</span>
-          <span className="font-mono tabular-nums bg-slate-950 text-amber-400 px-2 py-0.5 rounded-lg">
-            {totalInquiryQty}
-          </span>
-        </button>
-      )}
-
-      {/* Slide-Over Inquiry List Drawer */}
-      <PublicInquiryDrawer
-        open={inquiryDrawerOpen}
-        onClose={() => setInquiryDrawerOpen(false)}
-        items={inquiryItems}
-        onUpdateQty={updateInquiryQty}
-        onRemoveItem={removeInquiryItem}
-        onClearItems={() => setInquiryItems([])}
-        onSendWhatsApp={handleSendDrawerWhatsApp}
-      />
-
-      {/* Staff & Management Login Modal */}
-      {loginModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="تسجيل دخول الإدارة وفريق العمل"
-        >
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5 text-center relative">
-            <button
-              type="button"
-              onClick={() => setLoginModalOpen(false)}
-              className="absolute top-4 left-4 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
-              aria-label="إغلاق نافذة تسجيل الدخول"
-            >
-              <X className="w-4 h-4" />
-            </button>
-
-            <div className="flex justify-center pt-1">
-              <div className="bg-white rounded-2xl p-2.5 border border-amber-500/30 shadow-md">
-                <RawafidLogo
-                  variant="full"
-                  width={116}
-                  height={76}
-                  customSrc={company.logoDataUrl || undefined}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <h2 className="text-lg font-black text-white flex items-center justify-center gap-2">
-                <Lock className="w-4 h-4 text-amber-400" />
-                <span>بوابة الإدارة وفريق العمل</span>
-              </h2>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                الدخول إلى لوحة التحكم ونظام المحاسبة والعقود والمخازن مقتصر على الإدارة والأعضاء المخوّلين فقط.
-              </p>
-            </div>
-
-            {authError && (
-              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs font-bold text-right space-y-2.5">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                  <div className="flex-1 leading-relaxed">{authError}</div>
-                  <button
-                    type="button"
-                    onClick={clearAuthError}
-                    className="text-red-300 hover:text-white"
-                    aria-label="إخفاء الخطأ"
-                  >
-                    <X className="w-3.5 h-3.5" />
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span>استشارة هندسية عبر واتساب</span>
                   </button>
                 </div>
 
-                {authError.includes('Authorized domains') && typeof window !== 'undefined' && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-red-500/25">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(window.location.hostname);
-                        setCopiedHost(true);
-                        window.setTimeout(() => setCopiedHost(false), 2500);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 text-[11px] font-bold flex items-center gap-1.5 transition"
-                    >
-                      {copiedHost ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3 h-3 text-amber-400" />
-                      )}
-                      <span>
-                        {copiedHost ? 'تم نسخ النطاق' : `نسخ النطاق (${window.location.hostname})`}
-                      </span>
-                    </button>
-                    {firebaseConfig.projectId && (
-                      <a
-                        href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold flex items-center gap-1.5 transition"
+                {/* Top 2 Featured Photo Services */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+                  {svc1 && (
+                    <article className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm dark:shadow-none">
+                      <div className="aspect-[16/9] bg-slate-950 overflow-hidden">
+                        {!storageImgFailed ? (
+                          <img
+                            src={resolvedSvc1Image}
+                            alt={svc1.title}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={() => setStorageImgFailed(true)}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center p-8 gap-3 text-slate-300">
+                            <BatteryCharging className="w-12 h-12 text-amber-400" />
+                            <span className="text-sm font-bold">{svc1.title}</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-6 space-y-2">
+                        <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                          {svc1.tag}
+                        </div>
+                        <h3 className="text-xl font-black text-slate-900 dark:text-white">
+                          {svc1.title}
+                        </h3>
+                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {svc1.description}
+                        </p>
+                      </div>
+                    </article>
+                  )}
+
+                  {svc2 && (
+                    <article className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm dark:shadow-none">
+                      <div className="aspect-[16/9] bg-slate-950 overflow-hidden">
+                        {!windImgFailed ? (
+                          <img
+                            src={resolvedSvc2Image}
+                            alt={svc2.title}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={() => setWindImgFailed(true)}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center p-8 gap-3 text-slate-300">
+                            <Wind className="w-12 h-12 text-amber-400" />
+                            <span className="text-sm font-bold">{svc2.title}</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-6 space-y-2">
+                        <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                          {svc2.tag}
+                        </div>
+                        <h3 className="text-xl font-black text-slate-900 dark:text-white">
+                          {svc2.title}
+                        </h3>
+                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {svc2.description}
+                        </p>
+                      </div>
+                    </article>
+                  )}
+                </div>
+
+                {/* Remaining Services Grid (All 7 services covered) */}
+                {restServices.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {restServices.map((card) => (
+                      <article
+                        key={card.id}
+                        className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-2.5 flex flex-col justify-between shadow-sm dark:shadow-none"
                       >
-                        <ExternalLink className="w-3 h-3" />
-                        <span>فتح إعدادات Firebase Auth</span>
-                      </a>
-                    )}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                              {card.tag}
+                            </span>
+                            <Zap className="w-4 h-4 text-amber-500/70 shrink-0" />
+                          </div>
+                          <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-snug">
+                            {card.title}
+                          </h3>
+                          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {card.description}
+                          </p>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+
+                {/* Authorized Agencies Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
+                  {agenciesList.map((brand, idx) => (
+                    <div
+                      key={`${brand.name}-${idx}`}
+                      className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-4 text-center shadow-sm dark:shadow-none"
+                    >
+                      <div className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                        {brand.name}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {brand.note}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* SECTION 3: SOLAR SYSTEMS & PACKAGES (WITH PHOTOS, ZERO PRICES) */}
+          {activeSection === 'systems' && (
+            <section className="py-10 lg:py-14">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+                <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                  <div className="space-y-2 max-w-2xl">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                      {siteConfig.systemsSectionTag}
+                    </div>
+                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.systemsSectionTitle}
+                    </h2>
+                    <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {siteConfig.systemsSectionSubtitle}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl self-start md:self-auto shadow-sm dark:shadow-none">
+                    {(['all', 'سكني', 'تجاري', 'زراعي'] as const).map((aud) => (
+                      <button
+                        key={aud}
+                        type="button"
+                        onClick={() => setAudienceFilter(aud)}
+                        className={`px-3.5 py-2 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 ${
+                          audienceFilter === aud
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                        }`}
+                      >
+                        {aud === 'all' ? 'الكل' : aud}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredSystems.length === 0 ? (
+                  <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                    لا توجد باقات مصنّفة تحت هذا التبويب حالياً — تواصل معنا لتفصيل منظومة خاصة لاحتياجك.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    {filteredSystems.map((sys) => {
+                      const fallbackImg = getSystemFallbackImage(sys.targetAudience);
+                      const cardPhoto =
+                        sys.imageUrl || siteConfig.systemImages?.[sys.id] || fallbackImg;
+                      return (
+                        <article
+                          key={sys.id}
+                          className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-amber-500/50 transition-colors shadow-sm dark:shadow-none"
+                        >
+                          <div className="aspect-[16/9] bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-hidden relative">
+                            <img
+                              src={cardPhoto}
+                              alt={sys.name}
+                              loading="lazy"
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                const img = e.currentTarget;
+                                if (img.src !== fallbackImg) img.src = fallbackImg;
+                              }}
+                              className="w-full h-full object-cover"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent pointer-events-none" />
+                            <div className="absolute bottom-3 right-3 left-3 flex items-center justify-between gap-2 text-xs">
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-black">
+                                {sys.targetAudience} · {sys.capacityKW} kW
+                              </span>
+                              <span className="px-2.5 py-1 rounded-lg bg-slate-950/80 text-emerald-300 font-bold flex items-center gap-1">
+                                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                                <span>ضمان {sys.warrantyYears} سنة</span>
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="p-6 sm:p-7 flex-1 flex flex-col justify-between gap-6">
+                            <div className="space-y-4">
+                              <h3 className="text-xl font-black text-slate-900 dark:text-white leading-snug">
+                                {sys.name}
+                              </h3>
+                              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                                {sys.description}
+                              </p>
+
+                              {sys.components.length > 0 && (
+                                <ul className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                                  {sys.components.map((comp, idx) => (
+                                    <li key={`${sys.id}-c-${idx}`} className="flex items-start gap-2">
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                      <span>{comp}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+
+                            <div className="pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                              <div>
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                                  التسعير والاعتماد
+                                </span>
+                                <span className="text-sm font-bold text-amber-600 dark:text-amber-400">
+                                  عرض سعر هندسي حسب المعاينة
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => addSystemToInquiry(sys)}
+                                  className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold transition whitespace-nowrap"
+                                >
+                                  أضف للاستفسار
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openWhatsAppInquiry(
+                                      `السلام عليكم، أود الاستفسار وطلب عرض سعر للباقة: ${sys.name} (${sys.capacityKW} kW)`
+                                    )
+                                  }
+                                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                                  <span>اطلب عرض سعر</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
                   </div>
                 )}
               </div>
-            )}
+            </section>
+          )}
 
-            {unauthorizedUserEmail ? (
-              <div className="space-y-4">
-                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 text-right space-y-2">
-                  <div className="text-xs font-bold text-amber-300">
-                    الحساب غير مخوّل للدخول إلى لوحة الإدارة
+          {/* SECTION 4: PRODUCTS SHOWCASE */}
+          {activeSection === 'products' && (
+            <PublicCatalogSection
+              products={visibleProducts}
+              inquiryIds={inquiryIds}
+              inquiryCount={totalInquiryQty}
+              onAddToInquiry={addProductToInquiry}
+              onOpenInquiryDrawer={() => setInquiryDrawerOpen(true)}
+              sectionTag={siteConfig.productsSectionTag}
+              sectionTitle={siteConfig.productsSectionTitle}
+              sectionSubtitle={siteConfig.productsSectionSubtitle}
+            />
+          )}
+
+          {/* SECTION 5: PROJECTS (WITH PHOTOS, ZERO PERSONAL NAMES) & COMPETITIVE ADVANTAGES */}
+          {activeSection === 'projects' && (
+            <section className="py-10 lg:py-14">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+                <div className="space-y-8">
+                  <div className="space-y-2 max-w-2xl">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                      {siteConfig.projectsSectionTag}
+                    </div>
+                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.projectsSectionTitle}
+                    </h2>
+                    <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {siteConfig.projectsSectionSubtitle}
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    تم تسجيل الدخول بالحساب{' '}
-                    <span className="font-mono text-white font-bold">{unauthorizedUserEmail}</span>، لكنه لا يمتلك صلاحية معتمدة بعد. يرجى الطلب من الإدارة تفعيل حسابك من قسم الصلاحيات، أو تسجيل الخروج والدخول بحساب إداري معتمد.
-                  </p>
+
+                  {visibleProjects.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                      {visibleProjects.slice(0, 9).map((proj, idx) => {
+                        const fallbackProjImg = getProjectFallbackImage(proj.projectName, idx);
+                        const coverPhoto = proj.sitePhotos?.[0] || fallbackProjImg;
+                        return (
+                          <article
+                            key={proj.id}
+                            className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm dark:shadow-none"
+                          >
+                            <div className="aspect-[16/9] bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-hidden">
+                              <img
+                                src={coverPhoto}
+                                alt={proj.projectName}
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  const img = e.currentTarget;
+                                  if (img.src !== fallbackProjImg) img.src = fallbackProjImg;
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+
+                            <div className="p-5 sm:p-6 space-y-3 flex-1 flex flex-col justify-between">
+                              <div className="space-y-2">
+                                <div className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+                                  {PROJECT_STATUS_LABELS[proj.status]}
+                                  {proj.startDate ? ` · ${proj.startDate}` : ''}
+                                </div>
+                                <h3 className="text-lg font-black text-slate-900 dark:text-white leading-snug">
+                                  {proj.projectName}
+                                </h3>
+                                {proj.summary && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2">
+                                    {proj.summary}
+                                  </p>
+                                )}
+                              </div>
+
+                              <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                                {proj.equipmentHighlights.length > 0 && (
+                                  <div className="leading-relaxed">
+                                    <span className="text-slate-500 dark:text-slate-400">المكونات: </span>
+                                    {proj.equipmentHighlights.slice(0, 3).join(' · ')}
+                                  </div>
+                                )}
+                                <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                  <span>تنفيذ وإشراف: الفريق الهندسي لشركة الروافد</span>
+                                </div>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                      {[
+                        {
+                          icon: Sun,
+                          photo: projVillaImg,
+                          sector: 'القطاع السكني والفلل',
+                          title: 'أنظمة هجينة 5kW – 15kW للمنازل الحديثة',
+                          desc: 'تغطية الأحمال المنزلية والمكيفات مع بطاريات LiFePO4 لتجاوز انقطاعات الكهرباء بهدوء تام.',
+                        },
+                        {
+                          icon: Building2,
+                          photo: projIndustrialImg,
+                          sector: 'القطاع التجاري والصناعي',
+                          title: 'محطات ثلاثية الطور للمصانع ومخازن التبريد',
+                          desc: 'أنظمة 25kW – 100kW+ مع موازنة الأحمال وتقليص الفاتورة الشهرية بأعلى عائد استثماري.',
+                        },
+                        {
+                          icon: Compass,
+                          photo: sysAgriculturalImg,
+                          sector: 'القطاع الزراعي والمناطق المفتوحة',
+                          title: 'تشغيل الآبار الزراعية والطاقة الهجينة بالرياح',
+                          desc: 'عواكس ضخ VFD وتوربينات رياح عمودية وأفقية مصممة لظروف العمل الميداني المستمر.',
+                        },
+                      ].map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <article
+                            key={item.sector}
+                            className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm dark:shadow-none"
+                          >
+                            <div className="aspect-[16/9] bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-hidden">
+                              <img
+                                src={item.photo}
+                                alt={item.title}
+                                loading="lazy"
+                                decoding="async"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="p-6 space-y-2.5">
+                              <div className="flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
+                                <Icon className="w-4 h-4 shrink-0" />
+                                <span>{item.sector}</span>
+                              </div>
+                              <h3 className="text-lg font-black text-slate-900 dark:text-white leading-snug">
+                                {item.title}
+                              </h3>
+                              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                                {item.desc}
+                              </p>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
+
+                {/* Competitive Advantages Grid */}
+                <div className="pt-8 border-t border-slate-200 dark:border-slate-800/80 space-y-6">
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                      لماذا يختارنا العملاء
+                    </div>
+                    <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.advantagesTitle}
+                    </h3>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                    {advantagesList.map((adv, idx) => (
+                      <div
+                        key={`${adv.index}-${idx}`}
+                        className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5 shadow-sm dark:shadow-none"
+                      >
+                        <div className="text-xs font-mono font-black text-amber-600 dark:text-amber-400">
+                          {adv.index}.
+                        </div>
+                        <h4 className="text-base font-black text-slate-900 dark:text-white">
+                          {adv.title}
+                        </h4>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {adv.description}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* SECTION 6: ENGINEERING BOM CALCULATOR */}
+          {activeSection === 'calculator' && (
+            <PublicBomCalculator
+              sectionTitle={siteConfig.calculatorTitle}
+              sectionSubtitle={siteConfig.calculatorSubtitle}
+              onSendBomWhatsApp={(summaryText) =>
+                openWhatsAppInquiry(
+                  `السلام عليكم، أرجو اعتماد جدول الكميات التالي من حاسبة ${company.companyNameAr}:\n\n${summaryText}`
+                )
+              }
+              onAddBomToInquiry={addBomToInquiry}
+            />
+          )}
+
+          {/* SECTION 7: CONTACT, TWO OFFICES (AL-SAMOU & DURA) & SITE VISIT REQUEST */}
+          {activeSection === 'contact' && (
+            <section className="py-10 lg:py-14">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                <div className="lg:col-span-6 space-y-6">
+                  <div className="space-y-3">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                      {siteConfig.contactTag}
+                    </div>
+                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                      {siteConfig.contactTitle}
+                    </h2>
+                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {siteConfig.contactSubtitle}
+                    </p>
+                  </div>
+
+                  {/* Two Company Offices (مكتب السموع & مكتب دورا) */}
+                  <div className="space-y-3">
+                    <div className="text-xs font-black text-slate-700 dark:text-slate-300">
+                      {siteConfig.officesTitle || 'مكاتبنا ومراكز الخدمة'}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {officesList.map((office) => (
+                        <div
+                          key={office.id}
+                          className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 shadow-sm dark:shadow-none"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 shrink-0" />
+                              <span>فرع معتمد</span>
+                            </span>
+                          </div>
+                          <div className="font-black text-slate-900 dark:text-white text-base">
+                            {office.name}
+                          </div>
+                          <div className="text-xs text-slate-600 dark:text-slate-400">
+                            {office.address}
+                          </div>
+                          {office.hours && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                              <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span>{office.hours}</span>
+                            </div>
+                          )}
+                          {office.phone && (
+                            <>
+                              <div className="text-sm font-mono text-slate-800 dark:text-slate-300 tabular-nums pt-0.5">
+                                {office.phone}
+                              </div>
+                              <div className="flex items-center gap-2 pt-1">
+                                <a
+                                  href={`tel:${office.phone}`}
+                                  className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                                >
+                                  <Phone className="w-3.5 h-3.5 shrink-0" />
+                                  <span>اتصال</span>
+                                </a>
+                                <a
+                                  href={buildWhatsAppUrl(
+                                    office.phone,
+                                    `السلام عليكم ${company.companyNameAr} (${office.name})، أود الاستفسار عن أنظمة الطاقة الشمسية.`
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                                  <span>واتساب</span>
+                                </a>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Contact Request Form */}
+                <div className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-5 shadow-sm dark:shadow-none">
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                      <ClipboardCheck className="w-4 h-4" />
+                      <span>نموذج طلب معاينة أو عرض سعر رسمي</span>
+                    </div>
+                    <h3 className="text-xl font-black text-slate-900 dark:text-white">
+                      أرسل بيانات مشروعك الآن
+                    </h3>
+                  </div>
+
+                  <form onSubmit={handleVisitFormSubmit} className="space-y-3.5 text-xs sm:text-sm">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="visit-name"
+                          className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1"
+                        >
+                          الاسم الكريم *
+                        </label>
+                        <input
+                          id="visit-name"
+                          type="text"
+                          required
+                          value={visitName}
+                          onChange={(e) => setVisitName(e.target.value)}
+                          placeholder="الاسم الكامل"
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="visit-phone"
+                          className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1"
+                        >
+                          رقم الهاتف *
+                        </label>
+                        <input
+                          id="visit-phone"
+                          type="tel"
+                          required
+                          dir="ltr"
+                          value={visitPhone}
+                          onChange={(e) => setVisitPhone(e.target.value)}
+                          placeholder="059xxxxxxx"
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="visit-company"
+                        className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1"
+                      >
+                        اسم المنشأة أو الموقع (اختياري)
+                      </label>
+                      <input
+                        id="visit-company"
+                        type="text"
+                        value={visitCompany}
+                        onChange={(e) => setVisitCompany(e.target.value)}
+                        placeholder="منزل سكني، مصنع، مزرعة — المدينة أو البلدة"
+                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="visit-notes"
+                        className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1"
+                      >
+                        تفاصيل الطلب أو الأحمال المطلوبة
+                      </label>
+                      <textarea
+                        id="visit-notes"
+                        rows={3}
+                        value={visitNotes}
+                        onChange={(e) => setVisitNotes(e.target.value)}
+                        placeholder="مثال: أرغب بمنظومة 12kW هجينة مع بطاريات لمنزل في منطقة السموع أو دورا..."
+                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+
+                    {visitFeedback && (
+                      <div
+                        className={`p-3 rounded-xl text-xs font-bold flex items-start gap-2 ${
+                          visitFeedback.type === 'ok'
+                            ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-200'
+                        }`}
+                      >
+                        {visitFeedback.type === 'ok' && (
+                          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                        )}
+                        <span>{visitFeedback.text}</span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                      <button
+                        type="submit"
+                        disabled={visitSubmitting}
+                        className="flex-1 py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
+                      >
+                        {visitSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                        <span>إرسال الطلب للفريق الهندسي</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openWhatsAppInquiry(
+                            [
+                              `السلام عليكم، طلب معاينة عبر موقع ${company.companyNameAr}`,
+                              visitName ? `الاسم: ${visitName}` : '',
+                              visitPhone ? `الهاتف: ${visitPhone}` : '',
+                              visitCompany ? `الموقع/المنشأة: ${visitCompany}` : '',
+                              visitNotes ? `التفاصيل: ${visitNotes}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join('\n')
+                          )
+                        }
+                        className="py-3 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition whitespace-nowrap"
+                      >
+                        <MessageCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>إرسال واتساب</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </section>
+          )}
+        </main>
+
+        {/* Quiet Footer */}
+        <footer className="border-t border-slate-200 dark:border-slate-900 bg-white dark:bg-slate-950 py-6">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+            <div className="text-center md:text-right">
+              © {new Date().getFullYear()} {company.companyNameAr || COMPANY_INFO.nameAr} —{' '}
+              {siteConfig.footerNote || 'مكتب السموع · مكتب دورا · الخليل - فلسطين'}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-4">
+              {SECTION_TABS.filter((t) => t.id !== 'home').map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => switchSection(tab.id)}
+                  className={`transition ${
+                    activeSection === tab.id
+                      ? 'text-amber-600 dark:text-amber-400 font-bold'
+                      : 'hover:text-amber-600 dark:hover:text-amber-400'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+              {!previewMode && (
                 <button
                   type="button"
-                  onClick={() => void logout()}
-                  className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition"
+                  onClick={() => setLoginModalOpen(true)}
+                  className="text-slate-700 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400 transition font-bold"
                 >
-                  <LogOut className="w-4 h-4" />
-                  <span>تسجيل الخروج / التبديل لحساب آخر</span>
+                  بوابة الإدارة وفريق العمل
                 </button>
-              </div>
-            ) : (
+              )}
+            </div>
+          </div>
+        </footer>
+
+        {/* Compact Floating Inquiry Bag Trigger */}
+        {totalInquiryQty > 0 && !inquiryDrawerOpen && (
+          <button
+            type="button"
+            onClick={() => setInquiryDrawerOpen(true)}
+            className="fixed bottom-4 left-4 z-40 px-4 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-2xl shadow-amber-500/25 flex items-center gap-2 transition"
+          >
+            <ShoppingBag className="w-4 h-4 shrink-0" />
+            <span>قائمة الاستفسار</span>
+            <span className="font-mono tabular-nums bg-slate-950 text-amber-400 px-2 py-0.5 rounded-lg">
+              {totalInquiryQty}
+            </span>
+          </button>
+        )}
+
+        {/* Slide-Over Inquiry List Drawer */}
+        <PublicInquiryDrawer
+          open={inquiryDrawerOpen}
+          onClose={() => setInquiryDrawerOpen(false)}
+          items={inquiryItems}
+          onUpdateQty={updateInquiryQty}
+          onRemoveItem={removeInquiryItem}
+          onClearItems={() => setInquiryItems([])}
+          onSendWhatsApp={handleSendDrawerWhatsApp}
+        />
+
+        {/* Staff & Management Login Modal */}
+        {!previewMode && loginModalOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="تسجيل دخول الإدارة وفريق العمل"
+          >
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5 text-center relative">
               <button
                 type="button"
-                disabled={isSigningIn}
-                onClick={() => void signInWithGoogle()}
-                className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition"
+                onClick={() => setLoginModalOpen(false)}
+                className="absolute top-4 left-4 p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                aria-label="إغلاق نافذة تسجيل الدخول"
               >
-                {isSigningIn ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <LogIn className="w-4 h-4" />
-                )}
-                <span>تسجيل الدخول عبر Google</span>
+                <X className="w-4 h-4" />
               </button>
-            )}
+
+              <div className="flex justify-center pt-1">
+                <div className="bg-white rounded-2xl p-2.5 border border-amber-500/30 shadow-md">
+                  <RawafidLogo
+                    variant="full"
+                    width={116}
+                    height={76}
+                    customSrc={company.logoDataUrl || undefined}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-black text-slate-900 dark:text-white flex items-center justify-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  <span>بوابة الإدارة وفريق العمل</span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  الدخول إلى لوحة التحكم ونظام المحاسبة والعقود والمخازن مقتصر على الإدارة والأعضاء المخوّلين فقط.
+                </p>
+              </div>
+
+              {authError && (
+                <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-200 text-xs font-bold text-right space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
+                    <div className="flex-1 leading-relaxed">{authError}</div>
+                    <button
+                      type="button"
+                      onClick={clearAuthError}
+                      className="text-red-600 dark:text-red-300 hover:text-red-900 dark:hover:text-white"
+                      aria-label="إخفاء الخطأ"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {authError.includes('Authorized domains') && typeof window !== 'undefined' && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-red-500/25">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(window.location.hostname);
+                          setCopiedHost(true);
+                          window.setTimeout(() => setCopiedHost(false), 2500);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-[11px] font-bold flex items-center gap-1.5 transition"
+                      >
+                        {copiedHost ? (
+                          <Check className="w-3 h-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-amber-500" />
+                        )}
+                        <span>
+                          {copiedHost ? 'تم نسخ النطاق' : `نسخ النطاق (${window.location.hostname})`}
+                        </span>
+                      </button>
+                      {firebaseConfig.projectId && (
+                        <a
+                          href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1.5 transition"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>فتح إعدادات Firebase Auth</span>
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {unauthorizedUserEmail ? (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 text-right space-y-2">
+                    <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                      الحساب غير مخوّل للدخول إلى لوحة الإدارة
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      تم تسجيل الدخول بالحساب{' '}
+                      <span className="font-mono text-slate-900 dark:text-white font-bold">
+                        {unauthorizedUserEmail}
+                      </span>
+                      ، لكنه لا يمتلك صلاحية معتمدة بعد. يرجى الطلب من الإدارة تفعيل حسابك من قسم الصلاحيات، أو تسجيل الخروج والدخول بحساب إداري معتمد.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void logout()}
+                    className="w-full py-3 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold text-sm flex items-center justify-center gap-2 transition"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>تسجيل الخروج / التبديل لحساب آخر</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void signInWithGoogle()}
+                  className="w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition"
+                >
+                  {isSigningIn ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <LogIn className="w-4 h-4" />
+                  )}
+                  <span>تسجيل الدخول عبر Google</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };

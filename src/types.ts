@@ -35,6 +35,7 @@ export interface AppSettings {
   waReminderLogs?: Record<string, WaReminderLogEntry>;
   readAlertIds?: string[];
   dismissedAlertIds?: string[];
+  publicSiteConfig?: PublicSiteConfig;
 }
 
 export interface Currency {
@@ -184,6 +185,7 @@ export interface SolarSystemPackage {
   components: string[];
   warrantyYears: number;
   targetAudience: 'سكني' | 'تجاري' | 'زراعي';
+  imageUrl?: string;
 }
 
 export interface MaintenanceTicket {
@@ -637,6 +639,7 @@ export interface PublicSolarSystemItem {
   components: string[];
   warrantyYears: number;
   targetAudience: 'سكني' | 'تجاري' | 'زراعي';
+  imageUrl?: string;
 }
 
 export interface PublicProjectShowcaseItem {
@@ -667,9 +670,109 @@ export interface PublicCompanyInfo {
   theme?: string;
 }
 
+export interface PublicServiceCardConfig {
+  id: string;
+  tag: string;
+  title: string;
+  description: string;
+  imageUrl?: string;
+}
+
+export interface PublicAdvantageConfig {
+  index: string;
+  title: string;
+  description: string;
+}
+
+export interface PublicAgencyConfig {
+  name: string;
+  note: string;
+}
+
+export interface PublicValueConfig {
+  id: string;
+  title: string;
+  description: string;
+}
+
+export interface PublicOfficeConfig {
+  id: string;
+  name: string;
+  address: string;
+  phone?: string;
+  hours?: string;
+}
+
+export interface PublicSiteConfig {
+  promoEnabled?: boolean;
+  promoBadge?: string;
+  promoText?: string;
+  promoCtaLabel?: string;
+
+  heroEyebrow?: string;
+  heroTitle?: string;
+  heroSubtitle?: string;
+  heroImageUrl?: string;
+  heroImageCaption?: string;
+  heroPrimaryCta?: string;
+  heroSecondaryCta?: string;
+
+  aboutTag?: string;
+  aboutTitle?: string;
+  aboutText?: string;
+  aboutSecondaryText?: string;
+
+  visionTitle?: string;
+  visionText?: string;
+  missionTitle?: string;
+  missionText?: string;
+
+  valuesTag?: string;
+  valuesTitle?: string;
+  values?: PublicValueConfig[];
+
+  promiseTitle?: string;
+  promiseText?: string;
+
+  servicesSectionTag?: string;
+  servicesSectionTitle?: string;
+  servicesSectionSubtitle?: string;
+  servicesCards?: PublicServiceCardConfig[];
+  agencies?: PublicAgencyConfig[];
+
+  systemsSectionTag?: string;
+  systemsSectionTitle?: string;
+  systemsSectionSubtitle?: string;
+  hiddenSystemIds?: string[];
+  systemImages?: Record<string, string>;
+
+  productsSectionTag?: string;
+  productsSectionTitle?: string;
+  productsSectionSubtitle?: string;
+  hiddenProductIds?: string[];
+
+  projectsSectionTag?: string;
+  projectsSectionTitle?: string;
+  projectsSectionSubtitle?: string;
+  hiddenProjectIds?: string[];
+  advantagesTitle?: string;
+  advantages?: PublicAdvantageConfig[];
+
+  calculatorTitle?: string;
+  calculatorSubtitle?: string;
+  contactTag?: string;
+  contactTitle?: string;
+  contactSubtitle?: string;
+  officesTitle?: string;
+  offices?: PublicOfficeConfig[];
+  inquiryEmails?: string[];
+  footerNote?: string;
+}
+
 export interface PublicShowcaseSnapshot {
   workspaceId: string;
   company: PublicCompanyInfo;
+  siteConfig?: PublicSiteConfig;
   products: PublicProductItem[];
   solarSystems: PublicSolarSystemItem[];
   projects: PublicProjectShowcaseItem[];
@@ -684,5 +787,3 @@ export interface PublicInquiryPayload {
   notes?: string;
   itemsSummary: string[];
 }
-
-

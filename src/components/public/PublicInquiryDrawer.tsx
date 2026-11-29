@@ -77,7 +77,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
     if (res.ok) {
       setFeedback({
         type: 'ok',
-        text: 'تم تسجيل طلب الاستفسار بنجاح وسيتواصل معك فريق الروافد قريباً.',
+        text: 'تم تسجيل طلب الاستفسار وإحالته لفريق شركة الروافد الهندسي بنجاح وسنتواصل معك قريباً.',
       });
       onClearItems();
       setNotes('');
@@ -91,22 +91,22 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex justify-end"
+      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex justify-end"
       role="dialog"
       aria-modal="true"
       aria-label="قائمة الاستفسار وطلب السعر"
     >
-      <div className="w-full max-w-md bg-slate-900 border-r border-slate-800 h-full flex flex-col shadow-2xl">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 h-full flex flex-col shadow-2xl">
         {/* Drawer Header */}
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-white font-black text-base">
-            <ShoppingBag className="w-5 h-5 text-amber-400" />
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-slate-900 dark:text-white font-black text-base">
+            <ShoppingBag className="w-5 h-5 text-amber-600 dark:text-amber-400" />
             <span>قائمة الاستفسار وطلب عرض السعر</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
             aria-label="إغلاق قائمة الاستفسار"
           >
             <X className="w-5 h-5" />
@@ -116,11 +116,13 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
         {/* Items List */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {items.length === 0 ? (
-            <div className="bg-slate-950/60 border border-dashed border-slate-800 rounded-2xl p-8 text-center space-y-2">
-              <ShoppingBag className="w-9 h-9 text-slate-500 mx-auto" />
-              <div className="text-sm font-bold text-slate-200">قائمة الاستفسار فارغة حالياً</div>
-              <p className="text-xs text-slate-400">
-                أضف المنتجات أو باقات الأنظمة من الكتالوج لطلب تسعيرة موحّدة من المهندسين.
+            <div className="bg-slate-50 dark:bg-slate-950/60 border border-dashed border-slate-300 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
+              <ShoppingBag className="w-9 h-9 text-slate-400 dark:text-slate-500 mx-auto" />
+              <div className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                قائمة الاستفسار فارغة حالياً
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                أضف المنتجات أو باقات الأنظمة من الكتالوج لطلب تسعيرة موحّدة من الفريق الهندسي.
               </p>
             </div>
           ) : (
@@ -128,13 +130,15 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
               {items.map((item) => (
                 <div
                   key={item.id}
-                  className="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 space-y-2.5"
+                  className="bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-bold text-white leading-snug">{item.title}</div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-white leading-snug">
+                        {item.title}
+                      </div>
                       {item.subtitle && (
-                        <div className="text-[11px] text-slate-400 mt-0.5 line-clamp-2">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
                           {item.subtitle}
                         </div>
                       )}
@@ -142,7 +146,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
                     <button
                       type="button"
                       onClick={() => onRemoveItem(item.id)}
-                      className="text-red-400 hover:text-red-300 p-1 shrink-0"
+                      className="text-red-500 dark:text-red-400 hover:text-red-600 dark:hover:text-red-300 p-1 shrink-0"
                       aria-label={`إزالة ${item.title}`}
                     >
                       <Trash2 className="w-4 h-4" />
@@ -154,25 +158,25 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
                       <button
                         type="button"
                         onClick={() => onUpdateQty(item.id, -1)}
-                        className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white flex items-center justify-center"
+                        className="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-900 dark:text-white flex items-center justify-center"
                         aria-label="إنقاص الكمية"
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
-                      <span className="text-xs font-mono font-bold text-white w-7 text-center tabular-nums">
+                      <span className="text-xs font-mono font-bold text-slate-900 dark:text-white w-7 text-center tabular-nums">
                         {item.qty}
                       </span>
                       <button
                         type="button"
                         onClick={() => onUpdateQty(item.id, 1)}
-                        className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-white flex items-center justify-center"
+                        className="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-900 dark:text-white flex items-center justify-center"
                         aria-label="زيادة الكمية"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
 
-                    <span className="text-[11px] text-amber-400 font-semibold">
+                    <span className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
                       عرض سعر حسب الطلب
                     </span>
                   </div>
@@ -182,15 +186,20 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
           )}
 
           {/* Customer Contact Fields */}
-          <form onSubmit={handleSubmitServerInquiry} className="space-y-3 pt-2 border-t border-slate-800">
-            <div className="text-xs font-bold text-amber-400">بيانات التواصل لإرسال التسعيرة</div>
+          <form
+            onSubmit={handleSubmitServerInquiry}
+            className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800"
+          >
+            <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
+              بيانات التواصل لإرسال التسعيرة
+            </div>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="الاسم الكامل *"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-amber-500"
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
             />
             <div className="grid grid-cols-2 gap-2">
               <input
@@ -200,14 +209,14 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="059xxxxxxx *"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-amber-500"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white font-mono focus:outline-none focus:border-amber-500"
               />
               <input
                 type="text"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
                 placeholder="المدينة / المنطقة"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-amber-500"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
               />
             </div>
             <textarea
@@ -215,15 +224,15 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="ملاحظات إضافية (نوع السطح، استهلاك الكهرباء...)"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
             />
 
             {feedback && (
               <div
                 className={`p-3 rounded-xl text-xs font-bold flex items-start gap-2 ${
                   feedback.type === 'ok'
-                    ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
-                    : 'bg-red-500/15 border border-red-500/40 text-red-200'
+                    ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-200'
                 }`}
               >
                 {feedback.type === 'ok' && <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />}
@@ -244,7 +253,7 @@ export const PublicInquiryDrawer: React.FC<PublicInquiryDrawerProps> = ({
               <button
                 type="submit"
                 disabled={submitting || items.length === 0}
-                className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
+                className="w-full py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>تسجيل طلب عرض السعر لدى فريقنا</span>

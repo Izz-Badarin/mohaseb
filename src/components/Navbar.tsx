@@ -16,6 +16,7 @@ import {
   LogOut,
   Loader2,
   Truck,
+  Globe,
 } from 'lucide-react';
 import { RawafidLogo } from './RawafidLogo';
 import {
@@ -548,6 +549,18 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span className="hidden sm:inline">دخول سحابي</span>
             </button>
           )}
+
+          {/* Public Website CMS Shortcut */}
+          <button
+            type="button"
+            onClick={() => onNavigateTab('public-site')}
+            aria-label="إدارة الموقع الخارجي والمحتوى"
+            title="تعديل ومعاينة الموقع الخارجي (المنتجات والمنظومات والإعلانات)"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 text-xs font-bold transition whitespace-nowrap"
+          >
+            <Globe className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">الموقع الخارجي</span>
+          </button>
 
           {/* Quick Settings Shortcut */}
           <button

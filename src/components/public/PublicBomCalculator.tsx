@@ -17,6 +17,8 @@ interface BomSummary {
 interface PublicBomCalculatorProps {
   onSendBomWhatsApp: (summaryText: string) => void;
   onAddBomToInquiry: (title: string, summary: string) => void;
+  sectionTitle?: string;
+  sectionSubtitle?: string;
 }
 
 const PRESET_CAPACITIES = [5, 8, 12, 20, 30, 50];
@@ -25,6 +27,8 @@ const PANEL_WATT_OPTIONS = [580, 585, 720];
 export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
   onSendBomWhatsApp,
   onAddBomToInquiry,
+  sectionTitle,
+  sectionSubtitle,
 }) => {
   const [targetKw, setTargetKw] = useState<number>(12);
   const [panelWatt, setPanelWatt] = useState<number>(720);
@@ -89,30 +93,31 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
   ].join('\n');
 
   return (
-    <section id="calculator" className="py-16 lg:py-20 border-b border-slate-900 bg-slate-900/35">
+    <section id="calculator" className="py-10 lg:py-14">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
         <div className="space-y-2 max-w-2xl">
-          <div className="text-xs font-bold text-amber-400">
+          <div className="text-xs font-bold text-amber-600 dark:text-amber-400">
             أداة تخطيط وحصر المكونات الهندسية
           </div>
-          <h2 className="text-2xl sm:text-3xl font-black text-white">
-            حاسبة المنظومة الشمسية وجدول الكميات التقديري
+          <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+            {sectionTitle || 'حاسبة المنظومة الشمسية وجدول الكميات التقديري'}
           </h2>
-          <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-            حدّد القدرة المطلوبة ونوع المنظومة ليتم حساب المكونات القياسية فوراً وإرسالها لفريق الهندسة لاعتماد العرض النهائي.
+          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+            {sectionSubtitle ||
+              'حدّد القدرة المطلوبة ونوع المنظومة ليتم حساب المكونات القياسية فوراً وإرسالها لفريق الهندسة لاعتماد العرض النهائي.'}
           </p>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Controls Column */}
-          <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-2xl p-6 space-y-6 flex flex-col justify-between">
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-6 flex flex-col justify-between shadow-sm dark:shadow-none">
             <div className="space-y-5">
               <div>
                 <div className="flex items-center justify-between text-xs mb-2">
-                  <label htmlFor="bom-kw-range" className="font-bold text-white">
+                  <label htmlFor="bom-kw-range" className="font-bold text-slate-900 dark:text-white">
                     سعة المنظومة المطلوبة (kW)
                   </label>
-                  <span className="font-mono font-black text-amber-400 text-base tabular-nums">
+                  <span className="font-mono font-black text-amber-600 dark:text-amber-400 text-base tabular-nums">
                     {targetKw} kW
                   </span>
                 </div>
@@ -135,7 +140,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                       className={`px-3 py-1.5 rounded-lg text-xs font-bold font-mono tabular-nums transition ${
                         targetKw === kw
                           ? 'bg-amber-500 text-slate-950'
-                          : 'bg-slate-950 text-slate-300 border border-slate-800 hover:border-slate-700'
+                          : 'bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                       }`}
                     >
                       {kw} kW
@@ -145,7 +150,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
               </div>
 
               <div>
-                <div className="text-xs font-bold text-white mb-2">
+                <div className="text-xs font-bold text-slate-900 dark:text-white mb-2">
                   قدرة لوح Jinko المفضّل
                 </div>
                 <div className="grid grid-cols-3 gap-2">
@@ -157,7 +162,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                       className={`py-2.5 px-3 rounded-xl text-xs font-bold font-mono tabular-nums border transition ${
                         panelWatt === w
                           ? 'bg-amber-500 text-slate-950 border-amber-500'
-                          : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                          : 'bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                       }`}
                     >
                       {w} W
@@ -168,15 +173,15 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <div className="text-xs font-bold text-white mb-2">نوع النظام</div>
-                  <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white mb-2">نوع النظام</div>
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
                     <button
                       type="button"
                       onClick={() => setMode('hybrid')}
                       className={`py-2 px-2 rounded-lg text-xs font-bold transition ${
                         mode === 'hybrid'
                           ? 'bg-amber-500 text-slate-950'
-                          : 'text-slate-300 hover:text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                       }`}
                     >
                       هجين + بطاريات
@@ -187,7 +192,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                       className={`py-2 px-2 rounded-lg text-xs font-bold transition ${
                         mode === 'ongrid'
                           ? 'bg-amber-500 text-slate-950'
-                          : 'text-slate-300 hover:text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                       }`}
                     >
                       أون-جريد
@@ -196,8 +201,8 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                 </div>
 
                 <div>
-                  <div className="text-xs font-bold text-white mb-2">نوع الكهرباء</div>
-                  <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white mb-2">نوع الكهرباء</div>
+                  <div className="grid grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
                     <button
                       type="button"
                       disabled={targetKw >= 12}
@@ -205,7 +210,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                       className={`py-2 px-2 rounded-lg text-xs font-bold transition disabled:opacity-40 ${
                         bom.phase === '1p'
                           ? 'bg-amber-500 text-slate-950'
-                          : 'text-slate-300 hover:text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                       }`}
                     >
                       1 فاز
@@ -216,7 +221,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                       className={`py-2 px-2 rounded-lg text-xs font-bold transition ${
                         bom.phase === '3p'
                           ? 'bg-amber-500 text-slate-950'
-                          : 'text-slate-300 hover:text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                       }`}
                     >
                       3 فاز
@@ -226,49 +231,49 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-800 text-[11px] text-slate-400 flex items-center gap-2">
-              <Calculator className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-2">
+              <Calculator className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span>الأرقام تقديرية وتخضع للمعاينة الهندسية وتوجيه الأسطح في موقع العميل.</span>
             </div>
           </div>
 
           {/* Output BOM Column */}
-          <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-6">
+          <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-6 shadow-sm dark:shadow-none">
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <h3 className="text-base sm:text-lg font-black text-white">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
                   جدول الكميات والمكونات المقترحة
                 </h3>
-                <span className="text-xs font-mono font-bold text-amber-400 tabular-nums">
+                <span className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400 tabular-nums">
                   {bom.actualKwp} kWp
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-4 space-y-1">
-                  <div className="text-slate-400">عدد ألواح Jinko المطلوبة</div>
-                  <div className="text-xl font-black text-white font-mono tabular-nums">
+                <div className="bg-slate-50 dark:bg-slate-950/75 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <div className="text-slate-500 dark:text-slate-400">عدد ألواح Jinko المطلوبة</div>
+                  <div className="text-xl font-black text-slate-900 dark:text-white font-mono tabular-nums">
                     {bom.panelCount} لوح ({bom.panelWatt}W)
                   </div>
                 </div>
 
-                <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-4 space-y-1">
-                  <div className="text-slate-400">العاكس المقترح (Inverter)</div>
-                  <div className="text-sm font-bold text-white leading-snug">
+                <div className="bg-slate-50 dark:bg-slate-950/75 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <div className="text-slate-500 dark:text-slate-400">العاكس المقترح (Inverter)</div>
+                  <div className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
                     {bom.inverterLabel}
                   </div>
                 </div>
 
-                <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-4 space-y-1">
-                  <div className="text-slate-400">سعة تخزين البطاريات (LiFePO4)</div>
-                  <div className="text-xl font-black text-amber-400 font-mono tabular-nums">
+                <div className="bg-slate-50 dark:bg-slate-950/75 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <div className="text-slate-500 dark:text-slate-400">سعة تخزين البطاريات (LiFePO4)</div>
+                  <div className="text-xl font-black text-amber-600 dark:text-amber-400 font-mono tabular-nums">
                     {bom.batteryKwh > 0 ? `${bom.batteryKwh} kWh` : 'بدون بطاريات'}
                   </div>
                 </div>
 
-                <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-4 space-y-1">
-                  <div className="text-slate-400">كوابل الحماية والتوصيل</div>
-                  <div className="text-sm font-bold text-slate-200 leading-snug tabular-nums">
+                <div className="bg-slate-50 dark:bg-slate-950/75 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1">
+                  <div className="text-slate-500 dark:text-slate-400">كوابل الحماية والتوصيل</div>
+                  <div className="text-sm font-bold text-slate-700 dark:text-slate-200 leading-snug tabular-nums">
                     {bom.cableMeters} م كابل PV 6mm² · {bom.mc4Pairs} زوج MC4 · حماية SPD
                   </div>
                 </div>
@@ -277,7 +282,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
 
             <div className="space-y-3">
               {addedToast && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-bold flex items-center gap-2">
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>تمت إضافة مواصفات المنظومة إلى قائمة الاستفسار وطلب السعر.</span>
                 </div>
@@ -290,7 +295,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                   className="flex-1 py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition whitespace-nowrap"
                 >
                   <MessageCircle className="w-4 h-4 shrink-0" />
-                  <span>إرسال جدول الكميات للمهندسين</span>
+                  <span>إرسال جدول الكميات للفريق الهندسي</span>
                 </button>
 
                 <button
@@ -303,7 +308,7 @@ export const PublicBomCalculator: React.FC<PublicBomCalculatorProps> = ({
                     setAddedToast(true);
                     window.setTimeout(() => setAddedToast(false), 3500);
                   }}
-                  className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition whitespace-nowrap"
+                  className="py-3 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition whitespace-nowrap"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
                   <span>أضف لقائمة الاستفسار</span>

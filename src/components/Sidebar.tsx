@@ -14,6 +14,7 @@ import {
   Cloud,
   Truck,
   HardDrive,
+  Globe,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useAuth } from '../contexts/AuthContext';
@@ -38,6 +39,7 @@ export type ActiveTab =
   | 'checks'
   | 'currencies'
   | 'partners'
+  | 'public-site'
   | 'settings';
 
 interface SidebarProps {
@@ -69,6 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, lowSt
     { id: 'financials', label: 'المحاسبة والمصاريف والرواتب', icon: Landmark, group: 'المالية والنظام' },
     { id: 'reports', label: 'التقارير المالية والشركاء', icon: PieChart, group: 'المالية والنظام' },
     { id: 'maintenance', label: 'الصيانة ودعم الأعطال', icon: Wrench, group: 'المالية والنظام' },
+    { id: 'public-site', label: 'الموقع الخارجي والمحتوى', icon: Globe, group: 'المالية والنظام' },
     { id: 'settings', label: 'إعدادات النظام والشركة', icon: Settings, group: 'المالية والنظام' },
   ];
 
