@@ -2,8 +2,10 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   CheckRecord,
   Client,
+  ContractAccessoryLine,
   ContractCurrencyCode,
   ContractEquipmentItem,
+  ContractMountingSurface,
   ContractState,
   ContractSupplierDirectoryItem,
   ContractType,
@@ -33,6 +35,16 @@ import { ContractQuestionWizard } from './ContractQuestionWizard';
 import { QuotationBuilderView } from './QuotationBuilderView';
 import { UnifiedSuppliersView } from './UnifiedSuppliersView';
 import {
+  buildPaymentNotesFromSplit,
+  calculateContractPricingSummary,
+  calculateSteelAndAccessories,
+  estimateLaborCost,
+  estimateSolarProduction,
+  extractPanelAndSystemCounts,
+  matchSuppliersByPayment,
+  MOUNTING_SURFACE_META,
+} from '../utils/contractCalculator';
+import {
   FileSignature,
   Printer,
   PackagePlus,
@@ -55,6 +67,9 @@ import {
   ZoomIn,
   ChevronDown,
   ChevronUp,
+  Wrench,
+  Coins,
+  Sun,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -659,6 +674,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           contractType: 'supply',
           isCompanionMaintenance: false,
           freeMaintMonths: 0,
+          mountingSurface: 'supply_only',
+          includeAppendix2: false,
+          laborCost: 0,
           selectedItems: filteredItems,
           executionDays: prev.executionDays || 3,
         };
@@ -667,6 +685,37 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         const instDate = prev.installationDate || prev.contractDate;
         const freeM = prev.freeMaintMonths && prev.freeMaintMonths > 0 ? prev.freeMaintMonths : 6;
         const dates = recalcMaintDates(instDate, freeM);
+        const surf: ContractMountingSurface =
+          prev.mountingSurface && prev.mountingSurface !== 'supply_only' ? prev.mountingSurface : 'concrete_roof';
+        const counts = extractPanelAndSystemCounts(prev.selectedItems, catalog);
+        const autoApp2 =
+          prev.appendix2Items && prev.appendix2Items.length > 0
+            ? prev.appendix2Items
+            : calculateSteelAndAccessories({
+                panelCount: counts.panelCount,
+                inverterKw: counts.inverterKw,
+                windKw: counts.windKw,
+                batteryCount: counts.batteryCount,
+                mountingSurface: surf,
+                cableDistanceMeters: prev.cableDistanceMeters ?? 20,
+                currency: prev.currency,
+                ilsPerUsd: settings.ilsPerUsd,
+                ilsPerJod: settings.ilsPerJod,
+              });
+        const autoLabor =
+          prev.laborCost && prev.laborCost > 0
+            ? prev.laborCost
+            : estimateLaborCost({
+                panelCount: counts.panelCount,
+                inverterKw: counts.inverterKw,
+                batteryCount: counts.batteryCount,
+                windKw: counts.windKw,
+                mountingSurface: surf,
+                contractType: 'turnkey',
+                currency: prev.currency,
+                ilsPerUsd: settings.ilsPerUsd,
+                ilsPerJod: settings.ilsPerJod,
+              });
         return {
           ...prev,
           contractType: 'turnkey',
@@ -674,6 +723,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           freeMaintMonths: freeM,
           annualMaintFee: prev.annualMaintFee || 1800,
           executionDays: prev.executionDays || 10,
+          mountingSurface: surf,
+          includeAppendix2: true,
+          appendix2Items: autoApp2,
+          laborCost: autoLabor,
           ...dates,
         };
       }
@@ -688,6 +741,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         installationDate: instDate,
         freeMaintMonths: freeM,
         visitsPerYear: prev.visitsPerYear || 4,
+        includeAppendix2: false,
+        laborCost: 0,
         ...dates,
       };
     });
@@ -758,34 +813,199 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     );
   };
 
-  const metrics = useMemo(() => {
-    let inverterKw = 0;
-    let solarWatts = 0;
-    let windKw = 0;
-    let cashOnlyCost = 0;
-    let deferredCost = 0;
+  const systemCounts = useMemo(
+    () => extractPanelAndSystemCounts(state.selectedItems, catalog),
+    [state.selectedItems, catalog]
+  );
 
-    state.selectedItems.forEach((item) => {
-      const eq = catalog.find((c) => c.id === item.eqId);
-      if (!eq) return;
-      const qty = Number(item.qty) || 0;
-      if (eq.powerType === 'inverter_kw') inverterKw += (Number(eq.power) || 0) * qty;
-      if (eq.powerType === 'solar_w') solarWatts += (Number(eq.power) || 0) * qty;
-      if (eq.powerType === 'wind_kw') windKw += (Number(eq.power) || 0) * qty;
+  const effectiveSurface: ContractMountingSurface = useMemo(() => {
+    if (state.contractType === 'supply') return 'supply_only';
+    if (state.mountingSurface && state.mountingSurface !== 'supply_only') return state.mountingSurface;
+    return 'concrete_roof';
+  }, [state.contractType, state.mountingSurface]);
 
-      const sup = eq.suppliers.find((s) => s.supplierId === item.supplierId) || eq.suppliers[0];
-      if (sup) {
-        const lineCost = (Number(sup.cost) || 0) * qty;
-        if (sup.term === 'cash') cashOnlyCost += lineCost;
-        else deferredCost += lineCost;
-      }
+  const appendix2Lines = useMemo(() => {
+    if (state.appendix2Items && state.appendix2Items.length > 0) return state.appendix2Items;
+    if (state.contractType === 'turnkey' && effectiveSurface !== 'supply_only') {
+      return calculateSteelAndAccessories({
+        panelCount: systemCounts.panelCount,
+        inverterKw: systemCounts.inverterKw,
+        windKw: systemCounts.windKw,
+        batteryCount: systemCounts.batteryCount,
+        mountingSurface: effectiveSurface,
+        cableDistanceMeters: state.cableDistanceMeters ?? 20,
+        currency: state.currency,
+        ilsPerUsd: settings.ilsPerUsd,
+        ilsPerJod: settings.ilsPerJod,
+      });
+    }
+    return [];
+  }, [
+    state.appendix2Items,
+    state.contractType,
+    effectiveSurface,
+    systemCounts,
+    state.cableDistanceMeters,
+    state.currency,
+    settings.ilsPerUsd,
+    settings.ilsPerJod,
+  ]);
+
+  const hasBundleMountInApp1 = useMemo(
+    () => state.selectedItems.some((i) => i.eqId === 'eq-mount-struct'),
+    [state.selectedItems]
+  );
+
+  const showAppendix2InPrint =
+    (state.contractType === 'turnkey' ? state.includeAppendix2 !== false : Boolean(state.includeAppendix2)) &&
+    appendix2Lines.length > 0;
+
+  const pricingSummary = useMemo(
+    () =>
+      calculateContractPricingSummary({
+        selectedItems: state.selectedItems,
+        catalog,
+        appendix2Items: appendix2Lines,
+        includeAppendix2Cost: showAppendix2InPrint && !hasBundleMountInApp1,
+        laborCost: state.contractType === 'turnkey' ? state.laborCost ?? 0 : 0,
+        targetMarginPercent: state.targetMarginPercent ?? 18,
+        taxMode: state.taxMode,
+        clientCashPercent: state.clientCashPercent ?? 50,
+        installmentsCount: state.installmentsCount,
+        currentContractTotal: state.contractTotal,
+      }),
+    [
+      state.selectedItems,
+      catalog,
+      appendix2Lines,
+      showAppendix2InPrint,
+      hasBundleMountInApp1,
+      state.contractType,
+      state.laborCost,
+      state.targetMarginPercent,
+      state.taxMode,
+      state.clientCashPercent,
+      state.installmentsCount,
+      state.contractTotal,
+    ]
+  );
+
+  const productionEstimate = useMemo(
+    () => estimateSolarProduction(systemCounts.solarKwp, state.currency, settings.ilsPerUsd, settings.ilsPerJod),
+    [systemCounts.solarKwp, state.currency, settings.ilsPerUsd, settings.ilsPerJod]
+  );
+
+  const metrics = useMemo(
+    () => ({
+      inverterKw: systemCounts.inverterKw,
+      solarKwp: systemCounts.solarKwp,
+      windKw: systemCounts.windKw,
+      cashOnlyCost: pricingSummary.equipmentCashCost,
+      deferredCost: pricingSummary.equipmentChequeCost,
+      accessoriesCost: pricingSummary.accessoriesTotalCost,
+      laborCost: pricingSummary.laborCost,
+      totalCost: pricingSummary.totalProjectCost,
+      netProfit: pricingSummary.expectedMarginAmount,
+    }),
+    [systemCounts, pricingSummary]
+  );
+
+  const handleRecalcSteelAndAccessories = (
+    overrideSurface?: ContractMountingSurface,
+    overrideDist?: number
+  ) => {
+    const surf =
+      overrideSurface ??
+      (state.mountingSurface && state.mountingSurface !== 'supply_only' ? state.mountingSurface : 'concrete_roof');
+    const dist = Math.max(5, overrideDist ?? state.cableDistanceMeters ?? 20);
+    const nextLines = calculateSteelAndAccessories({
+      panelCount: systemCounts.panelCount,
+      inverterKw: systemCounts.inverterKw,
+      windKw: systemCounts.windKw,
+      batteryCount: systemCounts.batteryCount,
+      mountingSurface: surf,
+      cableDistanceMeters: dist,
+      currency: state.currency,
+      ilsPerUsd: settings.ilsPerUsd,
+      ilsPerJod: settings.ilsPerJod,
+    });
+    const nextLabor = estimateLaborCost({
+      panelCount: systemCounts.panelCount,
+      inverterKw: systemCounts.inverterKw,
+      batteryCount: systemCounts.batteryCount,
+      windKw: systemCounts.windKw,
+      mountingSurface: surf,
+      contractType: state.contractType,
+      currency: state.currency,
+      ilsPerUsd: settings.ilsPerUsd,
+      ilsPerJod: settings.ilsPerJod,
+    });
+    setState((prev) => ({
+      ...prev,
+      mountingSurface: surf,
+      cableDistanceMeters: dist,
+      includeAppendix2: surf !== 'supply_only',
+      appendix2Items: nextLines,
+      laborCost: prev.contractType === 'turnkey' ? nextLabor : 0,
+    }));
+    showNotice(
+      `تم حساب الحديد والإكسسوارات (${nextLines.length} بنود) لعدد ${systemCounts.panelCount} لوح (${MOUNTING_SURFACE_META[surf].shortLabel}).`
+    );
+  };
+
+  const handleMatchSuppliersAndPrice = (nextCashPct?: number, applySuggestedTotal = false) => {
+    const cashPct = Math.min(100, Math.max(0, nextCashPct ?? state.clientCashPercent ?? 50));
+    const sym = CONTRACT_CURRENCY_META[state.currency].symbol;
+    const checks = cashPct === 100 ? 0 : Math.max(1, state.installmentsCount || 3);
+
+    const { matchedItems, cashMatchedCount, chequeMatchedCount } = matchSuppliersByPayment({
+      selectedItems: state.selectedItems,
+      catalog,
+      clientCashPercent: cashPct,
+      estimatedRevenue: state.contractTotal,
     });
 
-    const solarKwp = solarWatts / 1000;
-    const totalCost = cashOnlyCost + deferredCost;
-    const netProfit = (Number(state.contractTotal) || 0) - totalCost;
-    return { inverterKw, solarKwp, windKw, cashOnlyCost, deferredCost, totalCost, netProfit };
-  }, [state.selectedItems, state.contractTotal, catalog]);
+    const nextPricing = calculateContractPricingSummary({
+      selectedItems: matchedItems,
+      catalog,
+      appendix2Items: appendix2Lines,
+      includeAppendix2Cost: showAppendix2InPrint && !hasBundleMountInApp1,
+      laborCost: state.contractType === 'turnkey' ? state.laborCost ?? 0 : 0,
+      targetMarginPercent: state.targetMarginPercent ?? 18,
+      taxMode: state.taxMode,
+      clientCashPercent: cashPct,
+      installmentsCount: checks,
+      currentContractTotal: applySuggestedTotal ? undefined : state.contractTotal,
+    });
+
+    const finalTotal = applySuggestedTotal
+      ? nextPricing.suggestedContractTotal
+      : state.contractTotal || nextPricing.suggestedContractTotal;
+    const cashAmt = Math.round((finalTotal * cashPct) / 100);
+    const checksAmt = Math.max(0, finalTotal - cashAmt);
+
+    setState((prev) => ({
+      ...prev,
+      selectedItems: matchedItems,
+      clientCashPercent: cashPct,
+      installmentsCount: checks,
+      contractTotal: finalTotal,
+      downPayment: cashAmt,
+      paymentNotes: buildPaymentNotesFromSplit({
+        cashPercent: cashPct,
+        cashAmount: cashAmt,
+        checksAmount: checksAmt,
+        installmentsCount: checks,
+        currencySymbol: sym,
+      }),
+    }));
+
+    showNotice(
+      applySuggestedTotal
+        ? `تم تسعير العقد من الموردين (${finalTotal.toLocaleString()} ${sym}) وتوزيع ${cashPct}% كاش و${100 - cashPct}% شيكات.`
+        : `تمت مطابقة الموردين (${cashMatchedCount} كاش / ${chequeMatchedCount} شيكات) حسب نسبة دفع الزبون (${cashPct}% كاش).`
+    );
+  };
 
   const handleQuickAddItem = () => {
     if (!quickEqId) return;
@@ -1592,6 +1812,62 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     );
   };
 
+  const renderAppendix2Table = () => (
+    <>
+      <div className="grid grid-cols-3 gap-2 bg-slate-50 border border-[#94a3b8] rounded-lg p-2.5 mb-3 text-center text-[0.76rem]">
+        <div>
+          <div className="text-[0.68rem] text-[#475569] font-bold">عدد الألواح المعتمدة</div>
+          <div className="text-[0.9rem] font-black text-[#06294e]">{systemCounts.panelCount} لوح شمسي</div>
+        </div>
+        <div>
+          <div className="text-[0.68rem] text-[#475569] font-bold">طبيعة ومكان التثبيت</div>
+          <div className="text-[0.86rem] font-black text-[#06294e]">
+            {MOUNTING_SURFACE_META[effectiveSurface].shortLabel}
+          </div>
+        </div>
+        <div>
+          <div className="text-[0.68rem] text-[#475569] font-bold">مسافة الكوابل التقديرية</div>
+          <div className="text-[0.9rem] font-black text-[#f37021]">~{state.cableDistanceMeters ?? 20} متر</div>
+        </div>
+      </div>
+
+      <table className="w-full border-collapse mb-3 text-[0.75rem] bg-white/95">
+        <thead>
+          <tr>
+            <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold w-[5%]">#</th>
+            <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold w-[19%]">التصنيف</th>
+            <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold">
+              البيان والمواصفات (حديد / كوابل / إكسسوارات)
+            </th>
+            <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold w-[13%]">الوحدة</th>
+            <th className="border border-[#94a3b8] p-1 bg-slate-100 text-[#06294e] font-extrabold w-[11%]">الكمية التقديرية</th>
+          </tr>
+        </thead>
+        <tbody>
+          {appendix2Lines.map((acc, idx) => (
+            <tr key={acc.id}>
+              <td className="border border-[#94a3b8] p-1 text-center font-extrabold">{idx + 1}</td>
+              <td className="border border-[#94a3b8] p-1 text-center font-bold text-[#06294e]">{acc.category}</td>
+              <td className="border border-[#94a3b8] p-1 font-semibold">
+                {acc.name}
+                {acc.notes ? <span className="text-[0.68rem] text-slate-500 block">{acc.notes}</span> : null}
+              </td>
+              <td className="border border-[#94a3b8] p-1 text-center">{acc.unit}</td>
+              <td className="border border-[#94a3b8] p-1 text-center font-black text-[#06294e]">{acc.qty}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <div className="border border-[#94a3b8] rounded-lg p-2 bg-[#fff5ee]/80 text-[0.73rem] text-[#334155] mb-3">
+        <strong>ملاحظة فنية:</strong> الكميات أعلاه محسوبة هندسياً بصورة تقريبية بناءً على عدد الألواح (
+        <strong>{systemCounts.panelCount}</strong> لوح) ونوع التثبيت (
+        <strong>{MOUNTING_SURFACE_META[effectiveSurface].shortLabel}</strong>)، وتخضع التعديلات الطفيفة في الموقع الفعلي
+        للمسار الهندسي المعتمد دون المساس بالسلامة والمتانة الإنشائية.
+      </div>
+    </>
+  );
+
   const renderSignatures = (firstTitle: string, secondTitle: string) => {
     const m0 = settings.managers[0] || COMPANY_INFO.managers[0];
     const m1 = settings.managers[1] || COMPANY_INFO.managers[1];
@@ -1829,7 +2105,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
 
     if (state.contractType === 'turnkey') {
-      const totalPages = 4;
+      const totalPages = showAppendix2InPrint ? 5 : 4;
       const freeMonths = Math.max(1, Number(state.freeMaintMonths ?? 6));
       const instStartRef = state.installationDate || state.contractDate;
       const estAnnualFee = Number(state.annualMaintFee) || 1800;
@@ -1851,7 +2127,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               {renderPartiesTable('الطرف الأول / المقاول المنفذ', 'الطرف الثاني / صاحب العمل')}
               {renderClauseBlock(
                 'المادة (1): التمهيد والملاحق',
-                'تعتبر المقدمة أعلاه وملحق رقم (1) والمخططات الهندسية ومحضر التشغيل والاستلام الفعلي جزءاً لا يتجزأ من هذا العقد ويقرأ ويفسر كوحدة واحدة.'
+                showAppendix2InPrint
+                  ? 'تعتبر المقدمة أعلاه وملحق رقم (1) وملحق رقم (2) الخاص بالهياكل والإكسسوارات والمخططات الهندسية ومحضر التشغيل الفعلي جزءاً لا يتجزأ من هذا العقد ويقرأ ويفسر كوحدة واحدة.'
+                  : 'تعتبر المقدمة أعلاه وملحق رقم (1) والمخططات الهندسية ومحضر التشغيل والاستلام الفعلي جزءاً لا يتجزأ من هذا العقد ويقرأ ويفسر كوحدة واحدة.'
               )}
               {renderClauseBlock(
                 'المادة (2): نطاق الأعمال والقدرة الفنية',
@@ -1962,6 +2240,22 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             </div>
             {renderPageFooter(4, totalPages, copyLabel)}
           </div>
+
+          {/* Page 5: Appendix 2 (Steel & Accessories Detailed Estimate) */}
+          {showAppendix2InPrint && (
+            <div className="contract-a4-page">
+              {renderPageWatermark()}
+              <div className="relative z-10 flex-1">
+                {renderPageHeader(copyLabel)}
+                {renderDocTitleBar('ملحق رقم (2) — كشف الحديد والهياكل والكوابل والإكسسوارات التقديرية', [
+                  `تابع للعقد: ${state.contractNumber}`,
+                ])}
+                {renderAppendix2Table()}
+                {renderSignatures('الطرف الأول', 'الطرف الثاني')}
+              </div>
+              {renderPageFooter(5, totalPages, copyLabel)}
+            </div>
+          )}
         </React.Fragment>
       );
     }
@@ -2917,23 +3211,110 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 );
               })()}
 
-              {/* 3. Capacities & Total Pricing */}
-              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60">
-                <h3 className="text-sm font-extrabold text-amber-400 border-b border-slate-800 pb-1.5 mb-2.5">
-                  3. القدرات الفنية والقيمة الإجمالية
+              {/* 3. Capacities, Supplier-Based Pricing & Payment Split */}
+              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60 space-y-3">
+                <h3 className="text-sm font-extrabold text-amber-400 border-b border-slate-800 pb-1.5">
+                  3. القدرات والتسعير من الموردين وتوزيع الدفع
                 </h3>
-                <div className="grid grid-cols-3 gap-2 mb-3">
+                <div className="grid grid-cols-3 gap-2">
                   <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
                     <div className="text-sm font-extrabold text-amber-400 font-mono">{metrics.inverterKw.toFixed(1)} kW</div>
                     <div className="text-[10px] font-semibold text-slate-400">قدرة العاكس</div>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
                     <div className="text-sm font-extrabold text-sky-400 font-mono">{metrics.solarKwp.toFixed(2)} kWp</div>
-                    <div className="text-[10px] font-semibold text-slate-400">قدرة الألواح</div>
+                    <div className="text-[10px] font-semibold text-slate-400">الألواح ({systemCounts.panelCount})</div>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
                     <div className="text-sm font-extrabold text-emerald-400 font-mono">{metrics.windKw.toFixed(1)} kW</div>
                     <div className="text-[10px] font-semibold text-slate-400">طاقة الرياح</div>
+                  </div>
+                </div>
+
+                {/* Client Payment Mode (Cash % vs Checks %) -> Auto-match Suppliers */}
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-emerald-300 flex items-center gap-1 text-[11px]">
+                      <Coins className="w-3.5 h-3.5" />
+                      دفع الزبون (كاش % / شيكات %)
+                    </span>
+                    <span className="font-mono font-bold text-[11px] text-amber-300">
+                      كاش {state.clientCashPercent ?? 50}% • شيكات {100 - (state.clientCashPercent ?? 50)}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 text-[10px] font-bold">
+                    {[
+                      { pct: 100, label: '100% كاش' },
+                      { pct: 50, label: '50 / 50' },
+                      { pct: 30, label: '30% كاش' },
+                      { pct: 0, label: '100% شيكات' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.pct}
+                        type="button"
+                        onClick={() => handleMatchSuppliersAndPrice(opt.pct, false)}
+                        className={`py-1 px-1.5 rounded-lg border transition ${
+                          (state.clientCashPercent ?? 50) === opt.pct
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                            : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">نسبة الكاش %</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={state.clientCashPercent ?? 50}
+                        onChange={(e) => updateField('clientCashPercent', Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
+                        className="w-full px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-emerald-300 font-mono text-center"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-0.5">هامش الربح %</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={state.targetMarginPercent ?? 18}
+                        onChange={(e) => updateField('targetMarginPercent', Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-amber-300 font-mono text-center"
+                      />
+                    </div>
+                  </div>
+                  {state.contractType === 'turnkey' && (
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-300">أجور التركيب والنقل التقديرية:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={state.laborCost ?? 0}
+                        onChange={(e) => updateField('laborCost', Math.max(0, Number(e.target.value) || 0))}
+                        className="w-24 px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono text-center"
+                      />
+                    </div>
+                  )}
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleMatchSuppliersAndPrice(state.clientCashPercent ?? 50, false)}
+                      className="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold flex items-center justify-center gap-1"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      مطابقة الموردين
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMatchSuppliersAndPrice(state.clientCashPercent ?? 50, true)}
+                      className="flex-1 py-1.5 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black"
+                    >
+                      اعتماد ({formatMoney(pricingSummary.suggestedContractTotal)})
+                    </button>
                   </div>
                 </div>
 
@@ -2961,7 +3342,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-300 mb-1">الدفعة الأولى</label>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">الدفعة الأولى (كاش)</label>
                     <input
                       type="number"
                       value={state.downPayment}
@@ -2970,7 +3351,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-300 mb-1">عدد الأقساط</label>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">عدد الأقساط / الشيكات</label>
                     <input
                       type="number"
                       min={0}
@@ -2979,6 +3360,17 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
                     />
                   </div>
+                  {state.installmentsCount > 0 && (
+                    <div className="col-span-2 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-[11px]">
+                      <span className="text-slate-400">قيمة كل شيك / قسط ({state.installmentsCount}):</span>
+                      <strong className="font-mono text-amber-300">
+                        {formatMoney(
+                          Math.max(0, (Number(state.contractTotal) || 0) - (Number(state.downPayment) || 0)) /
+                            state.installmentsCount
+                        )}
+                      </strong>
+                    </div>
+                  )}
                   <div className="col-span-2">
                     <label className="block text-[11px] font-bold text-slate-300 mb-1">آلية السداد وتواريخ الاستحقاق</label>
                     <input
@@ -3026,8 +3418,122 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 </div>
               </div>
 
-              {/* Internal Confidential Profit & Supplier Liquidity Box (Collapsible) */}
-              <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl p-3 text-xs">
+              {/* 3B. Steel & Accessories Calculator (Appendix 2) */}
+              {state.contractType !== 'supply' && (
+                <div className="border border-sky-500/35 rounded-xl p-3.5 bg-sky-500/5 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 border-b border-sky-500/20 pb-1.5">
+                    <h3 className="text-sm font-extrabold text-sky-300 flex items-center gap-1.5">
+                      <Wrench className="w-4 h-4" />
+                      حساب الحديد والإكسسوارات (ملحق 2)
+                    </h3>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showAppendix2InPrint}
+                        onChange={(e) => updateField('includeAppendix2', e.target.checked)}
+                        className="accent-sky-400"
+                      />
+                      طباعة ملحق 2
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-300 mb-1">مكان تثبيت الألواح</label>
+                      <select
+                        value={effectiveSurface}
+                        onChange={(e) =>
+                          handleRecalcSteelAndAccessories(e.target.value as ContractMountingSurface)
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px]"
+                      >
+                        <option value="concrete_roof">سطح باطون مسلح</option>
+                        <option value="metal_roof">سقف صاج / زينكو</option>
+                        <option value="tile_roof">سقف قرميد</option>
+                        <option value="ground">تركيب أرضي</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-300 mb-1">مسافة الكوابل (متر)</label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={200}
+                        value={state.cableDistanceMeters ?? 20}
+                        onChange={(e) =>
+                          handleRecalcSteelAndAccessories(effectiveSurface, Math.max(5, Number(e.target.value) || 20))
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-sky-300 font-mono text-center text-[11px]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                    <span className="text-[11px] text-slate-300">
+                      لـ <strong>{systemCounts.panelCount}</strong> لوح ({appendix2Lines.length} بنود):{' '}
+                      <strong className="text-sky-300 font-mono">{formatMoney(pricingSummary.accessoriesTotalCost)}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRecalcSteelAndAccessories()}
+                      className="px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 text-[10px] font-bold"
+                    >
+                      إعادة الحساب
+                    </button>
+                  </div>
+
+                  {appendix2Lines.length > 0 && (
+                    <div className="space-y-1.5 max-h-[175px] overflow-y-auto pr-0.5">
+                      {appendix2Lines.map((acc) => (
+                        <div
+                          key={acc.id}
+                          className="bg-slate-950/80 border border-slate-800 rounded-lg px-2 py-1.5 flex items-center justify-between gap-1.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[10px] font-semibold text-white truncate" title={acc.name}>
+                              {acc.name}
+                            </div>
+                            <div className="text-[9px] text-slate-400">
+                              {acc.category} • {acc.unit}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <input
+                              type="number"
+                              min={0}
+                              value={acc.qty}
+                              onChange={(e) => {
+                                const qty = Math.max(0, Number(e.target.value) || 0);
+                                const nextList = appendix2Lines.map((x) => (x.id === acc.id ? { ...x, qty } : x));
+                                updateField('appendix2Items', nextList);
+                              }}
+                              className="w-11 px-1 py-0.5 rounded border border-slate-700 bg-slate-900 text-white text-center font-mono text-[10px]"
+                              title="الكمية"
+                            />
+                            <span className="text-slate-500 text-[10px]">×</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={acc.unitCost}
+                              onChange={(e) => {
+                                const unitCost = Math.max(0, Number(e.target.value) || 0);
+                                const nextList = appendix2Lines.map((x) => (x.id === acc.id ? { ...x, unitCost } : x));
+                                updateField('appendix2Items', nextList);
+                              }}
+                              className="w-12 px-1 py-0.5 rounded border border-slate-700 bg-slate-900 text-emerald-300 text-center font-mono text-[10px]"
+                              title="تكلفة الوحدة"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Internal Confidential Profit, Liquidity & Solar Production Box */}
+              <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl p-3 text-xs space-y-2">
                 <button
                   type="button"
                   onClick={() => setShowProfitBox((v) => !v)}
@@ -3035,7 +3541,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 >
                   <span className="flex items-center gap-1.5">
                     <Lock className="w-3.5 h-3.5" />
-                    ملخص التكلفة والربحية (سري للإدارة)
+                    التكلفة والسيولة والربح (سري)
                   </span>
                   <span className="flex items-center gap-1.5 font-mono text-emerald-400">
                     {formatMoney(metrics.netProfit)}
@@ -3044,30 +3550,66 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 </button>
 
                 {showProfitBox && (
-                  <div className="mt-2 pt-2 border-t border-amber-500/20 space-y-1 text-slate-200">
+                  <div className="pt-2 border-t border-amber-500/20 space-y-1 text-slate-200">
                     <div className="flex justify-between py-0.5">
-                      <span className="text-slate-400">موردون (نقدي فقط):</span>
+                      <span className="text-slate-400">معدات (نقدي فقط):</span>
                       <strong className="font-mono text-red-300">{formatMoney(metrics.cashOnlyCost)}</strong>
                     </div>
                     <div className="flex justify-between py-0.5">
-                      <span className="text-slate-400">موردون (شيكات / آجل):</span>
+                      <span className="text-slate-400">معدات (شيكات / آجل):</span>
                       <strong className="font-mono text-sky-300">{formatMoney(metrics.deferredCost)}</strong>
                     </div>
+                    {metrics.accessoriesCost > 0 && (
+                      <div className="flex justify-between py-0.5">
+                        <span className="text-slate-400">الحديد والإكسسوارات (ملحق 2):</span>
+                        <strong className="font-mono text-sky-300">{formatMoney(metrics.accessoriesCost)}</strong>
+                      </div>
+                    )}
+                    {metrics.laborCost > 0 && (
+                      <div className="flex justify-between py-0.5">
+                        <span className="text-slate-400">أجور التركيب والنقل:</span>
+                        <strong className="font-mono text-slate-200">{formatMoney(metrics.laborCost)}</strong>
+                      </div>
+                    )}
                     <div className="flex justify-between py-0.5 border-b border-dashed border-amber-500/20 pb-1">
-                      <span className="text-slate-400">إجمالي تكلفة المعدات:</span>
+                      <span className="text-slate-400">إجمالي التكلفة الحقيقية:</span>
                       <strong className="font-mono text-white">{formatMoney(metrics.totalCost)}</strong>
                     </div>
-                    <div className="flex justify-between pt-1 font-extrabold text-emerald-400">
+                    <div className="flex justify-between pt-0.5 font-extrabold text-emerald-400">
                       <span>صافي الهامش المتوقع:</span>
                       <strong className="font-mono">{formatMoney(metrics.netProfit)}</strong>
                     </div>
+                    <div
+                      className={`mt-1.5 px-2 py-1 rounded-lg border text-[10px] font-bold flex justify-between ${
+                        pricingSummary.liquidityGap >= 0
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                          : 'bg-red-500/15 border-red-500/35 text-red-300'
+                      }`}
+                    >
+                      <span>{pricingSummary.liquidityGap >= 0 ? 'فائض سيولة الكاش:' : 'عجز سيولة الكاش:'}</span>
+                      <span className="font-mono">
+                        {pricingSummary.liquidityGap >= 0 ? '+' : ''}
+                        {formatMoney(pricingSummary.liquidityGap)}
+                      </span>
+                    </div>
+                    {systemCounts.solarKwp > 0 && (
+                      <div className="mt-1.5 px-2 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between text-[10px]">
+                        <span className="text-sky-300 flex items-center gap-1">
+                          <Sun className="w-3 h-3 text-amber-400" />
+                          إنتاج تقديري: {productionEstimate.monthlyKwh} kWh/شهر
+                        </span>
+                        <strong className="text-emerald-300 font-mono">
+                          توفير ~{formatMoney(productionEstimate.monthlySavings)}/شهر
+                        </strong>
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {settings.showPriceWarnings && (state.contractTotal < metrics.totalCost || state.contractTotal <= 0) && (
-                  <div className="mt-2 p-2 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 flex items-center gap-1.5 text-[11px] font-bold">
+                  <div className="p-2 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 flex items-center gap-1.5 text-[11px] font-bold">
                     <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>تنبيه تسعير: قيمة العقد أقل من التكلفة أو تساوي صفراً!</span>
+                    <span>تنبيه تسعير: قيمة العقد أقل من إجمالي التكلفة ({formatMoney(metrics.totalCost)})!</span>
                   </div>
                 )}
               </div>

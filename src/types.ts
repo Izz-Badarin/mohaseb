@@ -305,6 +305,22 @@ export interface JournalEntry {
 export type ContractType = 'supply' | 'turnkey' | 'maintenance';
 export type ContractCurrencyCode = 'ILS' | 'USD' | 'JOD';
 export type PowerType = 'none' | 'solar_w' | 'inverter_kw' | 'wind_kw';
+export type ContractMountingSurface =
+  | 'concrete_roof'
+  | 'metal_roof'
+  | 'tile_roof'
+  | 'ground'
+  | 'supply_only';
+
+export interface ContractAccessoryLine {
+  id: string;
+  category: 'حديد وهيكل معدني' | 'كوابل وتمديدات' | 'إكسسوارات تثبيت وحماية';
+  name: string;
+  unit: string;
+  qty: number;
+  unitCost: number;
+  notes?: string;
+}
 
 export interface ContractEquipmentSupplier {
   supplierId: string;
@@ -361,6 +377,13 @@ export interface ContractState {
   linkedInstallContract?: string;
   annualMaintFee?: number;
   isCompanionMaintenance?: boolean;
+  mountingSurface?: ContractMountingSurface;
+  cableDistanceMeters?: number;
+  clientCashPercent?: number;
+  targetMarginPercent?: number;
+  laborCost?: number;
+  includeAppendix2?: boolean;
+  appendix2Items?: ContractAccessoryLine[];
   contractTotal: number;
   taxMode: 'inclusive' | 'exclusive';
   downPayment: number;
@@ -386,11 +409,14 @@ export interface ContractWizardTemplate {
   batteryOption: 'none' | '16kwh' | '32kwh' | '48kwh';
   includeWind: boolean;
   includeProtectionAndMounting: boolean;
-  mountingSurface: 'concrete_roof' | 'metal_roof' | 'ground' | 'supply_only';
+  mountingSurface: ContractMountingSurface;
   priorityNeed: 'bill_saving' | 'backup_power' | 'off_grid' | 'agricultural_pump';
   currency: ContractCurrencyCode;
   taxMode: 'inclusive' | 'exclusive';
   downPaymentPercent: number;
+  clientCashPercent?: number;
+  targetMarginPercent?: number;
+  cableDistanceMeters?: number;
   installmentsCount: number;
   executionDays: number;
   warrantyYears: number;

@@ -6,15 +6,12 @@ export type ActiveTab = 'dashboard' | 'contracts' | 'projects' | 'inventory' | '
 
 interface SidebarProps {
   activeTab: ActiveTab;
-  contractsSubTab?: string;
   setActiveTab: (tab: ActiveTab) => void;
   lowStockCount: number;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ activeTab, contractsSubTab, setActiveTab, lowStockCount }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, lowStockCount }) => {
   const { isCloudActive, profile } = useAuth();
-  const effectiveActiveTab: ActiveTab =
-    activeTab === 'contracts' && contractsSubTab === 'suppliers' ? 'suppliers' : activeTab;
 
   const menuItems: { id: ActiveTab; label: string; icon: React.FC<{ className?: string }>; badge?: number }[] = [
     { id: 'dashboard', label: 'لوحة القيادة الرئيسية', icon: LayoutDashboard },
@@ -39,7 +36,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, contractsSubTab, se
         </div>
         {menuItems.map((item) => {
           const Icon = item.icon;
-          const isActive = effectiveActiveTab === item.id;
+          const isActive = activeTab === item.id;
           return (
             <button
               key={item.id}

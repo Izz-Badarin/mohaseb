@@ -145,6 +145,12 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
   const [isAddGoodModalOpen, setIsAddGoodModalOpen] = useState(false);
   const [isOpModalOpen, setIsOpModalOpen] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const showNotice = (msg: string) => {
+    setStatusNotice(msg);
+    setTimeout(() => setStatusNotice(null), 4000);
+  };
 
   const sym = CONTRACT_CURRENCY_META[currency]?.symbol || currencySymbol;
 
@@ -455,6 +461,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
         days,
       };
       onUpdateSupplier(updatedSup, updatedDir);
+      showNotice(`تم تحديث بيانات المورد "${company}" بنجاح.`);
     } else {
       const newId = `sup-${Date.now()}`;
       const newSup: Supplier = {
@@ -480,6 +487,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
         days,
       };
       onAddSupplier(newSup, newDir);
+      showNotice(`تمت إضافة المورد "${company}" بنجاح.`);
     }
     setIsSupModalOpen(false);
   };
@@ -521,6 +529,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
       days: goodForm.term === 'cash' ? 0 : Math.max(0, Number(goodForm.days) || 0),
     });
     setIsAddGoodModalOpen(false);
+    showNotice('تم حفظ البضاعة وربطها بالمورد بنجاح.');
   };
 
   // Open Purchase / Payment / Return Modal
@@ -688,6 +697,13 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
     }
 
     setIsOpModalOpen(false);
+    showNotice(
+      opForm.type === 'purchase'
+        ? 'تم اعتماد فاتورة الشراء وتحديث حساب المورد والمستودع بنجاح.'
+        : opForm.type === 'payment'
+          ? 'تم تسجيل الدفعة المالية وتحديث رصيد المورد بنجاح.'
+          : 'تم تسجيل مرتجع البضاعة وتحديث الرصيد بنجاح.'
+    );
   };
 
   const handleExportMasterPurchasesCsv = () => {
@@ -756,6 +772,18 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {statusNotice && (
+        <div className="no-print bg-emerald-950/85 border border-emerald-500/40 text-emerald-200 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between">
+          <span className="flex items-center gap-2">
+            <Check className="w-4 h-4 text-emerald-400" />
+            {statusNotice}
+          </span>
+          <button type="button" onClick={() => setStatusNotice(null)} className="text-emerald-300 hover:text-white">
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Main Content (Hidden during Statement print when statement modal is open) */}
       <div className={`space-y-5 ${selectedSupplier ? 'no-print' : ''}`}>
         {/* Header & Primary Actions */}
@@ -1958,7 +1986,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                         className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-2 text-white"
                       >
                         <option value="warehouse">من المستودع</option>
-                        <option value="catalog">من كتالوج العقود</option>
+                        <option value="catalog">من كتالوج المعدات والأسعار</option>
                         <option value="custom">صنف / بند حر</option>
                       </select>
                     </div>

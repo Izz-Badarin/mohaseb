@@ -15,9 +15,10 @@ import {
   LogIn,
   LogOut,
   Loader2,
+  Truck,
 } from 'lucide-react';
 import { RawafidLogo } from './RawafidLogo';
-import { Product, Client, Project, Invoice, MaintenanceTicket, CheckRecord, UserRole } from '../types';
+import { Product, Client, Project, Invoice, MaintenanceTicket, CheckRecord, Supplier, UserRole } from '../types';
 import { ActiveTab } from './Sidebar';
 import { NotificationCenter } from './NotificationCenter';
 import { useAppSettings } from '../contexts/SettingsContext';
@@ -40,7 +41,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
 
 interface SearchResultItem {
   id: string;
-  category: 'product' | 'client' | 'project' | 'invoice';
+  category: 'product' | 'client' | 'project' | 'invoice' | 'supplier';
   categoryLabel: string;
   title: string;
   subtitle: string;
@@ -53,6 +54,7 @@ interface NavbarProps {
   onThemeChange: (theme: string) => void;
   products: Product[];
   clients: Client[];
+  suppliers?: Supplier[];
   projects: Project[];
   invoices: Invoice[];
   tickets: MaintenanceTicket[];
@@ -73,6 +75,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onThemeChange,
   products,
   clients,
+  suppliers = [],
   projects,
   invoices,
   tickets,
@@ -218,8 +221,28 @@ export const Navbar: React.FC<NavbarProps> = ({
       }
     });
 
+    // 5. Suppliers
+    suppliers.forEach((sup) => {
+      const match =
+        (sup.companyName || '').toLowerCase().includes(q) ||
+        sup.name.toLowerCase().includes(q) ||
+        sup.contactPerson.toLowerCase().includes(q) ||
+        sup.phone.toLowerCase().includes(q);
+      if (match) {
+        results.push({
+          id: `sup-${sup.id}`,
+          category: 'supplier',
+          categoryLabel: 'الموردين والمشتريات',
+          title: sup.companyName || sup.name,
+          subtitle: `المسؤول: ${sup.contactPerson} • ${sup.phone || sup.country}`,
+          badge: sup.balance > 0 ? `مستحق: ${formatMoney(sup.balance)}` : 'خالص',
+          tab: 'suppliers',
+        });
+      }
+    });
+
     return results.slice(0, 16);
-  }, [query, products, clients, projects, invoices, formatMoney]);
+  }, [query, products, clients, suppliers, projects, invoices, formatMoney]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -266,6 +289,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         return <FolderKanban className="w-4 h-4 text-sky-400 shrink-0" />;
       case 'invoice':
         return <FileText className="w-4 h-4 text-purple-400 shrink-0" />;
+      case 'supplier':
+        return <Truck className="w-4 h-4 text-teal-400 shrink-0" />;
     }
   };
 

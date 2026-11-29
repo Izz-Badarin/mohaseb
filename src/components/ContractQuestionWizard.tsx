@@ -1,8 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import {
   Client,
+  ContractAccessoryLine,
   ContractCurrencyCode,
   ContractEquipmentItem,
+  ContractMountingSurface,
   ContractSelectedItem,
   ContractState,
   ContractSupplierDirectoryItem,
@@ -10,6 +12,16 @@ import {
   ContractWizardTemplate,
 } from '../types';
 import { CONTRACT_CURRENCY_META } from '../mockData';
+import {
+  buildPaymentNotesFromSplit,
+  calculateContractPricingSummary,
+  calculateSteelAndAccessories,
+  estimateLaborCost,
+  estimateSolarProduction,
+  extractPanelAndSystemCounts,
+  matchSuppliersByPayment,
+  MOUNTING_SURFACE_META,
+} from '../utils/contractCalculator';
 import {
   Sparkles,
   UserCheck,
@@ -34,6 +46,10 @@ import {
   Target,
   Layers,
   AlertTriangle,
+  Wrench,
+  Coins,
+  Sun,
+  RefreshCw,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 
@@ -51,7 +67,7 @@ interface ContractQuestionWizardProps {
 
 type SiteCategory = 'residential' | 'commercial' | 'industrial' | 'agricultural';
 type BatteryOption = 'none' | '16kwh' | '32kwh' | '48kwh';
-type MountingSurface = 'concrete_roof' | 'metal_roof' | 'ground' | 'supply_only';
+type MountingSurface = ContractMountingSurface;
 type PriorityNeed = 'bill_saving' | 'backup_power' | 'off_grid' | 'agricultural_pump';
 
 const PRIORITY_NEED_LABELS: Record<PriorityNeed, string> = {
@@ -62,10 +78,11 @@ const PRIORITY_NEED_LABELS: Record<PriorityNeed, string> = {
 };
 
 const MOUNTING_SURFACE_LABELS: Record<MountingSurface, string> = {
-  concrete_roof: 'سطح باطون مسلح',
-  metal_roof: 'سقف صاج / بركس / قرميد',
-  ground: 'تركيب أرضي (هياكل حديدية)',
-  supply_only: 'توريد معدات بدون تركيب',
+  concrete_roof: MOUNTING_SURFACE_META.concrete_roof.label,
+  metal_roof: MOUNTING_SURFACE_META.metal_roof.label,
+  tile_roof: MOUNTING_SURFACE_META.tile_roof.label,
+  ground: MOUNTING_SURFACE_META.ground.label,
+  supply_only: MOUNTING_SURFACE_META.supply_only.label,
 };
 
 const SITE_LABELS: Record<SiteCategory, string> = {
@@ -129,6 +146,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
   const [mountingSurface, setMountingSurface] = useState<MountingSurface>('concrete_roof');
   const [targetKw, setTargetKw] = useState<number>(12);
   const [phaseType, setPhaseType] = useState<'1p' | '3p'>('3p');
+  const [cableDistanceMeters, setCableDistanceMeters] = useState<number>(20);
 
   // Card 3: Storage, Wind, Protection & Maintenance
   const [batteryOption, setBatteryOption] = useState<BatteryOption>('32kwh');
@@ -139,22 +157,27 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
   const [freeMaintMonths, setFreeMaintMonths] = useState<number>(6);
   const [linkedInstallContract, setLinkedInstallContract] = useState<string>('');
 
-  // Card 4: Auto-built Items
+  // Card 4: Auto-built Items + Detailed Steel/Accessories Appendix 2
   const [selectedItems, setSelectedItems] = useState<ContractSelectedItem[]>([]);
+  const [appendix2Items, setAppendix2Items] = useState<ContractAccessoryLine[]>([]);
+  const [includeAppendix2, setIncludeAppendix2] = useState<boolean>(true);
   const [hasBuiltDraft, setHasBuiltDraft] = useState<boolean>(false);
   const [extraEqId, setExtraEqId] = useState<string>(catalog[0]?.id || '');
 
-  // Card 5: Pricing, Terms & Template Saving
+  // Card 5: Payment Split (Cash % vs Checks %), Supplier-based Pricing & Margin
   const [currency, setCurrency] = useState<ContractCurrencyCode>(settings.officialCurrency);
   const [taxMode, setTaxMode] = useState<'inclusive' | 'exclusive'>('inclusive');
+  const [clientCashPercent, setClientCashPercent] = useState<number>(50);
+  const [targetMarginPercent, setTargetMarginPercent] = useState<number>(18);
+  const [laborCost, setLaborCost] = useState<number>(2800);
   const [contractTotal, setContractTotal] = useState<number>(38500);
-  const [downPayment, setDownPayment] = useState<number>(20000);
+  const [downPayment, setDownPayment] = useState<number>(19250);
   const [installmentsCount, setInstallmentsCount] = useState<number>(3);
   const [copies, setCopies] = useState<number>(2);
   const [executionDays, setExecutionDays] = useState<number>(10);
   const [warrantyYears, setWarrantyYears] = useState<number>(5);
   const [paymentNotes, setPaymentNotes] = useState<string>(
-    'دفعة أولى نقداً عند التوقيع، والباقي بموجب شيكات بنكية شهرية متتالية'
+    'دفعة كاش 50% عند التوقيع، والباقي 50% بموجب 3 شيكات بنكية شهرية متتالية'
   );
   const [customTerms, setCustomTerms] = useState<string>(
     'شامل التمديدات والكوابل حتى لوحة القواطع الرئيسية وتفعيل تطبيق المراقبة الذكي عبر Wi-Fi.'
@@ -175,15 +198,100 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     return dir.companyName || dir.name || fallbackName;
   };
 
-  const calculatePriceFromItems = (items: ContractSelectedItem[]) => {
-    let estimatedCost = 0;
-    items.forEach((item) => {
-      const eq = catalog.find((c) => c.id === item.eqId);
-      const sup = eq?.suppliers.find((s) => s.supplierId === item.supplierId) || eq?.suppliers[0];
-      if (sup) estimatedCost += (Number(sup.cost) || 0) * item.qty;
+  const sym = CONTRACT_CURRENCY_META[currency].symbol;
+
+  const recalculateAppendix2AndPricing = (params: {
+    items: ContractSelectedItem[];
+    cashPct?: number;
+    marginPct?: number;
+    customSurface?: MountingSurface;
+    customDist?: number;
+    preservePrice?: boolean;
+    customTaxMode?: 'inclusive' | 'exclusive';
+    customChecksCount?: number;
+    customContractType?: ContractType;
+  }) => {
+    const activeSurface = params.customSurface ?? mountingSurface;
+    const activeDist = params.customDist ?? cableDistanceMeters;
+    const activeCashPct = params.cashPct ?? clientCashPercent;
+    const activeMargin = params.marginPct ?? targetMarginPercent;
+    const activeTax = params.customTaxMode ?? taxMode;
+    const activeChecks = params.customChecksCount ?? installmentsCount;
+    const activeType = params.customContractType ?? contractType;
+
+    // 1. Match suppliers according to client cash vs checks percentage
+    const { matchedItems } = matchSuppliersByPayment({
+      selectedItems: params.items,
+      catalog,
+      clientCashPercent: activeCashPct,
     });
-    const suggestedSelling = Math.round((estimatedCost * 1.25) / 100) * 100;
-    return suggestedSelling > 0 ? suggestedSelling : 15000;
+
+    const counts = extractPanelAndSystemCounts(matchedItems, catalog);
+
+    // 2. Calculate detailed steel & accessories (Appendix 2) for installation contracts
+    const showApp2 = activeType === 'turnkey' && activeSurface !== 'supply_only';
+    const nextAppendix2 = showApp2
+      ? calculateSteelAndAccessories({
+          panelCount: counts.panelCount,
+          inverterKw: counts.inverterKw,
+          windKw: counts.windKw,
+          batteryCount: counts.batteryCount,
+          mountingSurface: activeSurface,
+          cableDistanceMeters: activeDist,
+          currency,
+          ilsPerUsd: settings.ilsPerUsd,
+          ilsPerJod: settings.ilsPerJod,
+        })
+      : [];
+
+    // 3. Estimate installation labor cost (0 for supply/maintenance)
+    const nextLabor = estimateLaborCost({
+      panelCount: counts.panelCount,
+      inverterKw: counts.inverterKw,
+      batteryCount: counts.batteryCount,
+      windKw: counts.windKw,
+      mountingSurface: activeSurface,
+      contractType: activeType,
+      currency,
+      ilsPerUsd: settings.ilsPerUsd,
+      ilsPerJod: settings.ilsPerJod,
+    });
+
+    setSelectedItems(matchedItems);
+    setAppendix2Items(nextAppendix2);
+    setIncludeAppendix2(showApp2);
+    setLaborCost(nextLabor);
+    setHasBuiltDraft(true);
+
+    if (!params.preservePrice) {
+      const hasBundleMount = matchedItems.some((i) => i.eqId === 'eq-mount-struct');
+      const pricing = calculateContractPricingSummary({
+        selectedItems: matchedItems,
+        catalog,
+        appendix2Items: nextAppendix2,
+        includeAppendix2Cost: showApp2 && !hasBundleMount,
+        laborCost: nextLabor,
+        targetMarginPercent: activeMargin,
+        taxMode: activeTax,
+        clientCashPercent: activeCashPct,
+        installmentsCount: activeChecks,
+      });
+
+      const finalTotal = pricing.suggestedContractTotal > 0 ? pricing.suggestedContractTotal : 15000;
+      const cashAmt = Math.round((finalTotal * activeCashPct) / 100);
+      const checksAmt = Math.max(0, finalTotal - cashAmt);
+      setContractTotal(finalTotal);
+      setDownPayment(cashAmt);
+      setPaymentNotes(
+        buildPaymentNotesFromSplit({
+          cashPercent: activeCashPct,
+          cashAmount: cashAmt,
+          checksAmount: checksAmt,
+          installmentsCount: activeChecks,
+          currencySymbol: sym,
+        })
+      );
+    }
   };
 
   // Auto-build system equipment from answers in Cards 1-3
@@ -251,13 +359,9 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       }
     }
 
-    // 5. Protection & Mounting (no mounting structures for supply-only contracts)
+    // 5. Protection breakers (detailed steel & cables are automatically placed in Appendix 2 for turnkey!)
     if (includeProtectionAndMounting) {
-      const protItems = catalog.filter(
-        (c) =>
-          c.category.includes('قواطع') ||
-          (contractType !== 'supply' && mountingSurface !== 'supply_only' && c.category.includes('هياكل'))
-      );
+      const protItems = catalog.filter((c) => c.category.includes('قواطع'));
       protItems.forEach((pItem) => {
         built.push({
           eqId: pItem.id,
@@ -267,18 +371,15 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       });
     }
 
-    setSelectedItems(built);
-    setHasBuiltDraft(true);
-
-    if (!preservePrice) {
-      const finalTotal = calculatePriceFromItems(built);
-      setContractTotal(finalTotal);
-      setDownPayment(Math.round((finalTotal * 0.5) / 100) * 100);
-    }
+    recalculateAppendix2AndPricing({ items: built, preservePrice });
   };
 
   // Apply a saved template to the wizard
   const handleApplyTemplate = (tpl: ContractWizardTemplate) => {
+    const nextCashPct = tpl.clientCashPercent ?? tpl.downPaymentPercent ?? 50;
+    const nextMargin = tpl.targetMarginPercent ?? 18;
+    const nextDist = tpl.cableDistanceMeters ?? 20;
+
     setContractType(tpl.contractType);
     setSiteType(tpl.siteType);
     setTargetKw(tpl.targetKw);
@@ -290,6 +391,9 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     setPriorityNeed(tpl.priorityNeed);
     setCurrency(tpl.currency);
     setTaxMode(tpl.taxMode);
+    setClientCashPercent(nextCashPct);
+    setTargetMarginPercent(nextMargin);
+    setCableDistanceMeters(nextDist);
     setInstallmentsCount(tpl.installmentsCount);
     setExecutionDays(tpl.executionDays);
     setWarrantyYears(tpl.warrantyYears);
@@ -300,16 +404,21 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     if (tpl.selectedItems && tpl.selectedItems.length > 0) {
       const validItems = tpl.selectedItems.filter((it) => catalog.some((c) => c.id === it.eqId));
       if (validItems.length > 0) {
-        setSelectedItems(validItems);
-        setHasBuiltDraft(true);
-        const finalTotal = calculatePriceFromItems(validItems);
-        setContractTotal(finalTotal);
-        setDownPayment(Math.round(((finalTotal * (tpl.downPaymentPercent || 50)) / 100) / 100) * 100);
+        recalculateAppendix2AndPricing({
+          items: validItems,
+          cashPct: nextCashPct,
+          marginPct: nextMargin,
+          customSurface: tpl.mountingSurface,
+          customDist: nextDist,
+          customTaxMode: tpl.taxMode,
+          customChecksCount: tpl.installmentsCount,
+          customContractType: tpl.contractType,
+        });
       } else {
         autoGenerateSystem(false);
       }
     } else {
-      autoGenerateSystem(false);
+      setTimeout(() => autoGenerateSystem(false), 0);
     }
 
     setTemplateFeedback(`تم تطبيق القالب "${tpl.name}" بنجاح — أدخل بيانات الزبون أو راجع الخطوات.`);
@@ -325,7 +434,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     }
 
     const downPct =
-      contractTotal > 0 ? Math.min(100, Math.max(0, Math.round((downPayment / contractTotal) * 100))) : 50;
+      contractTotal > 0 ? Math.min(100, Math.max(0, Math.round((downPayment / contractTotal) * 100))) : clientCashPercent;
 
     const newTemplate: ContractWizardTemplate = {
       id: `tpl-${Date.now()}`,
@@ -349,6 +458,9 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       currency,
       taxMode,
       downPaymentPercent: downPct,
+      clientCashPercent,
+      targetMarginPercent,
+      cableDistanceMeters,
       installmentsCount,
       executionDays,
       warrantyYears,
@@ -365,41 +477,94 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     setTimeout(() => setTemplateFeedback(null), 4500);
   };
 
-  const costMetrics = useMemo(() => {
-    let cashCost = 0;
-    let chequeOrCreditCost = 0;
-    let inverterKw = 0;
-    let solarWatts = 0;
-    let windKw = 0;
+  const systemCounts = useMemo(
+    () => extractPanelAndSystemCounts(selectedItems, catalog),
+    [selectedItems, catalog]
+  );
 
-    selectedItems.forEach((item) => {
-      const eq = catalog.find((c) => c.id === item.eqId);
-      if (!eq) return;
-      const qty = Number(item.qty) || 0;
-      if (eq.powerType === 'inverter_kw') inverterKw += (Number(eq.power) || 0) * qty;
-      if (eq.powerType === 'solar_w') solarWatts += (Number(eq.power) || 0) * qty;
-      if (eq.powerType === 'wind_kw') windKw += (Number(eq.power) || 0) * qty;
+  const hasBundleMount = useMemo(
+    () => selectedItems.some((i) => i.eqId === 'eq-mount-struct'),
+    [selectedItems]
+  );
 
-      const sup = eq.suppliers.find((s) => s.supplierId === item.supplierId) || eq.suppliers[0];
-      if (sup) {
-        const line = (Number(sup.cost) || 0) * qty;
-        if (sup.term === 'cash') cashCost += line;
-        else chequeOrCreditCost += line;
-      }
-    });
+  const pricingSummary = useMemo(
+    () =>
+      calculateContractPricingSummary({
+        selectedItems,
+        catalog,
+        appendix2Items,
+        includeAppendix2Cost: includeAppendix2 && !hasBundleMount,
+        laborCost,
+        targetMarginPercent,
+        taxMode,
+        clientCashPercent,
+        installmentsCount,
+        currentContractTotal: contractTotal,
+      }),
+    [
+      selectedItems,
+      catalog,
+      appendix2Items,
+      includeAppendix2,
+      hasBundleMount,
+      laborCost,
+      targetMarginPercent,
+      taxMode,
+      clientCashPercent,
+      installmentsCount,
+      contractTotal,
+    ]
+  );
 
-    const totalCost = cashCost + chequeOrCreditCost;
-    const profit = (Number(contractTotal) || 0) - totalCost;
-    return {
-      cashCost,
-      chequeOrCreditCost,
-      totalCost,
-      profit,
-      inverterKw,
-      solarKwp: solarWatts / 1000,
-      windKw,
-    };
-  }, [selectedItems, catalog, contractTotal]);
+  const productionEstimate = useMemo(
+    () => estimateSolarProduction(systemCounts.solarKwp, currency, settings.ilsPerUsd, settings.ilsPerJod),
+    [systemCounts.solarKwp, currency, settings.ilsPerUsd, settings.ilsPerJod]
+  );
+
+  const handleApplyPaymentSplitAndRematch = (nextCashPct: number, nextChecks = installmentsCount) => {
+    const safePct = Math.min(100, Math.max(0, nextCashPct));
+    const safeChecks = safePct === 100 ? 0 : Math.max(1, nextChecks || 3);
+    setClientCashPercent(safePct);
+    if (safePct === 100) setInstallmentsCount(0);
+    else if (installmentsCount === 0) setInstallmentsCount(safeChecks);
+
+    if (selectedItems.length > 0) {
+      const { matchedItems } = matchSuppliersByPayment({
+        selectedItems,
+        catalog,
+        clientCashPercent: safePct,
+        estimatedRevenue: contractTotal,
+      });
+      setSelectedItems(matchedItems);
+
+      const nextPricing = calculateContractPricingSummary({
+        selectedItems: matchedItems,
+        catalog,
+        appendix2Items,
+        includeAppendix2Cost: includeAppendix2 && !hasBundleMount,
+        laborCost,
+        targetMarginPercent,
+        taxMode,
+        clientCashPercent: safePct,
+        installmentsCount: safeChecks,
+      });
+
+      const nextTotal = nextPricing.suggestedContractTotal > 0 ? nextPricing.suggestedContractTotal : contractTotal;
+      const cashAmt = Math.round((nextTotal * safePct) / 100);
+      const checksAmt = Math.max(0, nextTotal - cashAmt);
+      setContractTotal(nextTotal);
+      setDownPayment(cashAmt);
+      setPaymentNotes(
+        buildPaymentNotesFromSplit({
+          cashPercent: safePct,
+          cashAmount: cashAmt,
+          checksAmount: checksAmt,
+          installmentsCount: safeChecks,
+          currencySymbol: sym,
+        })
+      );
+    }
+  };
 
   const handleNextStep = () => {
     if (step === 3 && !hasBuiltDraft) {
@@ -450,6 +615,13 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       maintStart: paidMaintStart,
       maintEnd: paidMaintEnd,
       maintRenew: paidMaintRenew,
+      mountingSurface: contractType === 'supply' ? 'supply_only' : mountingSurface,
+      cableDistanceMeters,
+      clientCashPercent,
+      targetMarginPercent,
+      laborCost: contractType === 'turnkey' ? laborCost : 0,
+      includeAppendix2: contractType === 'turnkey' && includeAppendix2 && appendix2Items.length > 0,
+      appendix2Items: contractType === 'turnkey' ? appendix2Items : [],
       contractTotal: Number(contractTotal) || 0,
       taxMode,
       downPayment: Number(downPayment) || 0,
@@ -468,14 +640,12 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
   };
 
   const stepsMeta = [
-    { num: 1, title: 'العميل ونوع العقد' },
-    { num: 2, title: 'احتياجات العميل والموقع' },
+    { num: 1, title: 'العميل ونوع العقد والدفع' },
+    { num: 2, title: 'الموقع والتثبيت والمسافة' },
     { num: 3, title: 'البطاريات والرياح' },
-    { num: 4, title: 'بناء النظام والموردين' },
-    { num: 5, title: 'الشروط والتسعير والقالب' },
+    { num: 4, title: 'المعدات + ملحق الحديد (2)' },
+    { num: 5, title: 'التسعير من الموردين والقالب' },
   ];
-
-  const sym = CONTRACT_CURRENCY_META[currency].symbol;
 
   return (
     <div className="bg-slate-900/95 rounded-2xl border border-amber-500/30 p-5 sm:p-6 shadow-2xl space-y-6">
@@ -735,6 +905,87 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Payment Split Question Right in Step 1 */}
+            <div className="bg-emerald-500/5 border border-emerald-500/30 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
+                    <Coins className="w-4 h-4" />
+                    كيف سيدفع الزبون؟ (يحدد اختيار موردي الكاش أو الشيكات تلقائياً)
+                  </h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    إذا دفع الزبون كاش نختار له بضاعة من مورد الكاش الأقل سعراً، وإذا دفع شيكات نختار له من مورد الشيكات لتفادي عجز السيولة.
+                  </p>
+                </div>
+                <div className="text-xs font-black font-mono px-3 py-1 rounded-xl bg-slate-900 border border-slate-700 text-amber-300">
+                  كاش {clientCashPercent}% • شيكات {100 - clientCashPercent}%
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-bold">
+                {[
+                  { pct: 100, label: '100% كاش (نقداً)', sub: 'موردون كاش بأقل تكلفة' },
+                  { pct: 50, label: '50% كاش + 50% شيكات', sub: 'مواءمة ذكية للسيولة' },
+                  { pct: 30, label: '30% كاش + 70% شيكات', sub: 'أغلب المعدات من مورد شيكات' },
+                  { pct: 0, label: '100% شيكات / آجل', sub: 'موردون يقبلون الشيكات' },
+                ].map((opt) => (
+                  <button
+                    key={opt.pct}
+                    type="button"
+                    onClick={() => {
+                      setClientCashPercent(opt.pct);
+                      if (opt.pct === 100) setInstallmentsCount(0);
+                      else if (installmentsCount === 0) setInstallmentsCount(3);
+                    }}
+                    className={`p-2.5 rounded-xl border text-right transition ${
+                      clientCashPercent === opt.pct
+                        ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                        : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <div>{opt.label}</div>
+                    <div className="text-[10px] text-slate-400 font-normal mt-0.5">{opt.sub}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center text-xs pt-1">
+                <div>
+                  <label className="flex justify-between text-slate-300 font-semibold mb-1">
+                    <span>تحديد نسبة الكاش بدقة (%):</span>
+                    <span className="font-mono text-emerald-300">{clientCashPercent}% كاش / {100 - clientCashPercent}% شيكات</span>
+                  </label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={clientCashPercent}
+                    onChange={(e) => {
+                      const pct = Number(e.target.value);
+                      setClientCashPercent(pct);
+                      if (pct === 100) setInstallmentsCount(0);
+                      else if (installmentsCount === 0) setInstallmentsCount(3);
+                    }}
+                    className="w-full accent-emerald-400"
+                  />
+                </div>
+                {clientCashPercent < 100 && (
+                  <div>
+                    <label className="block text-slate-300 font-semibold mb-1">عدد الشيكات / الأقساط المتبقية:</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={36}
+                      value={installmentsCount || 3}
+                      onChange={(e) => setInstallmentsCount(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
 
@@ -852,15 +1103,30 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
               <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-4 text-xs">
                 <div className="flex items-center gap-3">
                   <Zap className="w-4 h-4 text-amber-400" />
-                  <span className="text-slate-300 font-semibold">تحديد قدرة مخصصة (kW — حر):</span>
+                  <span className="text-slate-300 font-semibold">قدرة مخصصة (kW):</span>
                   <input
                     type="number"
                     step="any"
                     value={targetKw}
                     onChange={(e) => setTargetKw(Number(e.target.value))}
-                    className="w-24 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono text-center"
+                    className="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono text-center"
                   />
                 </div>
+
+                {contractType !== 'supply' && mountingSurface !== 'supply_only' && (
+                  <div className="flex items-center gap-2">
+                    <Wrench className="w-4 h-4 text-sky-400" />
+                    <span className="text-slate-300 font-semibold">مسافة الكوابل التقريبية (متر):</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={200}
+                      value={cableDistanceMeters}
+                      onChange={(e) => setCableDistanceMeters(Math.max(5, Number(e.target.value) || 20))}
+                      className="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-sky-300 font-mono text-center"
+                    />
+                  </div>
+                )}
 
                 <div className="flex items-center gap-2">
                   <span className="text-slate-400 font-semibold">نوع الكهرباء:</span>
@@ -1058,29 +1324,39 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
           </div>
         )}
 
-        {/* STEP 4: Auto-Built System & Suppliers Selection */}
+        {/* STEP 4: Auto-Built System, Payment-Matched Suppliers & Appendix 2 Steel Calculator */}
         {step === 4 && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h4 className="text-sm font-bold text-amber-400">
-                  النظام المقترح المبني تلقائياً بناءً على إجاباتك ({selectedItems.length} بنود)
+                  النظام المقترح ({selectedItems.length} بنود) — مطابقة تلقائية لموردي ({clientCashPercent}% كاش / {100 - clientCashPercent}% شيكات)
                 </h4>
                 <p className="text-xs text-slate-400">
-                  القدرة الناتجة: عاكس {costMetrics.inverterKw.toFixed(1)} kW • ألواح {costMetrics.solarKwp.toFixed(2)} kWp • رياح{' '}
-                  {costMetrics.windKw.toFixed(1)} kW
+                  الألواح: {systemCounts.panelCount} لوح ({systemCounts.solarKwp.toFixed(2)} kWp) • عاكس {systemCounts.inverterKw.toFixed(1)} kW
+                  {systemCounts.windKw > 0 ? ` • رياح ${systemCounts.windKw.toFixed(1)} kW` : ''} • مكان التثبيت: {MOUNTING_SURFACE_META[mountingSurface].shortLabel}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => autoGenerateSystem(false)}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 text-xs font-bold border border-amber-500/30"
-              >
-                إعادة حساب النظام من الإجابات
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleApplyPaymentSplitAndRematch(clientCashPercent, installmentsCount)}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-bold border border-emerald-500/40 flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  مطابقة الموردين مع الدفع
+                </button>
+                <button
+                  type="button"
+                  onClick={() => autoGenerateSystem(false)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 text-xs font-bold border border-amber-500/30"
+                >
+                  إعادة حساب النظام من الإجابات
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+            <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
               {selectedItems.map((item, idx) => {
                 const eq = catalog.find((c) => c.id === item.eqId);
                 if (!eq) return null;
@@ -1099,7 +1375,8 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                       </div>
                       {activeSup && (
                         <div className="text-[11px] text-slate-400 mt-1">
-                          التكلفة للوحدة: <strong className="text-white">{activeSup.cost} {sym}</strong> •{' '}
+                          سعر المورد: <strong className="text-white">{activeSup.cost} {sym}</strong> × {item.qty} ={' '}
+                          <strong className="text-amber-300">{((Number(activeSup.cost) || 0) * item.qty).toLocaleString()} {sym}</strong> •{' '}
                           <span className={activeSup.term === 'cash' ? 'text-red-400 font-bold' : 'text-emerald-400 font-bold'}>
                             {activeSup.term === 'cash'
                               ? 'كاش فقط'
@@ -1118,10 +1395,9 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                         step="any"
                         value={item.qty}
                         onChange={(e) => {
-                          const qty = Number(e.target.value);
-                          setSelectedItems((prev) =>
-                            prev.map((it) => (it.eqId === item.eqId ? { ...it, qty } : it))
-                          );
+                          const qty = Math.max(1, Number(e.target.value) || 1);
+                          const updated = selectedItems.map((it) => (it.eqId === item.eqId ? { ...it, qty } : it));
+                          recalculateAppendix2AndPricing({ items: updated });
                         }}
                         className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-center font-mono"
                       />
@@ -1143,9 +1419,10 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                       </select>
                       <button
                         type="button"
-                        onClick={() =>
-                          setSelectedItems((prev) => prev.filter((it) => it.eqId !== item.eqId))
-                        }
+                        onClick={() => {
+                          const updated = selectedItems.filter((it) => it.eqId !== item.eqId);
+                          recalculateAppendix2AndPricing({ items: updated });
+                        }}
                         className="p-1.5 rounded-lg bg-red-500/15 text-red-400 hover:bg-red-500/25"
                         title="حذف البند"
                       >
@@ -1175,12 +1452,11 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                 onClick={() => {
                   const eq = catalog.find((c) => c.id === extraEqId);
                   if (!eq) return;
-                  setSelectedItems((prev) => {
-                    if (prev.some((i) => i.eqId === eq.id)) {
-                      return prev.map((i) => (i.eqId === eq.id ? { ...i, qty: i.qty + 1 } : i));
-                    }
-                    return [...prev, { eqId: eq.id, qty: 1, supplierId: eq.suppliers[0]?.supplierId || '' }];
-                  });
+                  const exists = selectedItems.some((i) => i.eqId === eq.id);
+                  const updated = exists
+                    ? selectedItems.map((i) => (i.eqId === eq.id ? { ...i, qty: i.qty + 1 } : i))
+                    : [...selectedItems, { eqId: eq.id, qty: 1, supplierId: eq.suppliers[0]?.supplierId || '' }];
+                  recalculateAppendix2AndPricing({ items: updated });
                 }}
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 font-bold flex items-center gap-1.5"
               >
@@ -1188,6 +1464,80 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                 إضافة بند إضافي
               </button>
             </div>
+
+            {/* Appendix 2: Estimated Steel & Accessories from Panel Count + Mounting Location */}
+            {contractType === 'turnkey' && mountingSurface !== 'supply_only' && (
+              <div className="bg-sky-500/5 border border-sky-500/30 rounded-2xl p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-black text-sky-300 flex items-center gap-1.5">
+                      <Wrench className="w-4 h-4" />
+                      ملحق رقم (2) التقديري: الحديد والهياكل والكوابل والإكسسوارات ({appendix2Items.length} بنود)
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      محسوبة تلقائياً لعدد <strong>{systemCounts.panelCount} لوح</strong> • تثبيت: <strong>{MOUNTING_SURFACE_META[mountingSurface].shortLabel}</strong> • مسافة كوابل <strong>{cableDistanceMeters}م</strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-black text-sky-300">
+                      التكلفة: {pricingSummary.accessoriesTotalCost.toLocaleString()} {sym}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => recalculateAppendix2AndPricing({ items: selectedItems })}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/30 font-bold"
+                    >
+                      إعادة الحساب
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-[210px] overflow-y-auto pr-1">
+                  {appendix2Items.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] text-sky-400 font-bold">{acc.category}</div>
+                        <div className="font-semibold text-white text-[11px] leading-snug">{acc.name}</div>
+                        <div className="text-[10px] text-slate-400">الوحدة: {acc.unit}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          min={0}
+                          value={acc.qty}
+                          onChange={(e) => {
+                            const qty = Math.max(0, Number(e.target.value) || 0);
+                            setAppendix2Items((prev) =>
+                              prev.map((x) => (x.id === acc.id ? { ...x, qty } : x))
+                            );
+                          }}
+                          className="w-12 bg-slate-900 border border-slate-700 rounded-lg px-1 py-1 text-white text-center font-mono text-[11px]"
+                          title="الكمية"
+                        />
+                        <span className="text-slate-500">×</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={acc.unitCost}
+                          onChange={(e) => {
+                            const unitCost = Math.max(0, Number(e.target.value) || 0);
+                            setAppendix2Items((prev) =>
+                              prev.map((x) => (x.id === acc.id ? { ...x, unitCost } : x))
+                            );
+                          }}
+                          className="w-14 bg-slate-900 border border-slate-700 rounded-lg px-1 py-1 text-emerald-300 text-center font-mono text-[11px]"
+                          title="سعر الوحدة"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1288,11 +1638,11 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
                     />
                   </div>
-                  {settings.showPriceWarnings && (contractTotal < costMetrics.totalCost || contractTotal <= 0) && (
+                  {settings.showPriceWarnings && (contractTotal < pricingSummary.totalProjectCost || contractTotal <= 0) && (
                     <div className="col-span-2 p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 flex items-center gap-1.5 text-[11px] font-bold">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
                       <span>
-                        تنبيه تسعير: قيمة العقد الإجمالية ({contractTotal.toLocaleString()} {sym}) أقل من التكلفة أو تساوي صفراً!
+                        تنبيه تسعير: قيمة العقد الإجمالية ({contractTotal.toLocaleString()} {sym}) أقل من إجمالي التكلفة ({pricingSummary.totalProjectCost.toLocaleString()} {sym})!
                       </span>
                     </div>
                   )}
@@ -1332,30 +1682,125 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                 </div>
               </div>
 
-              {/* Financial Liquidity + Save as Reusable Template Box */}
+              {/* Financial Supplier-Based Pricing + Liquidity Guard + Solar Production */}
               <div className="space-y-4">
                 <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-4 space-y-2.5 text-xs">
-                  <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2">
-                    <Lock className="w-4 h-4" />
-                    ملخص التكلفة والسيولة (سري للإدارة)
-                  </h4>
-                  <div className="flex justify-between py-1.5 border-b border-slate-800 text-slate-300">
-                    <span>مشتريات كاش فقط من الموردين:</span>
-                    <strong className="text-red-400 font-mono">{costMetrics.cashCost.toLocaleString()} {sym}</strong>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-amber-400 flex items-center gap-2">
+                      <Lock className="w-4 h-4" />
+                      التسعير من الموردين والسيولة (سري للإدارة)
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPaymentSplitAndRematch(clientCashPercent, installmentsCount)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-black text-[11px] hover:bg-amber-400"
+                    >
+                      تطبيق السعر المقترح ({pricingSummary.suggestedContractTotal.toLocaleString()} {sym})
+                    </button>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-800 text-slate-300">
-                    <span>مشتريات بشيكات / آجل من الموردين:</span>
-                    <strong className="text-emerald-400 font-mono">{costMetrics.chequeOrCreditCost.toLocaleString()} {sym}</strong>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[10px] text-slate-300 mb-1">نسبة الكاش من الزبون (%)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={clientCashPercent}
+                        onChange={(e) => handleApplyPaymentSplitAndRematch(Number(e.target.value) || 0)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-emerald-300 font-mono text-center"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-300 mb-1">هامش الربح المستهدف (%)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={targetMarginPercent}
+                        onChange={(e) => setTargetMarginPercent(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-amber-300 font-mono text-center"
+                      />
+                    </div>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-800 text-slate-300">
-                    <span>إجمالي تكلفة البضائع:</span>
-                    <strong className="text-white font-mono">{costMetrics.totalCost.toLocaleString()} {sym}</strong>
+
+                  {contractType === 'turnkey' && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-300">أجور التركيب والتشغيل والنقل المقدرة:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={laborCost}
+                        onChange={(e) => setLaborCost(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-28 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-center"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex justify-between py-1 border-b border-slate-800 text-slate-300">
+                    <span>موردون كاش ({clientCashPercent}% دفع):</span>
+                    <strong className="text-red-400 font-mono">{pricingSummary.equipmentCashCost.toLocaleString()} {sym}</strong>
                   </div>
-                  <div className="flex justify-between pt-1 text-sm font-black text-emerald-400">
+                  <div className="flex justify-between py-1 border-b border-slate-800 text-slate-300">
+                    <span>موردون شيكات / آجل:</span>
+                    <strong className="text-sky-300 font-mono">{pricingSummary.equipmentChequeCost.toLocaleString()} {sym}</strong>
+                  </div>
+                  {pricingSummary.accessoriesTotalCost > 0 && (
+                    <div className="flex justify-between py-1 border-b border-slate-800 text-slate-300">
+                      <span>الحديد والإكسسوارات (ملحق 2):</span>
+                      <strong className="text-sky-300 font-mono">{pricingSummary.accessoriesTotalCost.toLocaleString()} {sym}</strong>
+                    </div>
+                  )}
+                  <div className="flex justify-between py-1 border-b border-slate-800 text-slate-300">
+                    <span>إجمالي تكلفة المشروع الفعلية:</span>
+                    <strong className="text-white font-mono">{pricingSummary.totalProjectCost.toLocaleString()} {sym}</strong>
+                  </div>
+                  <div className="flex justify-between pt-0.5 text-sm font-black text-emerald-400">
                     <span>صافي الربح المتوقع:</span>
-                    <span className="font-mono">{costMetrics.profit.toLocaleString()} {sym}</span>
+                    <span className="font-mono">{pricingSummary.expectedMarginAmount.toLocaleString()} {sym}</span>
+                  </div>
+
+                  <div
+                    className={`mt-1 p-2 rounded-xl border text-[11px] font-bold flex items-center justify-between ${
+                      pricingSummary.liquidityGap >= 0
+                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                        : 'bg-red-500/15 border-red-500/40 text-red-300'
+                    }`}
+                  >
+                    <span>
+                      {pricingSummary.liquidityGap >= 0
+                        ? 'فائض سيولة كاش (الكاش يغطي الموردين والحديد):'
+                        : 'تنبيه عجز كاش (دفعة الكاش أقل من متطلبات الكاش):'}
+                    </span>
+                    <span className="font-mono">
+                      {pricingSummary.liquidityGap >= 0 ? '+' : ''}
+                      {pricingSummary.liquidityGap.toLocaleString()} {sym}
+                    </span>
                   </div>
                 </div>
+
+                {systemCounts.solarKwp > 0 && (
+                  <div className="bg-slate-950/75 border border-sky-500/30 rounded-2xl p-3.5 text-xs space-y-1.5">
+                    <div className="font-bold text-sky-300 flex items-center gap-1.5">
+                      <Sun className="w-4 h-4 text-amber-400" />
+                      تقدير الإنتاج والتوفير الشهري للزبون ({systemCounts.solarKwp.toFixed(2)} kWp):
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-center pt-1">
+                      <div className="bg-slate-900 rounded-xl p-2 border border-slate-800">
+                        <div className="text-[10px] text-slate-400">إنتاج يومي</div>
+                        <div className="font-mono font-black text-white">{productionEstimate.dailyKwh} kWh</div>
+                      </div>
+                      <div className="bg-slate-900 rounded-xl p-2 border border-slate-800">
+                        <div className="text-[10px] text-slate-400">إنتاج شهري</div>
+                        <div className="font-mono font-black text-sky-300">{productionEstimate.monthlyKwh} kWh</div>
+                      </div>
+                      <div className="bg-slate-900 rounded-xl p-2 border border-slate-800">
+                        <div className="text-[10px] text-slate-400">توفير شهري تقديري</div>
+                        <div className="font-mono font-black text-emerald-400">{productionEstimate.monthlySavings.toLocaleString()} {sym}</div>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Save as Template Card */}
                 <div className="bg-slate-950/75 border border-emerald-500/30 rounded-2xl p-4 space-y-3 text-xs">
