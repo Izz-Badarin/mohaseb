@@ -1070,40 +1070,57 @@ async function writePublicCatalogFirestore(snapshot: PublicShowcaseSnapshot): Pr
     throw new Error('AUTH_REQUIRED');
   }
   const ref = doc(db, 'publicCatalog', snapshot.workspaceId);
+  let docExists = false;
 
-  if (!cachedPublicMeta) {
-    try {
-      const existingSnap = await getDoc(ref);
-      if (existingSnap.exists()) {
-        const existingData = existingSnap.data() as Record<string, any>;
-        if (existingData.ownerId && existingData.createdAt instanceof Timestamp) {
-          cachedPublicMeta = {
-            ownerId: existingData.ownerId,
-            createdAt: existingData.createdAt,
-          };
-        }
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      docExists = true;
+      const existingData = existingSnap.data() as Record<string, any>;
+      if (existingData.ownerId && existingData.createdAt instanceof Timestamp) {
+        cachedPublicMeta = {
+          ownerId: existingData.ownerId,
+          createdAt: existingData.createdAt,
+        };
       }
-    } catch {
-      // Proceed to write attempt cleanly
     }
+  } catch {
+    // Proceed cleanly with cached meta or create path
   }
 
-  const payload: Record<string, unknown> = {
-    workspaceId: snapshot.workspaceId,
-    ownerId: cachedPublicMeta?.ownerId || uid,
-    company: snapshot.company,
-    siteConfig: sanitizePublicSiteConfig(snapshot.siteConfig, true, false),
-    products: snapshot.products,
-    solarSystems: snapshot.solarSystems,
-    projects: snapshot.projects,
-    publishedAt: snapshot.publishedAt,
-    createdAt: cachedPublicMeta?.createdAt || serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
+  const cleanSiteConfig = sanitizePublicSiteConfig(snapshot.siteConfig, true, false);
   try {
-    await setDoc(ref, payload);
+    if (docExists) {
+      await updateDoc(ref, {
+        workspaceId: snapshot.workspaceId,
+        company: snapshot.company,
+        siteConfig: cleanSiteConfig,
+        products: snapshot.products,
+        solarSystems: snapshot.solarSystems,
+        projects: snapshot.projects,
+        publishedAt: snapshot.publishedAt,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        workspaceId: snapshot.workspaceId,
+        ownerId: cachedPublicMeta?.ownerId || uid,
+        company: snapshot.company,
+        siteConfig: cleanSiteConfig,
+        products: snapshot.products,
+        solarSystems: snapshot.solarSystems,
+        projects: snapshot.projects,
+        publishedAt: snapshot.publishedAt,
+        createdAt: cachedPublicMeta?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `publicCatalog/${snapshot.workspaceId}`);
+    handleFirestoreError(
+      error,
+      docExists || cachedPublicMeta ? OperationType.UPDATE : OperationType.WRITE,
+      `publicCatalog/${snapshot.workspaceId}`
+    );
   }
 }
 

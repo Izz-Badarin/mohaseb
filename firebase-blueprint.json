@@ -36,6 +36,36 @@
       },
       "required": ["id", "email", "displayName", "role", "workspaceId", "createdAt", "updatedAt"]
     },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Shared company workspace container metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerId", "status", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Explicit user membership record inside a workspace",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "partner", "engineer", "accountant"] },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workspaceId", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
     "Project": {
       "title": "Project",
       "description": "Solar & renewable energy installation project with materials, milestones, and stock/COGS tracking",
@@ -606,6 +636,14 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User profiles and RBAC roles"
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Workspace registry and metadata"
+    },
+    "/workspaces/{workspaceId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Explicit workspace membership records"
     },
     "/workspaceInvites/{inviteId}": {
       "schema": { "$ref": "#/entities/WorkspaceInvite" },

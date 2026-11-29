@@ -65,6 +65,7 @@ interface AuthContextValue {
   ) => Promise<void>;
   deleteWorkspaceInvite: (inviteId: string) => Promise<void>;
   removeTeamMember: (uid: string) => Promise<void>;
+  ensureWorkspaceMembership: () => Promise<{ ok: boolean; details: string[] }>;
   clearAuthError: () => void;
 }
 
@@ -134,15 +135,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       try {
         const snap = await getDoc(userRef);
+        let effectiveRole: UserRole = isBootstrap ? 'admin' : 'pending';
+        let effectiveWorkspace = isBootstrap ? SHARED_WORKSPACE_ID : `ws-${firebaseUser.uid}`;
+        let effectiveDisplayName = (
+          firebaseUser.displayName ||
+          firebaseUser.email ||
+          'مستخدم'
+        ).slice(0, 120);
+
         if (!snap.exists()) {
           const invite = isBootstrap ? null : await findInviteForEmail();
-          const resolvedRole: UserRole = isBootstrap
-            ? 'admin'
-            : invite?.role || 'pending';
-          const resolvedWorkspace = isBootstrap
+          effectiveRole = isBootstrap ? 'admin' : invite?.role || 'pending';
+          effectiveWorkspace = isBootstrap
             ? SHARED_WORKSPACE_ID
             : invite?.workspaceId || `ws-${firebaseUser.uid}`;
-          const resolvedName = (
+          effectiveDisplayName = (
             invite?.displayName ||
             firebaseUser.displayName ||
             firebaseUser.email ||
@@ -152,9 +159,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const initialPayload: Record<string, unknown> = {
             uid: firebaseUser.uid,
             email: (firebaseUser.email || '').slice(0, 200),
-            displayName: resolvedName,
-            role: resolvedRole,
-            workspaceId: resolvedWorkspace,
+            displayName: effectiveDisplayName,
+            role: effectiveRole,
+            workspaceId: effectiveWorkspace,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
@@ -164,6 +171,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await setDoc(userRef, initialPayload);
         } else if (isBootstrap) {
           const existingData = snap.data();
+          effectiveRole = 'admin';
+          effectiveWorkspace = SHARED_WORKSPACE_ID;
+          effectiveDisplayName = String(
+            existingData?.displayName || firebaseUser.displayName || firebaseUser.email || 'مدير النظام'
+          ).slice(0, 120);
           if (
             existingData?.role !== 'admin' ||
             existingData?.workspaceId !== SHARED_WORKSPACE_ID
@@ -176,16 +188,74 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         } else {
           const existingData = snap.data();
+          effectiveRole = (existingData?.role as UserRole) || 'pending';
+          effectiveWorkspace = String(existingData?.workspaceId || `ws-${firebaseUser.uid}`);
+          effectiveDisplayName = String(
+            existingData?.displayName || firebaseUser.displayName || firebaseUser.email || 'مستخدم'
+          ).slice(0, 120);
+
           if (existingData?.role === 'pending') {
             const invite = await findInviteForEmail();
             if (invite) {
+              effectiveRole = invite.role;
+              effectiveWorkspace = invite.workspaceId;
+              effectiveDisplayName = (invite.displayName || effectiveDisplayName).slice(0, 120);
               await updateDoc(userRef, {
                 role: invite.role,
                 workspaceId: invite.workspaceId,
-                displayName: (invite.displayName || existingData.displayName || 'مستخدم').slice(0, 120),
+                displayName: effectiveDisplayName,
                 updatedAt: serverTimestamp(),
               });
             }
+          }
+        }
+
+        // Best-effort sync of /workspaces/{workspaceId} and /workspaces/{workspaceId}/members/{uid}
+        if (effectiveRole !== 'pending' && effectiveWorkspace === SHARED_WORKSPACE_ID) {
+          try {
+            const wsRef = doc(db, 'workspaces', SHARED_WORKSPACE_ID);
+            const wsSnap = await getDoc(wsRef);
+            if (!wsSnap.exists()) {
+              await setDoc(wsRef, {
+                id: SHARED_WORKSPACE_ID,
+                name: 'الروافد لحلول الطاقة البديلة',
+                ownerId: firebaseUser.uid,
+                status: 'active',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } catch {
+            // Non-blocking if live Firestore rules do not yet include /workspaces
+          }
+
+          try {
+            const memberRef = doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', firebaseUser.uid);
+            const memberSnap = await getDoc(memberRef);
+            if (!memberSnap.exists()) {
+              await setDoc(memberRef, {
+                uid: firebaseUser.uid,
+                workspaceId: SHARED_WORKSPACE_ID,
+                email: (firebaseUser.email || '').slice(0, 200),
+                displayName: effectiveDisplayName,
+                role: effectiveRole,
+                status: 'active',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              const md = memberSnap.data();
+              if (md?.role !== effectiveRole || md?.status !== 'active') {
+                await updateDoc(memberRef, {
+                  role: effectiveRole,
+                  status: 'active',
+                  displayName: effectiveDisplayName,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          } catch {
+            // Non-blocking if live Firestore rules do not yet include /workspaces/*/members
           }
         }
       } catch (err: any) {
@@ -383,6 +453,119 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
     }
+    try {
+      await deleteDoc(doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', uid));
+    } catch {
+      // Non-blocking
+    }
+  };
+
+  const ensureWorkspaceMembership = async (): Promise<{ ok: boolean; details: string[] }> => {
+    const details: string[] = [];
+    const current = auth.currentUser;
+    if (!current) {
+      return { ok: false, details: ['لا يوجد مستخدم مسجّل الدخول حالياً عبر Firebase Auth.'] };
+    }
+    if (!current.emailVerified) {
+      return { ok: false, details: ['البريد الإلكتروني للمستخدم غير موثق (emailVerified = false).'] };
+    }
+    const bootstrap = isBootstrapAdminEmail(current.email);
+    const targetRole: Exclude<UserRole, 'pending'> = bootstrap
+      ? 'admin'
+      : profile?.role && profile.role !== 'pending'
+        ? profile.role
+        : 'admin';
+    const targetName = (
+      profile?.displayName ||
+      current.displayName ||
+      current.email ||
+      'مدير النظام'
+    ).slice(0, 120);
+
+    let allOk = true;
+    try {
+      const userRef = doc(db, 'users', current.uid);
+      const uSnap = await getDoc(userRef);
+      if (!uSnap.exists()) {
+        await setDoc(userRef, {
+          uid: current.uid,
+          email: (current.email || '').slice(0, 200),
+          displayName: targetName,
+          role: bootstrap ? 'admin' : profile?.role || 'pending',
+          workspaceId: bootstrap ? SHARED_WORKSPACE_ID : profile?.workspaceId || `ws-${current.uid}`,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        details.push('تم إنشاء سجل المستخدم في users/{uid}.');
+      } else {
+        const d = uSnap.data();
+        if (bootstrap && (d?.role !== 'admin' || d?.workspaceId !== SHARED_WORKSPACE_ID)) {
+          await updateDoc(userRef, {
+            role: 'admin',
+            workspaceId: SHARED_WORKSPACE_ID,
+            updatedAt: serverTimestamp(),
+          });
+          details.push('تم تحديث users/{uid} إلى role=admin و workspaceId=rawafid-main.');
+        } else {
+          details.push(`سجل users/{uid} سليم (role=${d?.role}, workspaceId=${d?.workspaceId}).`);
+        }
+      }
+    } catch (err: any) {
+      allOk = false;
+      details.push(`تعذر تحديث users/{uid}: ${err?.code || err?.message || 'خطأ غير معروف'}`);
+    }
+
+    try {
+      const wsRef = doc(db, 'workspaces', SHARED_WORKSPACE_ID);
+      const wsSnap = await getDoc(wsRef);
+      if (!wsSnap.exists()) {
+        await setDoc(wsRef, {
+          id: SHARED_WORKSPACE_ID,
+          name: 'الروافد لحلول الطاقة البديلة',
+          ownerId: current.uid,
+          status: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        details.push('تم إنشاء مستند workspaces/rawafid-main بنجاح.');
+      } else {
+        details.push('مستند workspaces/rawafid-main موجود وسليم.');
+      }
+    } catch (err: any) {
+      allOk = false;
+      details.push(`تعذر تهيئة workspaces/rawafid-main: ${err?.code || err?.message || 'permission-denied'}`);
+    }
+
+    try {
+      const mRef = doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', current.uid);
+      const mSnap = await getDoc(mRef);
+      if (!mSnap.exists()) {
+        await setDoc(mRef, {
+          uid: current.uid,
+          workspaceId: SHARED_WORKSPACE_ID,
+          email: (current.email || '').slice(0, 200),
+          displayName: targetName,
+          role: targetRole,
+          status: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        details.push('تم إنشاء عضوية workspaces/rawafid-main/members/{uid} بنجاح.');
+      } else {
+        await updateDoc(mRef, {
+          role: targetRole,
+          status: 'active',
+          displayName: targetName,
+          updatedAt: serverTimestamp(),
+        });
+        details.push('تم تحديث عضوية workspaces/rawafid-main/members/{uid} بنجاح.');
+      }
+    } catch (err: any) {
+      allOk = false;
+      details.push(`تعذر تهيئة عضوية rawafid-main: ${err?.code || err?.message || 'permission-denied'}`);
+    }
+
+    return { ok: allOk, details };
   };
 
   const isCloudActive = Boolean(authReady && user && user.emailVerified && profile);
@@ -404,6 +587,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         upsertWorkspaceInvite,
         deleteWorkspaceInvite,
         removeTeamMember,
+        ensureWorkspaceMembership,
         clearAuthError: () => setAuthError(null),
       }}
     >
@@ -430,6 +614,7 @@ export function useAuth(): AuthContextValue {
       upsertWorkspaceInvite: async () => {},
       deleteWorkspaceInvite: async () => {},
       removeTeamMember: async () => {},
+      ensureWorkspaceMembership: async () => ({ ok: false, details: [] }),
       clearAuthError: () => {},
     };
   }

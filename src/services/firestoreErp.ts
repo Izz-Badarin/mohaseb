@@ -9,6 +9,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
@@ -413,20 +414,20 @@ export async function saveWorkspaceSettings(
   if (!uid) return;
   const cacheKey = `appSettings/${workspaceId}`;
   const settingsRef = doc(db, 'appSettings', workspaceId);
+  let docExists = false;
   let meta = docMetaCache.get(cacheKey);
-  if (!meta) {
-    try {
-      const existingSnap = await getDoc(settingsRef);
-      if (existingSnap.exists()) {
-        const d = existingSnap.data() as Record<string, any>;
-        if (d.ownerId && d.createdAt instanceof Timestamp) {
-          meta = { ownerId: d.ownerId, createdAt: d.createdAt };
-          docMetaCache.set(cacheKey, meta);
-        }
+  try {
+    const existingSnap = await getDoc(settingsRef);
+    if (existingSnap.exists()) {
+      docExists = true;
+      const d = existingSnap.data() as Record<string, any>;
+      if (d.ownerId && d.createdAt instanceof Timestamp) {
+        meta = { ownerId: d.ownerId, createdAt: d.createdAt };
+        docMetaCache.set(cacheKey, meta);
       }
-    } catch {
-      // Fall through to normal write path
     }
+  } catch {
+    // Fall through to cached meta or create path
   }
 
   const clean: Record<string, any> = {};
@@ -434,6 +435,17 @@ export async function saveWorkspaceSettings(
     const val = (settings as unknown as Record<string, any>)[k];
     if (val !== undefined) clean[k] = stripUndefinedDeep(val);
   }
+  clean.companyNameAr =
+    typeof clean.companyNameAr === 'string' && clean.companyNameAr.trim().length > 0
+      ? clean.companyNameAr.trim().slice(0, 160)
+      : 'الروافد لحلول الطاقة البديلة';
+  clean.officialCurrency = ['ILS', 'USD', 'JOD'].includes(clean.officialCurrency)
+    ? clean.officialCurrency
+    : 'ILS';
+  clean.ilsPerUsd = Number.isFinite(Number(clean.ilsPerUsd)) ? Number(clean.ilsPerUsd) : 3.65;
+  clean.ilsPerJod = Number.isFinite(Number(clean.ilsPerJod)) ? Number(clean.ilsPerJod) : 5.15;
+  clean.vatRate = Number.isFinite(Number(clean.vatRate)) ? Number(clean.vatRate) : 16;
+
   if (typeof clean.logoDataUrl === 'string') {
     clean.logoDataUrl = clean.logoDataUrl.slice(0, 190000);
   }
@@ -457,15 +469,27 @@ export async function saveWorkspaceSettings(
   }
 
   try {
-    await setDoc(settingsRef, {
-      ...clean,
-      workspaceId,
-      ownerId: meta?.ownerId || uid,
-      createdAt: meta?.createdAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (docExists) {
+      await updateDoc(settingsRef, {
+        ...clean,
+        workspaceId,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(settingsRef, {
+        ...clean,
+        workspaceId,
+        ownerId: meta?.ownerId || uid,
+        createdAt: meta?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `appSettings/${workspaceId}`);
+    handleFirestoreError(
+      error,
+      docExists || meta ? OperationType.UPDATE : OperationType.WRITE,
+      `appSettings/${workspaceId}`
+    );
   }
 }
 

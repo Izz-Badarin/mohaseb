@@ -24,7 +24,8 @@ service cloud.firestore {
 
     function isBootstrapAdmin() {
       return isVerified() &&
-        request.auth.token.email in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps', '24040355@arab-board.education', 'izzeldden2@gmail.com', 'izzeldden225@gmail.com'];
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps', '24040355@arab-board.education', 'izzeldden2@gmail.com', 'izzeldden225@gmail.com'];
     }
 
     function isAdmin() {
@@ -74,11 +75,19 @@ service cloud.firestore {
         newData.updatedAt == request.time;
     }
 
+    function hasWorkspaceMembership(wsId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)).data.status == 'active' &&
+        get(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant'];
+    }
+
     function hasWorkspaceAccess(wsId, docOwnerId) {
       return isVerified() && (
         docOwnerId == request.auth.uid ||
         wsId == ('ws-' + request.auth.uid) ||
         isBootstrapAdmin() ||
+        hasWorkspaceMembership(wsId) ||
         (
           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == wsId &&
@@ -104,6 +113,32 @@ service cloud.firestore {
         isOptionalStr(data, 'photoURL', 500) &&
         data.role in ['admin', 'partner', 'engineer', 'accountant', 'pending'] &&
         isValidStr(data.workspaceId, 1, 80) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data, wsId) {
+      return data.keys().hasAll(['id', 'name', 'ownerId', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'ownerId', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == wsId &&
+        isValidStr(data.name, 1, 160) &&
+        isValidStr(data.ownerId, 1, 128) &&
+        data.status in ['active', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, wsId, memberId) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'workspaceId', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        data.uid == memberId &&
+        isValidStr(data.uid, 1, 128) &&
+        data.workspaceId == wsId &&
+        isValidStr(data.email, 3, 200) &&
+        isValidStr(data.displayName, 1, 120) &&
+        data.role in ['admin', 'partner', 'engineer', 'accountant'] &&
+        data.status in ['active', 'disabled'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -691,6 +726,70 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /workspaces/{wsId} {
+      allow get: if isValidId(wsId) && isVerified() && (
+        resource == null
+          ? hasWorkspaceAccess(wsId, request.auth.uid)
+          : hasWorkspaceAccess(wsId, existing().ownerId)
+      );
+      allow list: if isVerified() && hasWorkspaceAccess(existing().id, existing().ownerId);
+      allow create: if isVerified() &&
+        isValidId(wsId) &&
+        isValidWorkspace(incoming(), wsId) &&
+        hasCreateTimestamps(incoming()) &&
+        (isAdmin() || hasWorkspaceAccess(wsId, incoming().ownerId));
+      allow update: if isVerified() &&
+        isValidId(wsId) &&
+        isValidWorkspace(incoming(), wsId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        hasWorkspaceAccess(wsId, existing().ownerId);
+      allow delete: if false;
+
+      match /members/{memberId} {
+        allow get: if isValidId(wsId) && isVerified() && (
+          request.auth.uid == memberId ||
+          hasWorkspaceAccess(wsId, request.auth.uid)
+        );
+        allow list: if isVerified() && hasWorkspaceAccess(wsId, request.auth.uid);
+        allow create: if isVerified() &&
+          isValidId(wsId) &&
+          isValidWorkspaceMember(incoming(), wsId, memberId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              request.auth.uid == memberId &&
+              (
+                isBootstrapAdmin() ||
+                hasMatchingInviteForRole(incoming().role, wsId) ||
+                (
+                  exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                  get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == wsId &&
+                  get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == incoming().role
+                )
+              )
+            )
+          );
+        allow update: if isVerified() &&
+          isValidId(wsId) &&
+          isValidWorkspaceMember(incoming(), wsId, memberId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              request.auth.uid == memberId &&
+              incoming().role == existing().role &&
+              incoming().status == existing().status
+            )
+          );
+        allow delete: if isAdmin() && memberId != request.auth.uid;
+      }
+    }
+
     match /projects/{projectId} {
       allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
       allow create: if isVerified() && isValidId(projectId) && hasValidBaseEnvelope(incoming(), projectId) && hasCreateTimestamps(incoming()) && isValidProject(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
@@ -839,13 +938,18 @@ service cloud.firestore {
     }
 
     match /appSettings/{wsId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow get: if isValidId(wsId) && isVerified() && (
+        resource == null
+          ? hasWorkspaceAccess(wsId, request.auth.uid)
+          : hasWorkspaceAccess(existing().workspaceId, existing().ownerId)
+      );
+      allow list: if isVerified() && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
       allow create: if isVerified() &&
         isValidId(wsId) &&
         incoming().workspaceId == wsId &&
         hasCreateTimestamps(incoming()) &&
         isValidAppSettings(incoming()) &&
-        (wsId == ('ws-' + request.auth.uid) || isAdmin());
+        (wsId == ('ws-' + request.auth.uid) || hasWorkspaceAccess(wsId, incoming().ownerId));
       allow update: if isVerified() &&
         isValidId(wsId) &&
         hasImmutableEnvelope(incoming(), existing()) &&

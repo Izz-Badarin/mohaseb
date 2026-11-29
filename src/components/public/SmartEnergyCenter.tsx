@@ -1529,6 +1529,7 @@ interface SmartEnergyCenterProps {
   onChangeQuestionText: (q: string) => void;
   onSendWhatsApp: (messageBody: string) => void;
   onJumpToCatalog?: () => void;
+  launcherPosition?: 'right' | 'left';
 }
 
 export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
@@ -1546,6 +1547,7 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
   onChangeQuestionText,
   onSendWhatsApp,
   onJumpToCatalog,
+  launcherPosition = 'right',
 }) => {
   const [minimized, setMinimized] = useState(false);
   const [isScrolling, setIsScrolling] = useState(false);
@@ -1567,13 +1569,20 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
     };
   }, []);
 
+  const positionClass =
+    launcherPosition === 'left'
+      ? 'bottom-4 left-4 sm:bottom-6 sm:left-6'
+      : 'bottom-4 right-4 sm:bottom-6 sm:right-6';
+
   return (
     <>
-      {/* Always-Visible Floating Launcher Button across all pages */}
+      {/* Always-Visible Floating Action Button across all pages */}
       {!isOpen && (
         <div
-          className={`fixed bottom-4 right-4 z-40 flex items-center gap-1.5 transition-all duration-300 ${
-            isScrolling ? 'md:opacity-100 md:translate-y-0 opacity-0 translate-y-4 pointer-events-none md:pointer-events-auto' : 'opacity-100 translate-y-0'
+          className={`no-print fixed ${positionClass} z-40 flex items-center gap-1.5 transition-all duration-300 ${
+            isScrolling
+              ? 'md:opacity-100 md:translate-y-0 opacity-0 translate-y-4 pointer-events-none md:pointer-events-auto'
+              : 'opacity-100 translate-y-0'
           }`}
         >
           {minimized ? (
@@ -1584,26 +1593,32 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
                 onOpen();
               }}
               aria-label="فتح مركز الطاقة الذكي"
-              className="h-12 w-12 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] text-white shadow-2xl shadow-[#06294e]/35 flex items-center justify-center border border-white/20 transition"
+              title="مركز الطاقة الذكي"
+              className="h-11 px-3 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] text-white shadow-2xl shadow-[#06294e]/35 flex items-center justify-center gap-1.5 border border-white/20 transition"
             >
-              <Zap className="w-5 h-5 text-[#ffb07a] dark:text-white" />
+              <Zap className="w-4 h-4 text-[#ffb07a] dark:text-white shrink-0" />
+              <span className="text-xs font-black hidden sm:inline whitespace-nowrap">
+                مركز الطاقة الذكي
+              </span>
             </button>
           ) : (
             <div className="group flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={onOpen}
-                className="px-3.5 sm:px-4 py-2.5 sm:py-3 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white shadow-2xl shadow-[#06294e]/30 flex items-center gap-2.5 border border-white/20 transition max-w-[82vw]"
+                aria-label="مركز الطاقة الذكي"
+                className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white shadow-2xl shadow-[#06294e]/30 flex items-center gap-2 sm:gap-2.5 border border-white/20 transition max-w-[76vw] sm:max-w-none"
               >
-                <span className="w-7 h-7 rounded-xl bg-[#f37021] dark:bg-[#06294e] flex items-center justify-center shrink-0">
-                  <Zap className="w-4 h-4 text-white" />
+                <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-[#f37021] dark:bg-[#06294e] flex items-center justify-center shrink-0 shadow-inner">
+                  <Zap className="w-4 h-4 text-white fill-white/20" />
                 </span>
                 <div className="text-right leading-tight">
-                  <div className="text-xs sm:text-sm font-black whitespace-nowrap">
-                    مركز الطاقة الذكي
+                  <div className="text-xs sm:text-sm font-black whitespace-nowrap flex items-center gap-1">
+                    <span aria-hidden="true">⚡</span>
+                    <span>مركز الطاقة الذكي</span>
                   </div>
-                  <div className="hidden sm:block text-[10px] text-slate-200 whitespace-nowrap">
-                    احسب احتياجك أو استشر أحد خبرائنا الذكيين
+                  <div className="hidden md:block text-[10px] text-slate-200 whitespace-nowrap">
+                    الحاسبة الهندسية + المستشار الذكي
                   </div>
                 </div>
               </button>
@@ -1613,7 +1628,7 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
                 onClick={() => setMinimized(true)}
                 aria-label="تصغير زر مركز الطاقة الذكي"
                 title="تصغير"
-                className="h-9 w-9 rounded-xl bg-white/95 dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white shadow-lg flex items-center justify-center transition"
+                className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-white/95 dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white shadow-lg flex items-center justify-center transition"
               >
                 <Minimize2 className="w-3.5 h-3.5" />
               </button>
@@ -1625,12 +1640,26 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
       {/* Side Panel / Smart Popup Modal */}
       {isOpen && (
         <div
-          className="fixed inset-0 z-50 bg-[#06294e]/60 dark:bg-slate-950/75 backdrop-blur-sm flex justify-start items-end sm:items-stretch"
+          className={`no-print fixed inset-0 z-50 bg-[#06294e]/60 dark:bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-stretch ${
+            launcherPosition === 'left' ? 'justify-end' : 'justify-start'
+          }`}
           role="dialog"
           aria-modal="true"
           aria-label="مركز الطاقة الذكي"
         >
-          <div className="w-full sm:max-w-2xl h-[92vh] sm:h-full rounded-t-3xl sm:rounded-none shadow-2xl overflow-hidden border-t sm:border-t-0 sm:border-l border-[#cbd5e1] dark:border-slate-800">
+          {launcherPosition === 'left' && (
+            <button
+              type="button"
+              aria-label="إغلاق النافذة الجانبية"
+              onClick={onClose}
+              className="hidden sm:block flex-1 h-full cursor-default"
+            />
+          )}
+          <div
+            className={`w-full sm:max-w-2xl h-[92vh] sm:h-full rounded-t-3xl sm:rounded-none shadow-2xl overflow-hidden border-t sm:border-t-0 ${
+              launcherPosition === 'left' ? 'sm:border-r' : 'sm:border-l'
+            } border-[#cbd5e1] dark:border-slate-800`}
+          >
             <SmartEnergyWorkspace
               snapshot={snapshot}
               calcState={calcState}
@@ -1650,12 +1679,14 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
               variant="drawer"
             />
           </div>
-          <button
-            type="button"
-            aria-label="إغلاق النافذة الجانبية"
-            onClick={onClose}
-            className="hidden sm:block flex-1 h-full cursor-default"
-          />
+          {launcherPosition !== 'left' && (
+            <button
+              type="button"
+              aria-label="إغلاق النافذة الجانبية"
+              onClick={onClose}
+              className="hidden sm:block flex-1 h-full cursor-default"
+            />
+          )}
         </div>
       )}
     </>

@@ -75,6 +75,12 @@ import { SettingsView } from './components/SettingsView';
 import { QuickActionsMenu } from './components/QuickActionsMenu';
 import { PublicShowcaseLanding } from './components/PublicShowcaseLanding';
 import { PublicSiteAdminView } from './components/PublicSiteAdminView';
+import {
+  DEFAULT_SMART_CALC_STATE,
+  SmartEnergyCenter,
+  type SmartCalculatorState,
+  type SmartCenterPanelTab,
+} from './components/public/SmartEnergyCenter';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
 import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './contexts/AuthContext';
 import {
@@ -99,6 +105,8 @@ import {
 import { getCategoryFallbackImage } from './utils/productThumbnails';
 import { isSvgFallbackImage } from './utils/imageCompress';
 import { DEFAULT_APP_SETTINGS } from './utils/settings';
+import type { EnergyConsultantResponse } from './utils/solarKnowledgeEngine';
+import { buildWhatsAppUrl } from './utils/whatsapp';
 
 function findMatchingClient(list: Client[], clientId?: string, clientName?: string): Client | undefined {
   if (clientId) {
@@ -251,6 +259,16 @@ function AppContent() {
   const [reportsSubTab, setReportsSubTab] = useState<ReportsSubTab>('reports');
   const [inventoryOnlyLowStock, setInventoryOnlyLowStock] = useState(false);
   const [navNonce, setNavNonce] = useState(0);
+
+  // Global Smart Energy Center state (accessible across all ERP pages)
+  const [smartCenterOpen, setSmartCenterOpen] = useState(false);
+  const [smartCenterTab, setSmartCenterTab] = useState<SmartCenterPanelTab>('calculator');
+  const [smartCalcState, setSmartCalcState] = useState<SmartCalculatorState>(
+    DEFAULT_SMART_CALC_STATE
+  );
+  const [smartConsultationResult, setSmartConsultationResult] =
+    useState<EnergyConsultantResponse | null>(null);
+  const [smartQuestionText, setSmartQuestionText] = useState('');
 
   const navigateToTab = (tab: ActiveTab | 'inventory-low-stock') => {
     setNavNonce((n) => n + 1);
@@ -2539,6 +2557,34 @@ function AppContent() {
     suppliersDirectory,
   };
 
+  const smartEnergySnapshot = useMemo(
+    () =>
+      buildPublicShowcaseSnapshot({
+        workspaceId: profile?.workspaceId || SHARED_WORKSPACE_ID,
+        settings,
+        products,
+        solarSystems,
+        projects,
+      }),
+    [profile?.workspaceId, settings, products, solarSystems, projects]
+  );
+
+  const openSmartCenterWhatsApp = (messageBody: string) => {
+    const primaryPhone =
+      settings.publicSiteConfig?.whatsappNumber?.trim() ||
+      settings.publicSiteConfig?.offices?.[0]?.phone ||
+      settings.managers?.[0]?.phone ||
+      '0599973304';
+    const href = buildWhatsAppUrl(primaryPhone, messageBody);
+    const link = document.createElement('a');
+    link.href = href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
   if (!authReady) {
     return (
       <div
@@ -2601,8 +2647,8 @@ function AppContent() {
 
         {/* Content Area */}
         <main
-          className={`theme-main flex-1 ${
-            settings.displayDensity === 'compact' ? 'p-3 md:p-5' : 'p-4 md:p-7'
+          className={`theme-main flex-1 pb-24 md:pb-16 ${
+            settings.displayDensity === 'compact' ? 'p-3 md:p-5 pb-24 md:pb-16' : 'p-4 md:p-7 pb-24 md:pb-16'
           } overflow-y-auto print:p-0 print:bg-none print:bg-white print:overflow-visible`}
         >
           {activeSyncError && (
@@ -2883,6 +2929,25 @@ function AppContent() {
         onAddJournalEntry={handleAddJournalEntry}
         onAddPartnerMovement={handleAddPartnerMovement}
         onNavigateTab={navigateToTab}
+      />
+
+      {/* Global Floating Smart Energy Center Button & Modal (All Pages) */}
+      <SmartEnergyCenter
+        snapshot={smartEnergySnapshot}
+        isOpen={smartCenterOpen}
+        onOpen={() => setSmartCenterOpen(true)}
+        onClose={() => setSmartCenterOpen(false)}
+        calcState={smartCalcState}
+        onChangeCalcState={setSmartCalcState}
+        activeTab={smartCenterTab}
+        onChangeTab={setSmartCenterTab}
+        consultationResult={smartConsultationResult}
+        onChangeConsultationResult={setSmartConsultationResult}
+        questionText={smartQuestionText}
+        onChangeQuestionText={setSmartQuestionText}
+        onSendWhatsApp={openSmartCenterWhatsApp}
+        onJumpToCatalog={() => navigateToTab('inventory')}
+        launcherPosition="left"
       />
     </div>
   );

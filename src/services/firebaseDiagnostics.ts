@@ -1,0 +1,534 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  limit,
+  query,
+} from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { auth, db } from '../firebase';
+import { AppSettings, Project, Product, SolarSystemPackage, UserProfile } from '../types';
+import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID } from '../contexts/AuthContext';
+import { saveWorkspaceSettings } from './firestoreErp';
+import { buildPublicShowcaseSnapshot, publishPublicShowcase } from './publicCatalogSync';
+
+export type DiagnosticCheckStatus = 'ok' | 'warning' | 'denied' | 'missing' | 'error';
+
+export interface DiagnosticOpResult {
+  status: DiagnosticCheckStatus;
+  label: string;
+  detail: string;
+  errorCode?: string;
+  latencyMs?: number;
+  exists?: boolean;
+  data?: Record<string, unknown>;
+}
+
+export interface FirebaseDiagnosticReport {
+  checkedAtIso: string;
+  projectId: string;
+  databaseId: string;
+  auth: {
+    signedIn: boolean;
+    uid: string | null;
+    email: string | null;
+    emailVerified: boolean;
+    providerIds: string[];
+    isBootstrapAdmin: boolean;
+  };
+  workspace: {
+    expectedWorkspaceId: string;
+    activeWorkspaceId: string;
+    profileRole: string;
+    matchesSharedWorkspace: boolean;
+  };
+  permissions: {
+    canAccessAdminPanel: boolean;
+    canEditPublicContent: boolean;
+    canReadAppSettings: boolean;
+    canWriteAppSettings: boolean;
+    canPublishPublicCatalog: boolean;
+    hasActiveMembership: boolean;
+  };
+  connectionTest: DiagnosticOpResult;
+  userDocCheck: DiagnosticOpResult;
+  workspaceDocCheck: DiagnosticOpResult;
+  membershipDocCheck: DiagnosticOpResult;
+  readSettingsTest: DiagnosticOpResult;
+  readPublicCatalogTest: DiagnosticOpResult;
+  readInquiriesTest: DiagnosticOpResult;
+  writeSettingsTest?: DiagnosticOpResult;
+  writePublicCatalogTest?: DiagnosticOpResult;
+  diagnosisSummary: string[];
+  needsConsoleRulesPublish: boolean;
+}
+
+function extractErrorCodeAndMsg(err: unknown): { code: string; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || 'unknown-error');
+  let msg = raw;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.error === 'string') {
+      msg = parsed.error;
+    }
+  } catch {
+    // Plain error text
+  }
+  const codeMatch = /(permission-denied|unauthenticated|not-found|unavailable|failed-precondition|invalid-argument|resource-exhausted)/i.exec(
+    `${(err as any)?.code || ''} ${msg}`
+  );
+  return {
+    code: codeMatch ? codeMatch[1].toLowerCase() : String((err as any)?.code || 'unknown'),
+    message: msg,
+  };
+}
+
+export async function runFirebaseReadDiagnostics(params: {
+  profile: UserProfile | null;
+}): Promise<FirebaseDiagnosticReport> {
+  const currentUser = auth.currentUser;
+  const uid = currentUser?.uid || null;
+  const email = currentUser?.email || params.profile?.email || null;
+  const emailVerified = Boolean(currentUser?.emailVerified);
+  const bootstrapAdmin = isBootstrapAdminEmail(email);
+  const activeWorkspaceId = params.profile?.workspaceId || SHARED_WORKSPACE_ID;
+  const targetWsId = SHARED_WORKSPACE_ID;
+
+  // 1. Database Connection Check
+  const connStart = Date.now();
+  let connectionTest: DiagnosticOpResult;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    connectionTest = {
+      status: 'ok',
+      label: 'متصل بقاعدة البيانات (Server Online)',
+      detail: `تم الاتصال بنجاح بقاعدة البيانات (${firebaseConfig.firestoreDatabaseId})`,
+      latencyMs: Date.now() - connStart,
+    };
+  } catch (err) {
+    const { code, message } = extractErrorCodeAndMsg(err);
+    const isPerm = code.includes('permission-denied');
+    connectionTest = {
+      status: isPerm ? 'ok' : 'error',
+      label: isPerm
+        ? 'متصل بالخادم (تم الوصول لنقطة Firestore)'
+        : 'تعذر الوصول إلى الخادم السحابي',
+      detail: isPerm
+        ? 'الخادم يستجيب، لكن قواعد فحص الاتصال مقيدة أو غير منشورة.'
+        : message.slice(0, 180),
+      errorCode: code,
+      latencyMs: Date.now() - connStart,
+    };
+  }
+
+  // 2. users/{uid} check
+  let userDocCheck: DiagnosticOpResult = {
+    status: 'missing',
+    label: 'لم يتم فحص سجل المستخدم',
+    detail: 'المستخدم غير مسجل الدخول.',
+  };
+  let userDocRole = params.profile?.role || 'غير معروف';
+  let userDocWs = params.profile?.workspaceId || 'غير محدد';
+
+  if (uid) {
+    const t0 = Date.now();
+    try {
+      const uSnap = await getDoc(doc(db, 'users', uid));
+      if (uSnap.exists()) {
+        const d = uSnap.data() as Record<string, any>;
+        userDocRole = String(d.role || 'pending');
+        userDocWs = String(d.workspaceId || '');
+        const validMember =
+          userDocWs === SHARED_WORKSPACE_ID &&
+          ['admin', 'partner', 'engineer', 'accountant'].includes(userDocRole);
+        userDocCheck = {
+          status: validMember ? 'ok' : 'warning',
+          label: validMember ? 'مستند المستخدم سليم ومفعّل' : 'مستند المستخدم يحتاج تفعيل الدور أو مساحة العمل',
+          detail: `role=${userDocRole} | workspaceId=${userDocWs || '(فارغ)'}`,
+          exists: true,
+          latencyMs: Date.now() - t0,
+          data: {
+            uid: d.uid,
+            email: d.email,
+            role: userDocRole,
+            workspaceId: userDocWs,
+          },
+        };
+      } else {
+        userDocCheck = {
+          status: 'missing',
+          label: 'مستند users/{uid} غير موجود',
+          detail: `لم يُعثر على users/${uid} في Firestore.`,
+          exists: false,
+          latencyMs: Date.now() - t0,
+        };
+      }
+    } catch (err) {
+      const { code, message } = extractErrorCodeAndMsg(err);
+      userDocCheck = {
+        status: code.includes('permission-denied') ? 'denied' : 'error',
+        label: 'فشل قراءة users/{uid}',
+        detail: message.slice(0, 180),
+        errorCode: code,
+        latencyMs: Date.now() - t0,
+      };
+    }
+  }
+
+  // 3. workspaces/rawafid-main check
+  let workspaceDocCheck: DiagnosticOpResult = {
+    status: 'missing',
+    label: 'لم يتم الفحص',
+    detail: 'يتطلب تسجيل الدخول.',
+  };
+  if (uid) {
+    const t0 = Date.now();
+    try {
+      const wsSnap = await getDoc(doc(db, 'workspaces', targetWsId));
+      if (wsSnap.exists()) {
+        const d = wsSnap.data() as Record<string, any>;
+        workspaceDocCheck = {
+          status: 'ok',
+          label: 'مستند workspaces/rawafid-main موجود',
+          detail: `name=${d.name || '-'} | status=${d.status || 'active'} | ownerId=${d.ownerId || '-'}`,
+          exists: true,
+          latencyMs: Date.now() - t0,
+          data: { id: d.id, name: d.name, status: d.status, ownerId: d.ownerId },
+        };
+      } else {
+        workspaceDocCheck = {
+          status: 'missing',
+          label: 'مستند workspaces/rawafid-main غير منشأ بعد',
+          detail: 'يمكن تهيئته بضغطة زر عبر أداة الإصلاح أدناه.',
+          exists: false,
+          latencyMs: Date.now() - t0,
+        };
+      }
+    } catch (err) {
+      const { code, message } = extractErrorCodeAndMsg(err);
+      workspaceDocCheck = {
+        status: code.includes('permission-denied') ? 'denied' : 'error',
+        label: 'تعذر قراءة workspaces/rawafid-main',
+        detail: message.slice(0, 180),
+        errorCode: code,
+        latencyMs: Date.now() - t0,
+      };
+    }
+  }
+
+  // 4. workspaces/rawafid-main/members/{uid} check
+  let membershipDocCheck: DiagnosticOpResult = {
+    status: 'missing',
+    label: 'لم يتم الفحص',
+    detail: 'يتطلب تسجيل الدخول.',
+  };
+  if (uid) {
+    const t0 = Date.now();
+    try {
+      const mSnap = await getDoc(doc(db, 'workspaces', targetWsId, 'members', uid));
+      if (mSnap.exists()) {
+        const d = mSnap.data() as Record<string, any>;
+        const active = d.status === 'active';
+        membershipDocCheck = {
+          status: active ? 'ok' : 'warning',
+          label: active ? 'عضوية rawafid-main نشطة' : 'العضوية معطلة',
+          detail: `role=${d.role || '-'} | status=${d.status || '-'}`,
+          exists: true,
+          latencyMs: Date.now() - t0,
+          data: { uid: d.uid, role: d.role, status: d.status, email: d.email },
+        };
+      } else {
+        membershipDocCheck = {
+          status: 'missing',
+          label: 'سجل العضوية داخل members غير موجود',
+          detail: `المسار workspaces/${targetWsId}/members/${uid} غير منشأ بعد.`,
+          exists: false,
+          latencyMs: Date.now() - t0,
+        };
+      }
+    } catch (err) {
+      const { code, message } = extractErrorCodeAndMsg(err);
+      membershipDocCheck = {
+        status: code.includes('permission-denied') ? 'denied' : 'error',
+        label: 'تعذر قراءة عضوية rawafid-main',
+        detail: message.slice(0, 180),
+        errorCode: code,
+        latencyMs: Date.now() - t0,
+      };
+    }
+  }
+
+  // 5. Read Test: appSettings/rawafid-main
+  let readSettingsTest: DiagnosticOpResult = {
+    status: 'error',
+    label: 'يتطلب تسجيل الدخول',
+    detail: 'لم يتم الفحص.',
+  };
+  if (uid) {
+    const t0 = Date.now();
+    try {
+      const snap = await getDoc(doc(db, 'appSettings', targetWsId));
+      if (snap.exists()) {
+        const d = snap.data() as Record<string, any>;
+        readSettingsTest = {
+          status: 'ok',
+          label: 'نجح اختبار القراءة (appSettings/rawafid-main)',
+          detail: `المستند موجود · ownerId=${d.ownerId || '-'} · يحوي publicSiteConfig=${Boolean(d.publicSiteConfig)}`,
+          exists: true,
+          latencyMs: Date.now() - t0,
+          data: { ownerId: d.ownerId, workspaceId: d.workspaceId },
+        };
+      } else {
+        readSettingsTest = {
+          status: 'missing',
+          label: 'قراءة مسموحة (المستند لم يُنشأ بعد)',
+          detail: 'القاعدة سمحت بالقراءة، وسيتم إنشاء المستند عند أول حفظ.',
+          exists: false,
+          latencyMs: Date.now() - t0,
+        };
+      }
+    } catch (err) {
+      const { code, message } = extractErrorCodeAndMsg(err);
+      readSettingsTest = {
+        status: code.includes('permission-denied') ? 'denied' : 'error',
+        label: 'فشل اختبار قراءة إعدادات الموقع (appSettings/rawafid-main)',
+        detail: message.slice(0, 200),
+        errorCode: code,
+        latencyMs: Date.now() - t0,
+      };
+    }
+  }
+
+  // 6. Read Test: publicCatalog/rawafid-main
+  let readPublicCatalogTest: DiagnosticOpResult;
+  {
+    const t0 = Date.now();
+    try {
+      const snap = await getDoc(doc(db, 'publicCatalog', targetWsId));
+      if (snap.exists()) {
+        const d = snap.data() as Record<string, any>;
+        readPublicCatalogTest = {
+          status: 'ok',
+          label: 'نجح اختبار القراءة (publicCatalog/rawafid-main)',
+          detail: `منشور بتاريخ ${d.publishedAt || '-'} · المنتجات=${Array.isArray(d.products) ? d.products.length : 0}`,
+          exists: true,
+          latencyMs: Date.now() - t0,
+          data: { ownerId: d.ownerId, publishedAt: d.publishedAt },
+        };
+      } else {
+        readPublicCatalogTest = {
+          status: 'missing',
+          label: 'قراءة مسموحة (publicCatalog غير منشور بعد)',
+          detail: 'يمكن نشره بالضغط على حفظ ونشر التعديلات.',
+          exists: false,
+          latencyMs: Date.now() - t0,
+        };
+      }
+    } catch (err) {
+      const { code, message } = extractErrorCodeAndMsg(err);
+      readPublicCatalogTest = {
+        status: code.includes('permission-denied') ? 'denied' : 'error',
+        label: 'فشل قراءة publicCatalog/rawafid-main',
+        detail: message.slice(0, 200),
+        errorCode: code,
+        latencyMs: Date.now() - t0,
+      };
+    }
+  }
+
+  // 7. Read Test: publicInquiries
+  let readInquiriesTest: DiagnosticOpResult = {
+    status: 'error',
+    label: 'يتطلب تسجيل الدخول',
+    detail: 'لم يتم الفحص.',
+  };
+  if (uid) {
+    const t0 = Date.now();
+    try {
+      const snap = await getDocs(query(collection(db, 'publicInquiries'), limit(3)));
+      readInquiriesTest = {
+        status: 'ok',
+        label: 'نجح اختبار قراءة طلبات الزبائن (publicInquiries)',
+        detail: `تمت القراءة بنجاح (عدد العينة المقروءة: ${snap.size})`,
+        exists: !snap.empty,
+        latencyMs: Date.now() - t0,
+      };
+    } catch (err) {
+      const { code, message } = extractErrorCodeAndMsg(err);
+      readInquiriesTest = {
+        status: code.includes('permission-denied') ? 'denied' : 'error',
+        label: 'فشل قراءة publicInquiries',
+        detail: message.slice(0, 200),
+        errorCode: code,
+        latencyMs: Date.now() - t0,
+      };
+    }
+  }
+
+  const hasActiveRole = ['admin', 'partner', 'engineer', 'accountant'].includes(userDocRole);
+  const canAccessAdminPanel = Boolean(
+    currentUser && emailVerified && (bootstrapAdmin || (hasActiveRole && userDocWs === SHARED_WORKSPACE_ID))
+  );
+  const hasActiveMembership =
+    membershipDocCheck.status === 'ok' ||
+    (userDocCheck.status === 'ok' && userDocWs === SHARED_WORKSPACE_ID) ||
+    bootstrapAdmin;
+
+  const diagnosisSummary: string[] = [];
+  let needsConsoleRulesPublish = false;
+
+  if (!currentUser) {
+    diagnosisSummary.push('المستخدم غير مسجل الدخول عبر Firebase Authentication.');
+  } else if (!emailVerified) {
+    diagnosisSummary.push('البريد الإلكتروني غير موثق (email_verified = false)، وقواعد Firestore تشترط بريداً موثقاً.');
+  }
+
+  if (readSettingsTest.status === 'denied' || readInquiriesTest.status === 'denied') {
+    if (bootstrapAdmin && emailVerified) {
+      needsConsoleRulesPublish = true;
+      diagnosisSummary.push(
+        `الحساب (${email}) مُدرج كـ Bootstrap Admin ويمتلك workspaceId=${userDocWs}، لكن قاعدة بيانات Firestore رفضت العملية (permission-denied). هذا يعني أن نسخة firestore.rules المنشورة حالياً على مشروع Firebase (${firebaseConfig.projectId}) ما زالت قديمة أو تمنع قراءة مستند غير موجود أو لم تُحدَّث بعد.`
+      );
+    } else if (!hasActiveRole || userDocWs !== SHARED_WORKSPACE_ID) {
+      diagnosisSummary.push(
+        `ملف المستخدم في users/${uid} يحمل role=${userDocRole} و workspaceId=${userDocWs}. يجب أن يكون workspaceId = "rawafid-main" والدور ضمن الإدارة/الشركاء.`
+      );
+    }
+  }
+
+  if (workspaceDocCheck.status === 'denied' || membershipDocCheck.status === 'denied') {
+    needsConsoleRulesPublish = true;
+  }
+
+  if (diagnosisSummary.length === 0) {
+    if (readSettingsTest.status === 'ok' || readSettingsTest.status === 'missing') {
+      diagnosisSummary.push('مصادقة المستخدم وقراءة الإعدادات ومساحة العمل تعمل بشكل طبيعي.');
+    }
+  }
+
+  return {
+    checkedAtIso: new Date().toISOString(),
+    projectId: firebaseConfig.projectId,
+    databaseId: firebaseConfig.firestoreDatabaseId,
+    auth: {
+      signedIn: Boolean(currentUser),
+      uid,
+      email,
+      emailVerified,
+      providerIds: currentUser?.providerData?.map((p) => p.providerId) || [],
+      isBootstrapAdmin: bootstrapAdmin,
+    },
+    workspace: {
+      expectedWorkspaceId: SHARED_WORKSPACE_ID,
+      activeWorkspaceId,
+      profileRole: userDocRole,
+      matchesSharedWorkspace: activeWorkspaceId === SHARED_WORKSPACE_ID,
+    },
+    permissions: {
+      canAccessAdminPanel,
+      canEditPublicContent: canAccessAdminPanel,
+      canReadAppSettings: readSettingsTest.status === 'ok' || readSettingsTest.status === 'missing',
+      canWriteAppSettings: false,
+      canPublishPublicCatalog: false,
+      hasActiveMembership,
+    },
+    connectionTest,
+    userDocCheck,
+    workspaceDocCheck,
+    membershipDocCheck,
+    readSettingsTest,
+    readPublicCatalogTest,
+    readInquiriesTest,
+    diagnosisSummary,
+    needsConsoleRulesPublish,
+  };
+}
+
+export async function runFirebaseWriteTests(params: {
+  settings: AppSettings;
+  products: Product[];
+  solarSystems: SolarSystemPackage[];
+  projects: Project[];
+  inquiryEmails?: string[];
+}): Promise<{
+  writeSettingsTest: DiagnosticOpResult;
+  writePublicCatalogTest: DiagnosticOpResult;
+  needsConsoleRulesPublish: boolean;
+}> {
+  const targetWsId = SHARED_WORKSPACE_ID;
+
+  // 1. Safe non-destructive write test on appSettings/rawafid-main
+  let writeSettingsTest: DiagnosticOpResult;
+  const t0 = Date.now();
+  try {
+    await saveWorkspaceSettings(targetWsId, params.settings);
+    writeSettingsTest = {
+      status: 'ok',
+      label: 'نجح اختبار الكتابة (appSettings/rawafid-main)',
+      detail: 'تم حفظ وتحديث إعدادات الموقع الخارجي بنجاح في Firestore.',
+      latencyMs: Date.now() - t0,
+    };
+  } catch (err) {
+    const { code, message } = extractErrorCodeAndMsg(err);
+    writeSettingsTest = {
+      status: code.includes('permission-denied') ? 'denied' : 'error',
+      label: 'فشل اختبار الكتابة (appSettings/rawafid-main)',
+      detail: message.slice(0, 220),
+      errorCode: code,
+      latencyMs: Date.now() - t0,
+    };
+  }
+
+  // 2. Safe non-destructive write test on publicCatalog/rawafid-main
+  let writePublicCatalogTest: DiagnosticOpResult;
+  const t1 = Date.now();
+  try {
+    const snapshot = buildPublicShowcaseSnapshot({
+      workspaceId: targetWsId,
+      settings: params.settings,
+      products: params.products,
+      solarSystems: params.solarSystems,
+      projects: params.projects,
+    });
+    const res = await publishPublicShowcase(snapshot, params.inquiryEmails);
+    if (res.firestoreSaved) {
+      writePublicCatalogTest = {
+        status: 'ok',
+        label: 'نجح اختبار النشر في Firestore (publicCatalog/rawafid-main)',
+        detail: res.apiSaved
+          ? 'تم الحفظ في Firestore وفي ذاكرة الخادم (/api/public-showcase) معاً.'
+          : 'تم الحفظ في Firestore بنجاح.',
+        latencyMs: Date.now() - t1,
+      };
+    } else {
+      const { code, message } = extractErrorCodeAndMsg(res.error || 'permission-denied');
+      writePublicCatalogTest = {
+        status: code.includes('permission-denied') ? 'denied' : 'error',
+        label: 'فشل اختبار النشر في Firestore (publicCatalog/rawafid-main)',
+        detail: `${message.slice(0, 200)}${res.apiSaved ? ' (تم الحفظ مؤقتاً في خادم API فقط)' : ''}`,
+        errorCode: code,
+        latencyMs: Date.now() - t1,
+      };
+    }
+  } catch (err) {
+    const { code, message } = extractErrorCodeAndMsg(err);
+    writePublicCatalogTest = {
+      status: code.includes('permission-denied') ? 'denied' : 'error',
+      label: 'فشل اختبار النشر (publicCatalog/rawafid-main)',
+      detail: message.slice(0, 220),
+      errorCode: code,
+      latencyMs: Date.now() - t1,
+    };
+  }
+
+  const needsConsoleRulesPublish =
+    writeSettingsTest.status === 'denied' || writePublicCatalogTest.status === 'denied';
+
+  return {
+    writeSettingsTest,
+    writePublicCatalogTest,
+    needsConsoleRulesPublish,
+  };
+}
