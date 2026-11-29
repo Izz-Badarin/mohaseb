@@ -305,6 +305,7 @@ export interface JournalEntry {
 export type ContractType = 'supply' | 'turnkey' | 'maintenance';
 export type ContractCurrencyCode = 'ILS' | 'USD' | 'JOD';
 export type PowerType = 'none' | 'solar_w' | 'inverter_kw' | 'wind_kw';
+export type ContractPowerSourceType = 'grid' | 'battery' | 'hybrid';
 export type ContractMountingSurface =
   | 'concrete_roof'
   | 'metal_roof'
@@ -396,6 +397,8 @@ export interface ContractState {
   customTerms?: string;
   clientNeedsSummary?: string;
   selectedItems: ContractSelectedItem[];
+  powerType?: ContractPowerSourceType;
+  batteryWarrantyEndDate?: string;
   contractStatus?: ContractLifecycleStatus;
   archivedAt?: string;
   expiryDate?: string;
@@ -437,6 +440,20 @@ export interface SavedContract {
   state: ContractState;
 }
 
+export type ContractAttachmentCategory = 'scanned_contract' | 'site_photo' | 'other';
+
+export interface ContractAttachment {
+  id: string;
+  title: string;
+  category: ContractAttachmentCategory;
+  contractNumber?: string;
+  clientName?: string;
+  dataUrl: string;
+  mimeType: string;
+  uploadedAt: string;
+  notes?: string;
+}
+
 export type UserRole = 'admin' | 'partner' | 'engineer' | 'accountant' | 'pending';
 
 export interface UserProfile {
@@ -471,6 +488,7 @@ export type DailyGoalStatus = 'pending' | 'achieved';
 export interface DailyGoal {
   id: string;
   date: string;
+  dueDate?: string;
   deadline?: string;
   title: string;
   assigneeName: string;
@@ -481,5 +499,17 @@ export interface DailyGoal {
   status: DailyGoalStatus;
   achievedAt?: string;
   notes?: string;
+}
+
+export interface ExpiringContractAlert {
+  contractId: string;
+  contractNumber: string;
+  contractType: ContractType;
+  clientName: string;
+  clientPhone?: string;
+  expiryDate: string;
+  daysRemaining: number;
+  contractTotal: number;
+  currency: ContractCurrencyCode;
 }
 

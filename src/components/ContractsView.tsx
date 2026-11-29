@@ -4,10 +4,12 @@ import {
   CheckRecord,
   Client,
   ContractAccessoryLine,
+  ContractAttachment,
   ContractCurrencyCode,
   ContractEquipmentItem,
   ContractLifecycleStatus,
   ContractMountingSurface,
+  ContractPowerSourceType,
   ContractState,
   ContractSupplierDirectoryItem,
   ContractType,
@@ -73,13 +75,22 @@ import {
   BellRing,
   FileDown,
   Clock,
+  Info,
+  BatteryCharging,
+  PlugZap,
+  ShieldAlert,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
 import { buildWhatsAppUrl, normalizeWhatsAppPhone } from '../utils/whatsapp';
 import { exportA4PagesToPdf } from '../utils/pdfExport';
-import { buildContractWhatsAppTableMessage } from '../utils/contractWhatsAppFormatter';
 import { ContractWhatsAppShareModal } from './ContractWhatsAppShareModal';
+import {
+  computeBatteryWarrantyInfo,
+  ContractPowerSourceBadgeInfo,
+  deriveContractPowerSourceBadge,
+  monitorActiveContractsBatteryWarranty,
+} from '../utils/batteryWarrantyMonitor';
 import {
   deleteErpDoc,
   subscribeWorkspaceCollection,
@@ -100,6 +111,85 @@ export interface ContractPipelinePayload {
   };
 }
 
+const BATTERY_CAPACITY_TOOLTIP_TEXT =
+  'سعة البطاريات (kWh) تشير إلى الطاقة المخزنة القابلة للاستخدام لاحقاً، بينما قدرة النظام (kW / kWp) تشير إلى أقصى طاقة لحظية يمكن للنظام توليدها وتشغيلها.';
+
+const BatteryCapacityInfoTooltip: React.FC<{ align?: 'center' | 'right' }> = ({ align = 'center' }) => {
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+
+  return (
+    <span
+      className="no-print relative inline-flex items-center group/battip"
+      onMouseLeave={() => setPinnedOpen(false)}
+    >
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setPinnedOpen((v) => !v);
+        }}
+        title={BATTERY_CAPACITY_TOOLTIP_TEXT}
+        aria-label={BATTERY_CAPACITY_TOOLTIP_TEXT}
+        aria-expanded={pinnedOpen}
+        className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-sky-500/20 hover:bg-sky-500/35 text-sky-300 border border-sky-400/50 transition focus:outline-none focus:ring-2 focus:ring-sky-400"
+      >
+        <Info className="w-2.5 h-2.5" />
+      </button>
+      <span
+        role="tooltip"
+        className={`pointer-events-none absolute bottom-full mb-2 z-50 w-64 rounded-xl border border-sky-400/50 bg-slate-950/95 px-3 py-2 text-right text-[10px] font-normal leading-relaxed text-slate-100 shadow-2xl transition-all duration-150 ${
+          align === 'right' ? 'right-0' : 'left-1/2 -translate-x-1/2'
+        } ${
+          pinnedOpen
+            ? 'opacity-100 visible translate-y-0'
+            : 'opacity-0 invisible translate-y-1 group-hover/battip:opacity-100 group-hover/battip:visible group-hover/battip:translate-y-0 group-focus-within/battip:opacity-100 group-focus-within/battip:visible group-focus-within/battip:translate-y-0'
+        }`}
+      >
+        <span className="block font-extrabold text-sky-300 mb-0.5">الفرق بين سعة البطاريات وقدرة النظام</span>
+        <span>
+          <strong className="text-emerald-300">سعة البطاريات (kWh)</strong> تشير إلى{' '}
+          <strong>الطاقة المخزنة</strong>، بينما{' '}
+          <strong className="text-amber-300">قدرة النظام (kW)</strong> تشير إلى{' '}
+          <strong>أقصى طاقة لحظية</strong> يمكن للنظام توليدها.
+        </span>
+      </span>
+    </span>
+  );
+};
+
+const ContractPowerSourceBadge: React.FC<{
+  info: ContractPowerSourceBadgeInfo;
+  compact?: boolean;
+}> = ({ info, compact = false }) => {
+  const toneClasses =
+    info.tone === 'emerald'
+      ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+      : info.tone === 'cyan'
+      ? 'bg-cyan-500/15 border-cyan-500/45 text-cyan-200'
+      : info.tone === 'amber'
+      ? 'bg-amber-500/15 border-amber-500/45 text-amber-300'
+      : 'bg-slate-800/80 border-slate-700 text-slate-300';
+
+  const Icon =
+    info.mode === 'battery' || info.mode === 'hybrid'
+      ? BatteryCharging
+      : info.mode === 'grid'
+      ? PlugZap
+      : Wrench;
+
+  return (
+    <span
+      title={`${info.badgeText} — ${info.detailText}`}
+      className={`inline-flex items-center gap-1.5 rounded-lg border font-bold ${
+        compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'
+      } ${toneClasses}`}
+    >
+      <Icon className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+      <span>{compact ? info.shortText : info.badgeText}</span>
+    </span>
+  );
+};
+
 interface ContractsViewProps {
   clients: Client[];
   products: Product[];
@@ -113,6 +203,10 @@ interface ContractsViewProps {
   onAddSupplierWithDirectory?: (sup: Supplier, dirItem: ContractSupplierDirectoryItem) => void;
   initialSubTab?: ContractsSubTab;
   navNonce?: number;
+  contractAttachments?: ContractAttachment[];
+  projects?: Project[];
+  onAddContractAttachment?: (attachment: ContractAttachment) => void;
+  onDeleteContractAttachment?: (attachmentId: string) => void;
 }
 
 const EQUIPMENT_CATEGORIES = [
@@ -319,6 +413,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   onAddSupplierWithDirectory,
   initialSubTab = 'editor',
   navNonce = 0,
+  contractAttachments = [],
+  projects = [],
+  onAddContractAttachment,
+  onDeleteContractAttachment,
 }) => {
   const { settings } = useAppSettings();
   const { isCloudActive, profile } = useAuth();
@@ -326,7 +424,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const lastHandledDraftNonceRef = useRef<number | null>(null);
   const cloudSyncDebounceRef = useRef<number | null>(null);
   const contractPrintRef = useRef<HTMLDivElement | null>(null);
+  const summaryPdfRef = useRef<HTMLDivElement | null>(null);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isExportingSummaryPdf, setIsExportingSummaryPdf] = useState(false);
   const setCatalog = onCatalogChange;
 
   useEffect(() => {
@@ -447,6 +547,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [reminderCopied, setReminderCopied] = useState(false);
   const [waShareDraft, setWaShareDraft] = useState<{
     contractId: string;
+    contractState: ContractState;
     phone: string;
     introNote?: string;
     mode?: 'image' | 'table';
@@ -765,6 +866,25 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
   };
 
+  const handleExportSelectedContractSummaryPdf = async () => {
+    if (isExportingSummaryPdf) return;
+    setIsExportingSummaryPdf(true);
+    try {
+      const safeNum = (state.contractNumber || 'contract').replace(/[^0-9A-Za-z\u0600-\u06FF_-]/g, '_');
+      const savedName = await exportA4PagesToPdf(
+        summaryPdfRef.current,
+        `rawafid-contract-details-${safeNum}.pdf`,
+        { pageSelector: '.contract-summary-a4-page' }
+      );
+      showNotice(`تم تصدير تفاصيل العقد المختار إلى ملف PDF مهني (${savedName}).`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'تعذر تصدير بطاقة تفاصيل العقد PDF.';
+      showNotice(message);
+    } finally {
+      setIsExportingSummaryPdf(false);
+    }
+  };
+
   const formatMoney = (amount: number, currency: ContractCurrencyCode = state.currency) => {
     const sym = CONTRACT_CURRENCY_META[currency].symbol;
     return `${Number(amount || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${sym}`;
@@ -1015,6 +1135,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       inverterKw: systemCounts.inverterKw,
       solarKwp: systemCounts.solarKwp,
       windKw: systemCounts.windKw,
+      batteryKwh: systemCounts.batteryKwh,
+      panelCount: systemCounts.panelCount,
       cashOnlyCost: pricingSummary.equipmentCashCost,
       deferredCost: pricingSummary.equipmentChequeCost,
       accessoriesCost: pricingSummary.accessoriesTotalCost,
@@ -1838,6 +1960,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
     setWaShareDraft({
       contractId: sc.id,
+      contractState: sc.state,
       phone: resolvedPhone,
       introNote: options?.introNote,
       mode: options?.mode || 'image',
@@ -2034,23 +2157,33 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
     return (
       <>
-        <div className="grid grid-cols-4 gap-2 bg-[#fff5ee]/95 border-[1.5px] border-[#f37021] rounded-lg p-2.5 mb-3 text-center">
+        <div className="grid grid-cols-5 gap-2 bg-[#fff5ee]/95 border-[1.5px] border-[#f37021] rounded-lg p-2.5 mb-2 text-center">
           <div>
-            <div className="text-[0.7rem] text-[#475569] font-bold">القدرة الإجمالية للعاكس</div>
-            <div className="text-[0.92rem] font-black text-[#06294e]">{metrics.inverterKw.toFixed(1)} kW</div>
+            <div className="text-[0.68rem] text-[#475569] font-bold">قدرة العاكس (النظام)</div>
+            <div className="text-[0.9rem] font-black text-[#06294e]">{metrics.inverterKw.toFixed(1)} kW</div>
           </div>
           <div>
-            <div className="text-[0.7rem] text-[#475569] font-bold">قدرة الألواح الشمسية</div>
-            <div className="text-[0.92rem] font-black text-[#06294e]">{metrics.solarKwp.toFixed(2)} kWp</div>
+            <div className="text-[0.68rem] text-[#475569] font-bold">قدرة الألواح الشمسية</div>
+            <div className="text-[0.9rem] font-black text-[#06294e]">{metrics.solarKwp.toFixed(2)} kWp</div>
           </div>
           <div>
-            <div className="text-[0.7rem] text-[#475569] font-bold">قدرة طاقة الرياح</div>
-            <div className="text-[0.92rem] font-black text-[#06294e]">{metrics.windKw.toFixed(1)} kW</div>
+            <div className="text-[0.68rem] text-[#475569] font-bold flex items-center justify-center gap-1">
+              <span>سعة تخزين البطاريات</span>
+              <BatteryCapacityInfoTooltip />
+            </div>
+            <div className="text-[0.9rem] font-black text-emerald-700">{metrics.batteryKwh.toFixed(1)} kWh</div>
           </div>
           <div>
-            <div className="text-[0.7rem] text-[#475569] font-bold">المجموع الإجمالي للعقد</div>
-            <div className="text-[0.92rem] font-black text-[#f37021]">{formatMoney(state.contractTotal)}</div>
+            <div className="text-[0.68rem] text-[#475569] font-bold">قدرة طاقة الرياح</div>
+            <div className="text-[0.9rem] font-black text-[#06294e]">{metrics.windKw.toFixed(1)} kW</div>
           </div>
+          <div>
+            <div className="text-[0.68rem] text-[#475569] font-bold">المجموع الإجمالي للعقد</div>
+            <div className="text-[0.9rem] font-black text-[#f37021]">{formatMoney(state.contractTotal)}</div>
+          </div>
+        </div>
+        <div className="border border-sky-300 bg-sky-50/90 rounded-lg px-3 py-1.5 mb-3 text-[0.73rem] text-[#06294e] leading-snug">
+          <strong>توضيح فني معتمد:</strong> إن <strong>قدرة النظام (System Capacity)</strong> (قدرة العاكس <strong>kW</strong> وقدرة الألواح <strong>kWp</strong> وقدرة الرياح <strong>kW</strong>) تختلف تقنياً عن <strong>سعة البطاريات (Battery Capacity)</strong> (<strong>kWh</strong>)؛ فقدرة النظام تمثل الاستطاعة الكهربائية الفورية للتشغيل والتوليد، بينما سعة البطاريات تمثل مخزون الطاقة بالبطاريات.
         </div>
 
         <table className="w-full border-collapse mb-3 text-[0.79rem] bg-white/90">
@@ -2305,10 +2438,16 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 'المادة الثانية: موضوع البيع والتوريد (بدون تركيب أو أجور عمالة)',
                 <>
                   اتفق البائع على بيع وتوريد معدات الطاقة الشمسية وتخزين الطاقة وطاقة الرياح المبينة في{' '}
-                  <strong>ملحق رقم (1)</strong> (بإجمالي قدرات: عاكس{' '}
+                  <strong>ملحق رقم (1)</strong> (بإجمالي قدرات تشغيل وتوليد: عاكس{' '}
                   <strong>{metrics.inverterKw.toFixed(1)} kW</strong>، ألواح{' '}
                   <strong>{metrics.solarKwp.toFixed(2)} kWp</strong>، رياح{' '}
-                  <strong>{metrics.windKw.toFixed(1)} kW</strong>) بحالة جديدة ومطابقة للمواصفات المصنعية. ويقر
+                  <strong>{metrics.windKw.toFixed(1)} kW</strong>
+                  {metrics.batteryKwh > 0 && (
+                    <>
+                      ، وسعة تخزين بطاريات منفصلة قدرها <strong>{metrics.batteryKwh.toFixed(1)} kWh</strong> (علماً أن سعة البطاريات تمثل مخزون الطاقة وليست نفسها قدرة التشغيل kW)
+                    </>
+                  )}
+                  ) بحالة جديدة ومطابقة للمواصفات المصنعية. ويقر
                   الطرفان صراحةً بأن هذا العقد يقتصر على <strong>بيع وتسليم المعدات فقط</strong> ولا يشمل بأي حال
                   أعمال تركيب أو تمديدات أو هياكل أو حفر أو تشغيل ميداني أو أجور عمالة فنية، وما لم يبرم الطرفان
                   عقد تركيب مستقل تنتهي التزامات البائع التسليمية فور توقيع محضر التسليم والاستلام.
@@ -2470,8 +2609,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   يلتزم الطرف الأول بتوريد وتركيب وفحص وبرمجة وتشغيل نظام طاقة متجددة متكامل بقدرة عاكس{' '}
                   <strong>{metrics.inverterKw.toFixed(1)} kW</strong> وقدرة ألواح شمسية{' '}
                   <strong>{metrics.solarKwp.toFixed(2)} kWp</strong> وقدرة توربينات رياح{' '}
-                  <strong>{metrics.windKw.toFixed(1)} kW</strong> شاملاً الهياكل والتمديدات والحماية في موقع الطرف
-                  الثاني المبين أعلاه.
+                  <strong>{metrics.windKw.toFixed(1)} kW</strong>
+                  {metrics.batteryKwh > 0 && (
+                    <>
+                      {' '}مع سعة تخزين بطاريات منفصلة <strong>{metrics.batteryKwh.toFixed(1)} kWh</strong> (حيث تمثل سعة البطاريات مخزون الطاقة بالكيلوواط ساعة ولا تساوي قدرة النظام اللحظية بالكيلوواط)
+                    </>
+                  )}{' '}
+                  شاملاً الهياكل والتمديدات والحماية في موقع الطرف الثاني المبين أعلاه.
                 </>
               )}
               {renderClauseBlock(
@@ -2883,6 +3027,27 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     (sc) => getContractLifecycleStatus(sc.state) === 'archived'
   ).length;
 
+  const activeContractPowerBadge = useMemo(
+    () => deriveContractPowerSourceBadge(state, catalog),
+    [state, catalog]
+  );
+
+  const batteryWarrantyMonitor = useMemo(
+    () => monitorActiveContractsBatteryWarranty(activeContracts, catalog, { alertDaysBefore: 90 }),
+    [activeContracts, catalog]
+  );
+
+  const activePowerSummary = useMemo(() => {
+    let batteryBased = 0;
+    let gridBased = 0;
+    activeContracts.forEach((sc) => {
+      const info = deriveContractPowerSourceBadge(sc.state, catalog);
+      if (info.mode === 'battery' || info.mode === 'hybrid') batteryBased += 1;
+      else if (info.mode === 'grid') gridBased += 1;
+    });
+    return { batteryBased, gridBased };
+  }, [activeContracts, catalog]);
+
   const subTabsConfig: {
     id: ContractsSubTab;
     label: string;
@@ -2896,37 +3061,28 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       id: 'saved',
       label: 'العقود النشطة',
       count: activeContracts.length,
-      alertCount: contractExpirationAlerts.length,
+      alertCount: contractExpirationAlerts.length + batteryWarrantyMonitor.alerts.length,
       icon: BookmarkCheck,
     },
     { id: 'archive', label: 'الأرشيف', count: archivedContracts.length, icon: Archive },
     { id: 'quotations', label: 'عروض الأسعار', icon: FileText },
   ];
 
-  const contractWhatsAppText = useMemo(
-    () =>
-      buildContractWhatsAppTableMessage({
-        state,
-        metrics,
-        companyNameAr: settings.companyNameAr,
-        catalog,
-        includeEquipmentRows: true,
-      }),
-    [state, metrics, settings.companyNameAr, catalog]
-  );
-
   return (
     <div className="space-y-4">
       {/* Dedicated Contracts Module Header & Sub-Navigation (Hidden in Print) */}
       <div className="no-print bg-slate-900/95 p-4 sm:p-5 rounded-2xl border border-slate-800 shadow-lg space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              <FileSignature className="w-5 h-5 text-amber-400" />
-              إدارة عقود المشاريع وعروض الأسعار
-            </h2>
-            <p className="text-xs text-slate-400 mt-1">
-              وحدة متخصصة لتحرير العقود القانونية A4، معالج الأنظمة الذكي، أرشيف العقود المحفوظة، وعروض الأسعار — بمعزل تام عن حسابات الموردين والمشتريات.
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                <FileSignature className="w-5 h-5 text-amber-400" />
+                إدارة عقود المشاريع وعروض الأسعار
+              </h2>
+              <ContractPowerSourceBadge info={activeContractPowerBadge} />
+            </div>
+            <p className="text-xs text-slate-400">
+              وحدة متخصصة لتحرير العقود القانونية A4، معالج الأنظمة الذكي، أرشيف العقود المحفوظة، وعروض الأسعار — النشطة: {activePowerSummary.batteryBased} يعتمد على البطاريات/هجين · {activePowerSummary.gridBased} على الشبكة (On-Grid).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3180,6 +3336,56 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         </div>
       )}
 
+      {/* Active Battery Warranty Alerts Banner inside Contracts Dashboard */}
+      {batteryWarrantyMonitor.alerts.length > 0 && (
+        <div className="no-print bg-amber-950/25 border border-amber-500/40 rounded-2xl p-3.5 shadow-lg space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-black text-amber-300">
+              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                تنبيهات ضمان البطاريات في العقود النشطة ({batteryWarrantyMonitor.alerts.length})
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-300 font-mono tabular-nums">
+              منتهي: {batteryWarrantyMonitor.expiredCount} · يقترب خلال 90 يوم: {batteryWarrantyMonitor.criticalCount + batteryWarrantyMonitor.upcomingCount}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {batteryWarrantyMonitor.alerts.slice(0, 6).map((alert) => {
+              const targetSc = activeContracts.find((c) => c.id === alert.contractId);
+              return (
+                <button
+                  key={`bat-warn-${alert.contractId}`}
+                  type="button"
+                  onClick={() => targetSc && handleLoadSavedContract(targetSc)}
+                  className="text-right bg-slate-950/75 hover:bg-slate-950 border border-slate-800 hover:border-amber-500/45 rounded-xl px-3 py-2 text-[11px] flex items-center justify-between gap-2 transition"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono font-bold text-amber-400 truncate">
+                      {alert.contractNumber} · {alert.clientName}
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      انتهاء ضمان البطاريات: {alert.warrantyEndDate} ({alert.batteryKwh.toFixed(1)} kWh)
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold shrink-0 tabular-nums ${
+                      alert.status === 'expired'
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {alert.daysRemaining < 0
+                      ? `منتهي (${Math.abs(alert.daysRemaining)}ي)`
+                      : `متبقي ${alert.daysRemaining}ي`}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {statusMessage && (
         <div className="no-print bg-emerald-950/80 border border-emerald-500/40 text-emerald-200 px-4 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between">
           <span className="flex items-center gap-2">
@@ -3400,7 +3606,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           {isOlder ? ' · قديم (>90 يوم)' : ''}
                         </span>
                       </div>
-                      <h3 className="text-base font-black text-white">{sc.state.clientName}</h3>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <h3 className="text-base font-black text-white">{sc.state.clientName}</h3>
+                        <ContractPowerSourceBadge
+                          info={deriveContractPowerSourceBadge(sc.state, catalog)}
+                          compact
+                        />
+                      </div>
                       <p className="text-xs text-slate-400">
                         {sc.state.clientAddress} · {sc.state.clientPhone || 'بدون هاتف'}
                         {waLog ? ` · آخر تذكير: ${new Date(waLog.lastSentAt).toLocaleDateString('ar-EG')}` : ''}
@@ -3417,6 +3629,36 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           <strong className="text-white font-mono tabular-nums">{sc.state.selectedItems.length} أصناف</strong>
                         </div>
                       </div>
+                      {(() => {
+                        const cardCounts = extractPanelAndSystemCounts(sc.state.selectedItems || [], catalog);
+                        const hasAnyPower =
+                          cardCounts.inverterKw > 0 ||
+                          cardCounts.solarKwp > 0 ||
+                          cardCounts.windKw > 0 ||
+                          cardCounts.batteryKwh > 0;
+                        if (!hasAnyPower) return null;
+                        return (
+                          <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div className="bg-slate-950/60 border border-slate-800/90 rounded-xl p-2">
+                              <span className="text-[10px] text-slate-400 block">قدرة النظام</span>
+                              <strong className="text-amber-300 font-mono tabular-nums">
+                                {cardCounts.inverterKw > 0
+                                  ? `${cardCounts.inverterKw.toFixed(1)} kW`
+                                  : `${(cardCounts.solarKwp + cardCounts.windKw).toFixed(2)} kWp`}
+                              </strong>
+                            </div>
+                            <div className="bg-slate-950/60 border border-emerald-500/25 rounded-xl p-2">
+                              <span className="text-[10px] text-emerald-300 flex items-center gap-1">
+                                <span>سعة البطاريات</span>
+                                <BatteryCapacityInfoTooltip align="right" />
+                              </span>
+                              <strong className="text-emerald-400 font-mono tabular-nums">
+                                {cardCounts.batteryKwh.toFixed(1)} kWh
+                              </strong>
+                            </div>
+                          </div>
+                        );
+                      })()}
                       {expiryAlert && (
                         <div
                           className={`rounded-xl border px-3 py-2 text-[11px] flex items-center justify-between gap-2 ${
@@ -3706,7 +3948,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           {statusMeta.label}
                         </span>
                       </div>
-                      <h3 className="text-base font-black text-white">{sc.state.clientName}</h3>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <h3 className="text-base font-black text-white">{sc.state.clientName}</h3>
+                        <ContractPowerSourceBadge
+                          info={deriveContractPowerSourceBadge(sc.state, catalog)}
+                          compact
+                        />
+                      </div>
                       <p className="text-xs text-slate-400">
                         {typeLabel} · {sc.state.clientAddress}
                       </p>
@@ -4079,7 +4327,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition inline-flex items-center gap-1.5 shadow-md shadow-emerald-600/20"
               >
                 <MessageCircle className="w-4 h-4" />
-                واتساب (PDF + جدول/صورة)
+                إرسال واتساب ومرفقات (نسخة العميل)
               </button>
 
               <button
@@ -4539,16 +4787,108 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 <div className="grid grid-cols-3 gap-2">
                   <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
                     <div className="text-sm font-extrabold text-amber-400 font-mono">{metrics.inverterKw.toFixed(1)} kW</div>
-                    <div className="text-[10px] font-semibold text-slate-400">قدرة العاكس</div>
+                    <div className="text-[10px] font-semibold text-slate-400">قدرة النظام (System Capacity)</div>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
                     <div className="text-sm font-extrabold text-sky-400 font-mono">{metrics.solarKwp.toFixed(2)} kWp</div>
                     <div className="text-[10px] font-semibold text-slate-400">الألواح ({systemCounts.panelCount})</div>
                   </div>
                   <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
-                    <div className="text-sm font-extrabold text-emerald-400 font-mono">{metrics.windKw.toFixed(1)} kW</div>
+                    <div className="text-sm font-extrabold text-indigo-300 font-mono">{metrics.windKw.toFixed(1)} kW</div>
                     <div className="text-[10px] font-semibold text-slate-400">طاقة الرياح</div>
                   </div>
+                </div>
+
+                {/* Battery Capacity + Side-by-Side Explanatory Field */}
+                <div className="grid grid-cols-1 sm:grid-cols-[0.85fr_1.45fr] gap-2 items-stretch">
+                  <div className="bg-slate-900 border border-emerald-500/35 rounded-xl p-2.5 flex flex-col items-center justify-center text-center">
+                    <div className="text-sm font-extrabold text-emerald-400 font-mono">{metrics.batteryKwh.toFixed(1)} kWh</div>
+                    <div className="text-[10px] font-bold text-emerald-300 mt-0.5 flex items-center justify-center gap-1">
+                      <span>سعة البطاريات (Battery Capacity)</span>
+                      <BatteryCapacityInfoTooltip />
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-2.5 space-y-1">
+                    <div className="text-[10px] font-extrabold text-sky-200 flex items-center justify-between gap-2">
+                      <span>توضيح فني للعميل</span>
+                      <span className="font-mono text-amber-300">kW ≠ kWh</span>
+                    </div>
+                    <p className="text-[10px] text-slate-200 leading-relaxed">
+                      <strong>قدرة النظام (System Capacity)</strong> تختلف تقنياً عن{' '}
+                      <strong>سعة البطاريات (Battery Capacity)</strong>؛ الأولى لقدرة التشغيل اللحظية والثانية لحجم تخزين الطاقة لتجنب أي سوء فهم مع العميل.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Power Source Mode (powerType) Badge & Selector + Battery Warranty Date */}
+                {(() => {
+                  const batWarrantyInfo = computeBatteryWarrantyInfo(state, catalog);
+                  return (
+                    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-300">
+                          مؤشر الاعتماد (powerType):
+                        </span>
+                        <ContractPowerSourceBadge info={activeContractPowerBadge} compact />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">
+                            تصنيف اعتماد النظام (powerType)
+                          </label>
+                          <select
+                            value={state.powerType || 'auto'}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              updateField(
+                                'powerType',
+                                val === 'auto' ? undefined : (val as ContractPowerSourceType)
+                              );
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px] font-bold focus:outline-none focus:border-amber-500"
+                          >
+                            <option value="auto">تلقائي من powerType المعدات</option>
+                            <option value="hybrid">بطاريات + الشبكة (هجين)</option>
+                            <option value="battery">يعتمد على البطاريات (Off-Grid)</option>
+                            <option value="grid">يعتمد على الشبكة (On-Grid)</option>
+                          </select>
+                        </div>
+                        {batWarrantyInfo && (
+                          <div>
+                            <label className="block text-[10px] text-emerald-300 mb-0.5">
+                              انتهاء ضمان البطاريات ({batWarrantyInfo.warrantyLabel})
+                            </label>
+                            <input
+                              type="date"
+                              value={state.batteryWarrantyEndDate || batWarrantyInfo.warrantyEndDate}
+                              onChange={(e) =>
+                                updateField('batteryWarrantyEndDate', e.target.value || undefined)
+                              }
+                              className="w-full px-2 py-1 rounded-lg border border-emerald-500/35 bg-slate-950 text-emerald-200 font-mono text-[11px] focus:outline-none focus:border-emerald-400"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Professional Contract Summary PDF Export Button */}
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={isExportingSummaryPdf}
+                    onClick={handleExportSelectedContractSummaryPdf}
+                    className="w-full py-2 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-md shadow-amber-500/15 transition disabled:opacity-60"
+                  >
+                    <FileDown className="w-4 h-4 shrink-0" />
+                    {isExportingSummaryPdf
+                      ? 'جاري تصميم وتصدير ملف PDF...'
+                      : 'تصدير بيانات العقد المختار PDF (تصميم مهني)'}
+                  </button>
+                  <p className="text-[10px] text-amber-200/85 text-center leading-relaxed">
+                    يتضمن شعار الشركة، قدرة النظام، سعة البطاريات، نوع النظام ({activeContractPowerBadge.shortText})، وعدد الألواح ({systemCounts.panelCount}).
+                  </p>
                 </div>
 
                 {/* Client Payment Mode (Cash % vs Checks %) -> Auto-match Suppliers */}
@@ -5099,18 +5439,26 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 className="contract-preview-stage flex flex-col items-center gap-6"
                 style={{ zoom: previewZoom }}
               >
-                {Array.from({ length: state.copies }, (_, idx) => idx + 1).map((copyIndex) => (
-                  <React.Fragment key={copyIndex}>
-                    {state.copies === 2 && (
-                      <div className="no-print bg-[#06294e] text-white px-4 py-1.5 rounded-full text-xs font-bold shadow">
-                        {copyIndex === 1
-                          ? '📄 النسخة الأولى (1/2) — خاصة بالروافد لحلول الطاقة البديلة'
-                          : '📄 النسخة الثانية (2/2) — خاصة بالعميل / المشتري'}
-                      </div>
-                    )}
-                    {renderCopyPages(copyIndex, state.copies)}
-                  </React.Fragment>
-                ))}
+                {Array.from({ length: state.copies }, (_, idx) => idx + 1).map((copyIndex) => {
+                  const isClientCopy = copyIndex === state.copies;
+                  return (
+                    <div
+                      key={copyIndex}
+                      className={`${
+                        isClientCopy ? 'contract-copy-client' : 'contract-copy-company'
+                      } flex flex-col items-center gap-6 print:block`}
+                    >
+                      {state.copies === 2 && (
+                        <div className="no-print bg-[#06294e] text-white px-4 py-1.5 rounded-full text-xs font-bold shadow">
+                          {copyIndex === 1
+                            ? '📄 النسخة الأولى (1/2) — خاصة بالروافد لحلول الطاقة البديلة'
+                            : '📄 النسخة الثانية (2/2) — خاصة بالعميل / المشتري'}
+                        </div>
+                      )}
+                      {renderCopyPages(copyIndex, state.copies)}
+                    </div>
+                  );
+                })}
               </div>
             </main>
           </div>
@@ -5882,9 +6230,15 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         <ContractWhatsAppShareModal
           isOpen={Boolean(waShareDraft)}
           onClose={() => setWaShareDraft(null)}
-          contractId={activeContractId}
-          contractState={state}
-          metrics={metrics}
+          contractId={waShareDraft.contractId}
+          contractState={
+            waShareDraft.contractId === activeContractId ? state : waShareDraft.contractState
+          }
+          metrics={
+            waShareDraft.contractId === activeContractId
+              ? metrics
+              : extractPanelAndSystemCounts(waShareDraft.contractState.selectedItems || [], catalog)
+          }
           catalog={catalog}
           initialPhone={waShareDraft.phone}
           companyNameAr={settings.companyNameAr}
@@ -5894,11 +6248,284 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           contractA4ContainerRef={contractPrintRef}
           initialMode={waShareDraft.mode || 'image'}
           initialIntroNote={waShareDraft.introNote}
+          contractAttachments={contractAttachments}
+          projects={projects}
+          products={products}
+          onAddContractAttachment={onAddContractAttachment}
+          onDeleteContractAttachment={onDeleteContractAttachment}
           onSyncPhoneToContract={handleSyncReminderPhoneToContract}
           onRecordSent={recordWhatsAppReminderSent}
           onNotify={showNotice}
         />
       )}
+
+      {/* Off-screen Professionally Designed Contract Details PDF Sheet */}
+      <div
+        ref={summaryPdfRef}
+        aria-hidden="true"
+        className="fixed -left-[9999px] top-0 pointer-events-none opacity-0"
+      >
+        {(() => {
+          const m0 = settings.managers[0] || COMPANY_INFO.managers[0];
+          const m1 = settings.managers[1] || COMPANY_INFO.managers[1];
+          const batWarranty = computeBatteryWarrantyInfo(state, catalog);
+          const remainingVal = Math.max(
+            0,
+            (Number(state.contractTotal) || 0) - (Number(state.downPayment) || 0)
+          );
+          const instVal =
+            state.installmentsCount > 0 ? remainingVal / state.installmentsCount : 0;
+          const totalGenerationKw = Number((metrics.solarKwp + metrics.windKw).toFixed(2));
+          const contractKindLabel =
+            state.contractType === 'turnkey'
+              ? 'عقد توريد وتركيب وتشغيل'
+              : state.contractType === 'supply'
+              ? 'عقد بيع وتوريد معدات'
+              : 'عقد صيانة سنوي';
+          const expiryStr = getContractExpiryDate(state);
+
+          return (
+            <div
+              dir="rtl"
+              className="contract-summary-a4-page w-[794px] min-h-[1122px] bg-white text-slate-900 p-8 flex flex-col justify-between"
+              style={{ fontFamily: 'Cairo, sans-serif' }}
+            >
+              <div className="space-y-5">
+                {/* Executive Brand Header with Company Logo */}
+                <div className="bg-[#06294e] text-white rounded-2xl px-6 py-5 border-b-4 border-[#f37021] flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-4">
+                    <div className="bg-white rounded-xl p-1.5 shadow shrink-0">
+                      <RawafidLogo
+                        variant="full"
+                        width={112}
+                        height={74}
+                        customSrc={effectiveLogoUrl || undefined}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <h2 className="text-xl font-black tracking-tight leading-snug">
+                        {settings.companyNameAr}
+                      </h2>
+                      <div className="text-xs font-bold text-amber-300">{settings.taglineAr}</div>
+                      <div className="text-[11px] text-slate-200">
+                        {settings.locationAr} · {settings.agentsAr}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-left shrink-0 space-y-1">
+                    <div className="inline-block px-3 py-1 rounded-lg bg-[#f37021] text-white text-xs font-black">
+                      {contractKindLabel}
+                    </div>
+                    <div className="text-lg font-black font-mono tabular-nums">
+                      {state.contractNumber}
+                    </div>
+                    <div className="text-[11px] text-slate-200 font-mono tabular-nums">
+                      تاريخ التحرير: {state.contractDate}
+                    </div>
+                    {expiryStr && (
+                      <div className="text-[11px] text-amber-200 font-mono tabular-nums">
+                        الانتهاء: {expiryStr}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Document Title */}
+                <div className="flex items-center justify-between border-b-2 border-[#06294e] pb-2">
+                  <h3 className="text-base font-black text-[#06294e]">
+                    بطاقة تفاصيل العقد والمواصفات الفنية المعتمدة للنظام
+                  </h3>
+                  <span className="text-xs font-bold text-slate-500">
+                    {state.signingLocation || settings.locationAr}
+                  </span>
+                </div>
+
+                {/* Section 1: Client Details */}
+                <table className="w-full border-collapse text-xs">
+                  <tbody>
+                    <tr>
+                      <td className="border border-slate-300 bg-slate-100 font-bold text-[#06294e] px-3 py-2 w-32">
+                        اسم العميل / الجهة
+                      </td>
+                      <td className="border border-slate-300 px-3 py-2 font-black text-slate-900">
+                        {state.clientName || '—'}
+                      </td>
+                      <td className="border border-slate-300 bg-slate-100 font-bold text-[#06294e] px-3 py-2 w-32">
+                        رقم الهاتف
+                      </td>
+                      <td className="border border-slate-300 px-3 py-2 font-mono font-bold tabular-nums">
+                        {state.clientPhone || '—'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-300 bg-slate-100 font-bold text-[#06294e] px-3 py-2">
+                        العنوان وموقع التركيب
+                      </td>
+                      <td className="border border-slate-300 px-3 py-2">
+                        {state.clientAddress || '—'}
+                      </td>
+                      <td className="border border-slate-300 bg-slate-100 font-bold text-[#06294e] px-3 py-2">
+                        رقم الهوية / التسجيل
+                      </td>
+                      <td className="border border-slate-300 px-3 py-2 font-mono tabular-nums">
+                        {state.clientId || '—'}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                {/* Section 2: System Technical Highlights (Capacity, Storage, Type, Panel Count) */}
+                <div className="space-y-2.5">
+                  <div className="text-sm font-black text-[#06294e]">
+                    تفاصيل النظام الهندسية (القدرة، السعة، النوع، وعدد الألواح)
+                  </div>
+                  <div className="grid grid-cols-4 gap-3">
+                    <div className="rounded-xl border-2 border-[#06294e] bg-slate-50 p-3 text-center">
+                      <div className="text-[11px] font-bold text-slate-600">قدرة النظام الكلية</div>
+                      <div className="text-lg font-black text-[#06294e] font-mono tabular-nums mt-1">
+                        {metrics.inverterKw > 0
+                          ? `${metrics.inverterKw.toFixed(1)} kW`
+                          : `${totalGenerationKw} kWp`}
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        ألواح {metrics.solarKwp.toFixed(2)} kWp
+                        {metrics.windKw > 0 ? ` · رياح ${metrics.windKw.toFixed(1)} kW` : ''}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50/70 p-3 text-center">
+                      <div className="text-[11px] font-bold text-emerald-900">سعة البطاريات (التخزين)</div>
+                      <div className="text-lg font-black text-emerald-700 font-mono tabular-nums mt-1">
+                        {metrics.batteryKwh.toFixed(1)} kWh
+                      </div>
+                      <div className="text-[10px] text-emerald-800 mt-0.5">
+                        {systemCounts.batteryCount > 0
+                          ? `${systemCounts.batteryCount} وحدة تخزين`
+                          : 'بدون بطاريات تخزين'}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border-2 border-[#f37021] bg-orange-50/70 p-3 text-center">
+                      <div className="text-[11px] font-bold text-orange-950">عدد الألواح الشمسية</div>
+                      <div className="text-lg font-black text-[#f37021] font-mono tabular-nums mt-1">
+                        {systemCounts.panelCount} لوح
+                      </div>
+                      <div className="text-[10px] text-orange-900 mt-0.5">
+                        إجمالي قدرة الألواح {metrics.solarKwp.toFixed(2)} kWp
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border-2 border-sky-700 bg-sky-50/70 p-3 text-center">
+                      <div className="text-[11px] font-bold text-sky-950">نوع واعتماد النظام</div>
+                      <div className="text-sm font-black text-sky-900 mt-1.5 leading-snug">
+                        {activeContractPowerBadge.shortText}
+                      </div>
+                      <div className="text-[10px] text-sky-800 mt-0.5">
+                        {activeContractPowerBadge.badgeText}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-slate-100 border border-slate-300 px-3.5 py-2 text-[11px] text-slate-700 flex items-center justify-between gap-3">
+                    <span>
+                      <strong className="text-[#06294e]">توضيح فني:</strong> قدرة النظام (kW) تمثل أقصى استطاعة تشغيلية لحظية، بينما سعة البطاريات (kWh) تمثل كمية الطاقة المخزنة.
+                    </span>
+                    {batWarranty && (
+                      <span className="font-mono font-bold text-emerald-800 shrink-0">
+                        ضمان البطاريات حتى: {state.batteryWarrantyEndDate || batWarranty.warrantyEndDate}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Section 3: Selected Equipment Table */}
+                <div className="space-y-2">
+                  <div className="text-sm font-black text-[#06294e]">
+                    جدول المعدات والمكونات المشمولة بالعقد
+                  </div>
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#06294e] text-white">
+                        <th className="border border-[#06294e] px-2.5 py-2 text-center w-10">#</th>
+                        <th className="border border-[#06294e] px-3 py-2 text-right">الصنف / المعدة</th>
+                        <th className="border border-[#06294e] px-3 py-2 text-right w-32">التصنيف</th>
+                        <th className="border border-[#06294e] px-2.5 py-2 text-center w-20">الكمية</th>
+                        <th className="border border-[#06294e] px-3 py-2 text-center w-28">الكفالة</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {state.selectedItems.slice(0, 12).map((item, idx) => {
+                        const eq = catalog.find((c) => c.id === item.eqId);
+                        return (
+                          <tr key={`${item.eqId}-${idx}`} className={idx % 2 === 1 ? 'bg-slate-50' : ''}>
+                            <td className="border border-slate-300 px-2.5 py-1.5 text-center font-mono">
+                              {idx + 1}
+                            </td>
+                            <td className="border border-slate-300 px-3 py-1.5 font-bold text-slate-900">
+                              {eq?.name || item.eqId}
+                            </td>
+                            <td className="border border-slate-300 px-3 py-1.5 text-slate-700">
+                              {eq?.category || '—'}
+                            </td>
+                            <td className="border border-slate-300 px-2.5 py-1.5 text-center font-mono font-black">
+                              {item.qty}
+                            </td>
+                            <td className="border border-slate-300 px-3 py-1.5 text-center text-slate-700">
+                              {eq?.warranty || 'حسب شروط العقد'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Section 4: Financial Summary */}
+                <div className="space-y-2">
+                  <div className="text-sm font-black text-[#06294e]">الملخص المالي للعقد</div>
+                  <table className="w-full border-collapse text-xs text-center">
+                    <thead>
+                      <tr className="bg-amber-50 text-[#06294e]">
+                        <th className="border border-slate-300 px-3 py-2">قيمة العقد الإجمالية</th>
+                        <th className="border border-slate-300 px-3 py-2">الدفعة الأولى</th>
+                        <th className="border border-slate-300 px-3 py-2">المبلغ المتبقي</th>
+                        <th className="border border-slate-300 px-3 py-2">جدولة الأقساط</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr className="font-black font-mono tabular-nums">
+                        <td className="border border-slate-300 px-3 py-2.5 text-sm text-[#06294e]">
+                          {formatMoney(state.contractTotal)}
+                        </td>
+                        <td className="border border-slate-300 px-3 py-2.5 text-emerald-700">
+                          {formatMoney(state.downPayment)}
+                        </td>
+                        <td className="border border-slate-300 px-3 py-2.5 text-slate-900">
+                          {formatMoney(remainingVal)}
+                        </td>
+                        <td className="border border-slate-300 px-3 py-2.5 text-slate-800">
+                          {state.installmentsCount > 0
+                            ? `${state.installmentsCount} × ${formatMoney(instVal)}`
+                            : 'دفعة واحدة'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Official Footer */}
+              <div className="pt-4 border-t-2 border-[#06294e] flex items-center justify-between text-[11px] text-slate-600 font-bold">
+                <div>
+                  {settings.companyNameAr} — {settings.locationAr} | {m0.name} ({m0.phone})
+                  {m1 ? ` · ${m1.name} (${m1.phone})` : ''}
+                </div>
+                <div className="text-[#06294e]">مستند تفاصيل العقد الرسمي (PDF)</div>
+              </div>
+            </div>
+          );
+        })()}
+      </div>
     </div>
   );
 };

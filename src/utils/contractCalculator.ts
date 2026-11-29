@@ -56,6 +56,7 @@ export interface ExtractedSystemCounts {
   inverterKw: number;
   windKw: number;
   batteryCount: number;
+  batteryKwh: number;
 }
 
 export const extractPanelAndSystemCounts = (
@@ -67,6 +68,7 @@ export const extractPanelAndSystemCounts = (
   let inverterKw = 0;
   let windKw = 0;
   let batteryCount = 0;
+  let batteryKwh = 0;
 
   selectedItems.forEach((it) => {
     const eq = catalog.find((c) => c.id === it.eqId);
@@ -82,8 +84,21 @@ export const extractPanelAndSystemCounts = (
     if (eq.powerType === 'wind_kw') {
       windKw += (Number(eq.power) || 0) * qty;
     }
-    if (eq.category.includes('بطاريات')) {
+    if (eq.category.includes('بطار')) {
       batteryCount += qty;
+      const kwhMatch = eq.name.match(/(\d+(?:\.\d+)?)\s*kwh/i);
+      let unitKwh = kwhMatch ? parseFloat(kwhMatch[1]) : 0;
+      if (!unitKwh) {
+        const voltMatch = eq.name.match(/(\d+(?:\.\d+)?)\s*v/i);
+        const ahMatch = eq.name.match(/(\d+(?:\.\d+)?)\s*ah/i);
+        if (voltMatch && ahMatch) {
+          unitKwh = (parseFloat(voltMatch[1]) * parseFloat(ahMatch[1])) / 1000;
+        }
+      }
+      if (!unitKwh) {
+        unitKwh = Number(eq.power) > 0 && Number(eq.power) <= 100 ? Number(eq.power) : 16;
+      }
+      batteryKwh += unitKwh * qty;
     }
   });
 
@@ -93,6 +108,7 @@ export const extractPanelAndSystemCounts = (
     inverterKw,
     windKw,
     batteryCount,
+    batteryKwh: Number(batteryKwh.toFixed(2)),
   };
 };
 

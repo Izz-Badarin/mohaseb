@@ -103,10 +103,11 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const [formData, setFormData] = useState({
     name: '',
     role: 'شريك وإدارة',
-    sharePercentage: 25,
+    sharePercentage: 50,
     investedCapitalDisplay: 0,
     phone: '',
     notes: '',
+    unifyRoleAndEqualShares: true,
   });
 
   const [movForm, setMovForm] = useState<{
@@ -185,15 +186,43 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     });
   }, [partnerMovements, filterPartnerId, filterType]);
 
+  const computeEqualShare = (count: number, index: number): number => {
+    if (count <= 0) return 50;
+    const base = Math.floor((100 / count) * 100) / 100;
+    if (index === count - 1) {
+      return Number((100 - base * (count - 1)).toFixed(2));
+    }
+    return base;
+  };
+
+  const handleEqualizeAllPartners = () => {
+    if (partners.length === 0) return;
+    const unifiedRole =
+      partners.find((p) => p.role?.trim())?.role?.trim() || 'شريك وإدارة';
+    partners.forEach((p, idx) => {
+      const equalShare = computeEqualShare(partners.length, idx);
+      if (p.role !== unifiedRole || p.sharePercentage !== equalShare) {
+        onUpdatePartner({
+          ...p,
+          role: unifiedRole,
+          sharePercentage: equalShare,
+        });
+      }
+    });
+  };
+
   const handleOpenAdd = () => {
     setEditingPartner(null);
+    const sharedRole = partners[0]?.role?.trim() || 'شريك وإدارة';
+    const equalNextShare = computeEqualShare(partners.length + 1, partners.length);
     setFormData({
       name: '',
-      role: 'شريك ومستثمر',
-      sharePercentage: 25,
+      role: sharedRole,
+      sharePercentage: equalNextShare,
       investedCapitalDisplay: 0,
       phone: '',
-      notes: '',
+      notes: 'شريك وإدارة — الروافد لحلول الطاقة البديلة (الخليل)',
+      unifyRoleAndEqualShares: true,
     });
     setIsModalOpen(true);
   };
@@ -202,11 +231,12 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     setEditingPartner(partner);
     setFormData({
       name: partner.name,
-      role: partner.role || 'شريك',
+      role: partner.role || 'شريك وإدارة',
       sharePercentage: partner.sharePercentage,
       investedCapitalDisplay: convertFromIls(partner.investedCapital),
       phone: partner.phone,
       notes: partner.notes,
+      unifyRoleAndEqualShares: true,
     });
     setIsModalOpen(true);
   };
@@ -227,27 +257,68 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const capitalIls = convertToIls(Number(formData.investedCapitalDisplay));
+    const cleanRole = formData.role.trim() || 'شريك وإدارة';
     if (editingPartner) {
+      const targetShare = formData.unifyRoleAndEqualShares
+        ? computeEqualShare(
+            Math.max(1, partners.length),
+            Math.max(
+              0,
+              partners.findIndex((p) => p.id === editingPartner.id)
+            )
+          )
+        : Number(formData.sharePercentage);
+
       onUpdatePartner({
         ...editingPartner,
         name: formData.name,
-        role: formData.role,
-        sharePercentage: Number(formData.sharePercentage),
+        role: cleanRole,
+        sharePercentage: targetShare,
         investedCapital: capitalIls,
         phone: formData.phone,
         notes: formData.notes,
       });
+
+      if (formData.unifyRoleAndEqualShares && partners.length > 1) {
+        partners.forEach((p, idx) => {
+          if (p.id === editingPartner.id) return;
+          const eqShare = computeEqualShare(partners.length, idx);
+          if (p.role !== cleanRole || p.sharePercentage !== eqShare) {
+            onUpdatePartner({
+              ...p,
+              role: cleanRole,
+              sharePercentage: eqShare,
+            });
+          }
+        });
+      }
     } else {
+      const newCount = partners.length + 1;
+      const newShare = formData.unifyRoleAndEqualShares
+        ? computeEqualShare(newCount, newCount - 1)
+        : Number(formData.sharePercentage);
       const newPart: Partner = {
         id: `part-${Date.now()}`,
         name: formData.name,
-        role: formData.role,
-        sharePercentage: Number(formData.sharePercentage),
+        role: cleanRole,
+        sharePercentage: newShare,
         investedCapital: capitalIls,
         phone: formData.phone,
         notes: formData.notes,
       };
       onAddPartner(newPart);
+      if (formData.unifyRoleAndEqualShares && partners.length > 0) {
+        partners.forEach((p, idx) => {
+          const eqShare = computeEqualShare(newCount, idx);
+          if (p.role !== cleanRole || p.sharePercentage !== eqShare) {
+            onUpdatePartner({
+              ...p,
+              role: cleanRole,
+              sharePercentage: eqShare,
+            });
+          }
+        });
+      }
     }
     setIsModalOpen(false);
   };
@@ -322,6 +393,17 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                 تصفير رأس المال
               </button>
             ))}
+          {partners.length > 1 && (
+            <button
+              type="button"
+              onClick={handleEqualizeAllPartners}
+              className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/35 font-bold text-xs transition flex items-center gap-1.5"
+              title="توحيد المسمى الوظيفي وتوزيع الحصص بالتساوي بين جميع الشركاء"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              توحيد المسمى والحصص بالتساوي
+            </button>
+          )}
           {onAddPartnerMovement && (
             <button
               type="button"
@@ -745,9 +827,21 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
                   value={formData.notes}
                   onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                  placeholder="الشريك المؤسس / مستثمر"
+                  placeholder="شريك وإدارة — الروافد لحلول الطاقة البديلة"
                 />
               </div>
+
+              <label className="flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2.5 cursor-pointer text-[11px] text-emerald-300 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={formData.unifyRoleAndEqualShares}
+                  onChange={(e) =>
+                    setFormData({ ...formData, unifyRoleAndEqualShares: e.target.checked })
+                  }
+                  className="accent-emerald-500"
+                />
+                <span>توحيد نفس المسمى والحصص بالتساوي لجميع الشركاء عند الحفظ</span>
+              </label>
 
               <div className="flex justify-end gap-3 pt-2">
                 <button

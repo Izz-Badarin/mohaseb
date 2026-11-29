@@ -407,6 +407,27 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["workspaceId", "ownerId", "companyNameAr", "officialCurrency", "ilsPerUsd", "ilsPerJod", "vatRate", "createdAt", "updatedAt"]
+    },
+    "ContractAttachment": {
+      "title": "ContractAttachment",
+      "description": "Scanned contract copies and contract-related image attachments stored in workspace DB",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["scanned_contract", "site_photo", "other"] },
+        "contractNumber": { "type": "string", "maxLength": 80 },
+        "clientName": { "type": "string", "maxLength": 160 },
+        "dataUrl": { "type": "string", "minLength": 1, "maxLength": 190000 },
+        "mimeType": { "type": "string", "minLength": 3, "maxLength": 60 },
+        "uploadedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "ownerId", "title", "category", "dataUrl", "mimeType", "uploadedAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -481,6 +502,10 @@
     "/contractCatalog/{itemId}": {
       "schema": { "$ref": "#/entities/ContractEquipment" },
       "description": "Contract equipment catalog"
+    },
+    "/contractAttachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/ContractAttachment" },
+      "description": "Scanned contract copies and DB image attachments"
     },
     "/appSettings/{workspaceId}": {
       "schema": { "$ref": "#/entities/WorkspaceSettings" },

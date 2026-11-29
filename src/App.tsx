@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   initialProducts,
@@ -45,7 +45,9 @@ import {
   PaymentTermType,
   PowerType,
   SavedContract,
+  ContractAttachment,
   DailyGoal,
+  ExpiringContractAlert,
 } from './types';
 import { Navbar } from './components/Navbar';
 import { Sidebar, ActiveTab } from './components/Sidebar';
@@ -64,6 +66,10 @@ import { SettingsView } from './components/SettingsView';
 import { QuickActionsMenu } from './components/QuickActionsMenu';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
 import { useAuth } from './contexts/AuthContext';
+import {
+  BatteryWarrantyAlert,
+  computeBatteryWarrantyInfo,
+} from './utils/batteryWarrantyMonitor';
 import {
   ErpCollectionName,
   checkWorkspaceHasData,
@@ -115,8 +121,89 @@ function migrateInitialProducts(savedProducts: Product[]): Product[] {
   return [...updatedExisting, ...missingSeeds];
 }
 
+export function checkActiveContractsBatteryWarranties(
+  contracts: SavedContract[],
+  catalog: ContractEquipmentItem[],
+  withinDays = 30
+): BatteryWarrantyAlert[] {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const expiringAlerts: BatteryWarrantyAlert[] = [];
+
+  for (const sc of contracts) {
+    if ((sc.state.contractStatus || 'active') !== 'active') continue;
+
+    const info = computeBatteryWarrantyInfo(sc.state, catalog);
+    if (!info) continue;
+
+    const endMs = new Date(`${info.warrantyEndDate}T00:00:00`).getTime();
+    if (Number.isNaN(endMs)) continue;
+
+    const daysRemaining = Math.ceil((endMs - today.getTime()) / (1000 * 60 * 60 * 24));
+    if (daysRemaining >= 0 && daysRemaining <= withinDays) {
+      expiringAlerts.push({
+        contractId: sc.id,
+        contractNumber: sc.state.contractNumber,
+        clientName: sc.state.clientName || 'عميل غير محدد',
+        clientPhone: sc.state.clientPhone,
+        batteryNames: info.batteryNames,
+        batteryCount: info.batteryCount,
+        batteryKwh: info.batteryKwh,
+        warrantyYears: info.warrantyYears,
+        warrantyLabel: info.warrantyLabel,
+        warrantyStartDate: info.warrantyStartDate,
+        warrantyEndDate: info.warrantyEndDate,
+        daysRemaining,
+        status: 'critical',
+      });
+    }
+  }
+
+  return expiringAlerts.sort((a, b) => a.daysRemaining - b.daysRemaining);
+}
+
+export function checkActiveContractsExpiringSoon(
+  contracts: SavedContract[],
+  withinDays = 30
+): ExpiringContractAlert[] {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const alerts: ExpiringContractAlert[] = [];
+
+  for (const sc of contracts) {
+    if ((sc.state.contractStatus || 'active') !== 'active') continue;
+
+    const rawEndDate = (sc.state.expiryDate || sc.state.maintEnd || '').trim();
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawEndDate);
+    if (!match) continue;
+
+    const endDate = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    endDate.setHours(0, 0, 0, 0);
+    if (Number.isNaN(endDate.getTime())) continue;
+
+    const daysRemaining = Math.round((endDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+    if (daysRemaining >= 0 && daysRemaining <= withinDays) {
+      alerts.push({
+        contractId: sc.id,
+        contractNumber: sc.state.contractNumber,
+        contractType: sc.state.contractType,
+        clientName: sc.state.clientName || 'عميل غير محدد',
+        clientPhone: sc.state.clientPhone,
+        expiryDate: rawEndDate,
+        daysRemaining,
+        contractTotal: sc.state.contractTotal || sc.state.annualMaintFee || 0,
+        currency: sc.state.currency,
+      });
+    }
+  }
+
+  return alerts.sort((a, b) => a.daysRemaining - b.daysRemaining);
+}
+
 function AppContent() {
-  const { settings } = useAppSettings();
+  const { settings, updateSettings } = useAppSettings();
   const { profile, isCloudActive } = useAuth();
   const canSyncCloud = Boolean(
     isCloudActive &&
@@ -130,11 +217,18 @@ function AppContent() {
   const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('ledger');
   const [solarSubTab, setSolarSubTab] = useState<SolarSubTab>('systems');
   const [reportsSubTab, setReportsSubTab] = useState<ReportsSubTab>('reports');
+  const [inventoryOnlyLowStock, setInventoryOnlyLowStock] = useState(false);
   const [navNonce, setNavNonce] = useState(0);
 
-  const navigateToTab = (tab: ActiveTab) => {
+  const navigateToTab = (tab: ActiveTab | 'inventory-low-stock') => {
     setNavNonce((n) => n + 1);
-    if (tab === 'quote-builder') {
+    if (tab === 'inventory-low-stock') {
+      setInventoryOnlyLowStock(true);
+      setActiveTab('inventory');
+    } else if (tab === 'inventory') {
+      setInventoryOnlyLowStock(false);
+      setActiveTab('inventory');
+    } else if (tab === 'quote-builder') {
       setContractsSubTab('quotations');
       setActiveTab('contracts');
     } else if (tab === 'suppliers') {
@@ -225,25 +319,61 @@ function AppContent() {
     return hasIls ? parsed : [initialCurrencies[0], ...parsed];
   });
 
+  const normalizePartnerConsistency = (list: Partner[]): Partner[] => {
+    const legacyAsymRoles = new Set([
+      'شريك وإدارة هندسية',
+      'شريك وإدارة مالية وتنفيذية',
+      'شريك ومستثمر',
+      'شريك',
+      '',
+    ]);
+    const equalBase = list.length > 0 ? Math.floor((100 / list.length) * 100) / 100 : 50;
+    const commonRole =
+      list.find((p) => p.role && !legacyAsymRoles.has(p.role.trim()))?.role?.trim() || 'شريك وإدارة';
+
+    return list.map((p, idx) => {
+      const hasLegacyRole = !p.role || legacyAsymRoles.has(p.role.trim());
+      const equalShare =
+        idx === list.length - 1
+          ? Number((100 - equalBase * (list.length - 1)).toFixed(2))
+          : equalBase;
+      return {
+        ...p,
+        role: hasLegacyRole ? commonRole : p.role,
+        sharePercentage:
+          list.length === 2 && (p.sharePercentage === 50 || hasLegacyRole)
+            ? 50
+            : hasLegacyRole
+            ? equalShare
+            : p.sharePercentage,
+      };
+    });
+  };
+
   const [partners, setPartners] = useState<Partner[]>(() => {
     const saved = localStorage.getItem('rawafid_partners');
     if (!saved) {
       localStorage.setItem('rawafid_partners_zero_capital_v1', 'true');
+      localStorage.setItem('rawafid_partners_unified_v2', 'true');
       return initialPartners;
     }
-    const parsed: Partner[] = JSON.parse(saved);
+    let parsed: Partner[] = JSON.parse(saved);
     if (!localStorage.getItem('rawafid_partners_zero_capital_v1')) {
       localStorage.setItem('rawafid_partners_zero_capital_v1', 'true');
       const savedMovsRaw = localStorage.getItem('rawafid_partner_movements_v1');
       const savedMovs: PartnerMovement[] = savedMovsRaw ? JSON.parse(savedMovsRaw) : [];
       const hasCapitalDeposit = savedMovs.some((m) => m.type === 'capital_deposit');
       if (!hasCapitalDeposit) {
-        return parsed.map((p) =>
+        parsed = parsed.map((p) =>
           (p.id === 'part-1' || p.id === 'part-2') && p.investedCapital === 120000
             ? { ...p, investedCapital: 0 }
             : p
         );
       }
+    }
+    if (!localStorage.getItem('rawafid_partners_unified_v2')) {
+      localStorage.setItem('rawafid_partners_unified_v2', 'true');
+      parsed = normalizePartnerConsistency(parsed);
     }
     return parsed;
   });
@@ -338,6 +468,17 @@ function AppContent() {
     return initialDailyGoals;
   });
 
+  const [contractAttachments, setContractAttachments] = useState<ContractAttachment[]>(() => {
+    try {
+      const saved = localStorage.getItem('rawafid_contract_attachments_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+
   useEffect(() => {
     if (activeTab !== 'dashboard') return;
     try {
@@ -427,6 +568,12 @@ function AppContent() {
     } catch {}
   }, [dailyGoals]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('rawafid_contract_attachments_v1', JSON.stringify(contractAttachments));
+    } catch {}
+  }, [contractAttachments]);
+
   // Keep suppliersDirectory synchronized with ERP suppliers
   useEffect(() => {
     setSuppliersDirectory((prev) => {
@@ -499,9 +646,20 @@ function AppContent() {
     uploadedCount += await pushCollectionDataset('partnerMovements', wsId, partnerMovements);
     uploadedCount += await pushCollectionDataset('journalEntries', wsId, journalEntries);
     uploadedCount += await pushCollectionDataset('contractCatalog', wsId, contractCatalog);
+    uploadedCount += await pushCollectionDataset('contractAttachments', wsId, contractAttachments);
     await saveWorkspaceSettings(wsId, settings);
 
     return { uploadedCount };
+  };
+
+  const handleAddContractAttachment = (att: ContractAttachment) => {
+    setContractAttachments((prev) => [att, ...prev.filter((x) => x.id !== att.id)]);
+    syncUpsert('contractAttachments', att);
+  };
+
+  const handleDeleteContractAttachment = (id: string) => {
+    setContractAttachments((prev) => prev.filter((x) => x.id !== id));
+    syncDelete('contractAttachments', id);
   };
 
   // Phase 1: Real-Time Firestore Workspace Subscriptions + Auto-Seeding on Empty Workspace
@@ -575,7 +733,7 @@ function AppContent() {
         if (items.length > 0 || initialSyncSettled) setCurrencies(items);
       }),
       subscribeWorkspaceCollection<Partner>('partners', wsId, (items) => {
-        if (items.length > 0 || initialSyncSettled) setPartners(items);
+        if (items.length > 0 || initialSyncSettled) setPartners(normalizePartnerConsistency(items));
       }),
       subscribeWorkspaceCollection<PartnerMovement>('partnerMovements', wsId, (items) => {
         if (items.length > 0 || initialSyncSettled) setPartnerMovements(items);
@@ -589,6 +747,13 @@ function AppContent() {
       subscribeWorkspaceCollection<SavedContract>('savedContracts', wsId, (items) => {
         if (items.length > 0 || initialSyncSettled) {
           setSavedContracts(items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')));
+        }
+      }),
+      subscribeWorkspaceCollection<ContractAttachment>('contractAttachments', wsId, (items) => {
+        if (items.length > 0 || initialSyncSettled) {
+          setContractAttachments(
+            items.sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''))
+          );
         }
       }),
     ];
@@ -844,8 +1009,47 @@ function AppContent() {
   };
 
   const handleUpdatePartner = (partner: Partner) => {
+    const prevMatch = partners.find((p) => p.id === partner.id);
+    const partnerIndex = partners.findIndex((p) => p.id === partner.id);
     setPartners((prev) => prev.map((p) => (p.id === partner.id ? partner : p)));
     syncUpsert('partners', partner);
+
+    if (prevMatch && settings.managers.length > 0) {
+      const mIdx = settings.managers.findIndex(
+        (m, idx) =>
+          m.name === prevMatch.name ||
+          (prevMatch.phone && m.phone === prevMatch.phone) ||
+          idx === partnerIndex
+      );
+      if (mIdx >= 0) {
+        const nextManagers = settings.managers.map((m, idx) =>
+          idx === mIdx ? { name: partner.name, phone: partner.phone } : m
+        );
+        updateSettings({ managers: nextManagers });
+      }
+    }
+  };
+
+  const handleSyncPartnerFromManager = (
+    oldManager: { name: string; phone: string },
+    updatedManager: { name: string; phone: string },
+    index: number
+  ) => {
+    const pIdx = partners.findIndex(
+      (p, idx) =>
+        p.name === oldManager.name ||
+        (oldManager.phone && p.phone === oldManager.phone) ||
+        idx === index
+    );
+    if (pIdx < 0) return;
+    const target = partners[pIdx];
+    const updatedPartner: Partner = {
+      ...target,
+      name: updatedManager.name,
+      phone: updatedManager.phone,
+    };
+    setPartners((prev) => prev.map((p, idx) => (idx === pIdx ? updatedPartner : p)));
+    syncUpsert('partners', updatedPartner);
   };
 
   const handleDeletePartner = (partnerId: string) => {
@@ -1706,6 +1910,14 @@ function AppContent() {
   };
 
   const lowStockCount = products.filter((p) => p.stockQty <= p.minLimit).length;
+  const expiringBatteryWarranties = useMemo(
+    () => checkActiveContractsBatteryWarranties(savedContracts, contractCatalog, 30),
+    [savedContracts, contractCatalog]
+  );
+  const expiringContractsWithin30Days = useMemo(
+    () => checkActiveContractsExpiringSoon(savedContracts, 30),
+    [savedContracts]
+  );
 
   return (
     <div
@@ -1769,6 +1981,9 @@ function AppContent() {
                 expenses={expenses}
                 dailySales={dailySales}
                 savedContracts={savedContracts}
+                catalog={contractCatalog}
+                expiringBatteryWarranties={expiringBatteryWarranties}
+                expiringContracts={expiringContractsWithin30Days}
                 dailyGoals={dailyGoals}
                 onAddDailyGoal={handleAddDailyGoal}
                 onToggleDailyGoalStatus={handleToggleDailyGoalStatus}
@@ -1785,6 +2000,10 @@ function AppContent() {
                 suppliersDirectory={suppliersDirectory}
                 initialSubTab={contractsSubTab}
                 navNonce={navNonce}
+                contractAttachments={contractAttachments}
+                projects={projects}
+                onAddContractAttachment={handleAddContractAttachment}
+                onDeleteContractAttachment={handleDeleteContractAttachment}
                 onRegisterProjectFromContract={(newProj) => {
                   handleAddProject(newProj);
                 }}
@@ -1830,6 +2049,8 @@ function AppContent() {
                 onDeleteProduct={handleDeleteProduct}
                 onUpdateStock={handleUpdateStock}
                 onUpdateSerials={handleUpdateSerials}
+                initialOnlyLowStock={inventoryOnlyLowStock}
+                navNonce={navNonce}
               />
             )}
             {activeTab === 'clients' && (
@@ -1926,8 +2147,31 @@ function AppContent() {
                 currentTheme={currentTheme}
                 onThemeChange={setCurrentTheme}
                 onSyncCurrencyRates={handleSyncCurrencyRates}
+                onSyncPartnerFromManager={handleSyncPartnerFromManager}
                 onReseedMissingProducts={handleReseedMissingProducts}
                 onMigrateLocalToCloud={migrateLocalToCloud}
+                backupSnapshot={{
+                  projects,
+                  clients,
+                  suppliers,
+                  ledgerEntries: journalEntries,
+                  products,
+                  invoices,
+                  dailySales,
+                  expenses,
+                  checks,
+                  payrolls,
+                  tickets,
+                  solarSystems,
+                  currencies,
+                  partners,
+                  partnerMovements,
+                  savedContracts,
+                  contractCatalog,
+                  contractAttachments,
+                  dailyGoals,
+                  settings,
+                }}
               />
             )}
               </motion.div>

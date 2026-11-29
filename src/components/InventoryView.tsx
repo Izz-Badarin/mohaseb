@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MaintenanceTicket, Product, Project, Supplier } from '../types';
 import {
   Package,
@@ -32,6 +32,8 @@ interface InventoryViewProps {
   onDeleteProduct?: (productId: string) => void;
   onUpdateStock: (productId: string, newQty: number) => void;
   onUpdateSerials?: (productId: string, serialNumbers: string[]) => void;
+  initialOnlyLowStock?: boolean;
+  navNonce?: number;
 }
 
 const CATEGORY_LABELS: Record<Product['category'], string> = {
@@ -84,12 +86,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onDeleteProduct,
   onUpdateStock,
   onUpdateSerials,
+  initialOnlyLowStock = false,
+  navNonce,
 }) => {
   const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [onlyLowStock, setOnlyLowStock] = useState(false);
+  const [onlyLowStock, setOnlyLowStock] = useState<boolean>(Boolean(initialOnlyLowStock));
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+
+  useEffect(() => {
+    setOnlyLowStock(Boolean(initialOnlyLowStock));
+    if (initialOnlyLowStock) {
+      setSelectedCategory('all');
+    }
+  }, [initialOnlyLowStock, navNonce]);
 
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -435,6 +446,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         </div>
       </div>
+
+      {onlyLowStock && (
+        <div className="bg-red-500/10 border border-red-500/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-bold text-red-300">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>
+              يتم الآن عرض أصناف المخزون الحرجة فقط (الكمية أقل من أو تساوي حد التنبيه: {filteredProducts.length} صنف)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOnlyLowStock(false)}
+            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-red-500/40 text-red-200 text-xs font-bold transition"
+          >
+            عرض جميع أصناف المستودع ({products.length})
+          </button>
+        </div>
+      )}
 
       {/* Product Grid or Table */}
       {viewMode === 'grid' ? (

@@ -389,6 +389,26 @@ service cloud.firestore {
         data.suppliers is list && data.suppliers.size() <= 20;
     }
 
+    function isValidContractAttachment(data) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'ownerId', 'title', 'category',
+          'dataUrl', 'mimeType', 'uploadedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'workspaceId', 'ownerId', 'title', 'category',
+          'contractNumber', 'clientName', 'dataUrl', 'mimeType',
+          'uploadedAt', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidStr(data.title, 1, 160) &&
+        data.category in ['scanned_contract', 'site_photo', 'other'] &&
+        isOptionalStr(data, 'contractNumber', 80) &&
+        isOptionalStr(data, 'clientName', 160) &&
+        isValidStr(data.dataUrl, 1, 190000) &&
+        isValidStr(data.mimeType, 3, 60) &&
+        isValidStr(data.uploadedAt, 1, 64) &&
+        isOptionalStr(data, 'notes', 400);
+    }
+
     function isValidAppSettings(data) {
       return data.keys().hasAll(['workspaceId', 'ownerId', 'companyNameAr', 'officialCurrency', 'ilsPerUsd', 'ilsPerJod', 'vatRate', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
@@ -570,6 +590,13 @@ service cloud.firestore {
       allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
       allow create: if isVerified() && isValidId(itemId) && hasValidBaseEnvelope(incoming(), itemId) && hasCreateTimestamps(incoming()) && isValidContractCatalogItem(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
       allow update: if isVerified() && isValidId(itemId) && hasValidBaseEnvelope(incoming(), itemId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractCatalogItem(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+    }
+
+    match /contractAttachments/{attachmentId} {
+      allow read: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow create: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasCreateTimestamps(incoming()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(incoming().workspaceId, incoming().ownerId);
+      allow update: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
       allow delete: if hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
     }
 

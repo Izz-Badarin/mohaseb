@@ -30,7 +30,8 @@ export type ErpCollectionName =
   | 'partnerMovements'
   | 'journalEntries'
   | 'savedContracts'
-  | 'contractCatalog';
+  | 'contractCatalog'
+  | 'contractAttachments';
 
 const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
   projects: [
@@ -84,6 +85,10 @@ const ALLOWED_FIELDS: Record<ErpCollectionName, string[]> = {
   journalEntries: ['id', 'date', 'description', 'debitAccount', 'creditAccount', 'amount'],
   savedContracts: ['id', 'updatedAtIso', 'state'],
   contractCatalog: ['id', 'category', 'name', 'warranty', 'power', 'powerType', 'linkedProductId', 'suppliers'],
+  contractAttachments: [
+    'id', 'title', 'category', 'contractNumber', 'clientName',
+    'dataUrl', 'mimeType', 'uploadedAt', 'notes',
+  ],
 };
 
 const SETTINGS_FIELDS = [
@@ -157,6 +162,11 @@ function sanitizeEntityForRules(
   capStr('notes', collectionName === 'projects' ? 2000 : 400);
   capStr('issueDescription', 1000);
   capStr('imageUrl', 190000);
+  capStr('dataUrl', 190000);
+  capStr('title', 160);
+  capStr('contractNumber', 80);
+  capStr('mimeType', 60);
+  capStr('uploadedAt', 64);
   capStr('specs', 500);
 
   if (Array.isArray(out.materials)) out.materials = out.materials.slice(0, 100);

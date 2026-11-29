@@ -522,17 +522,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             return (
               <div key={partner.id} className="bg-slate-950/80 rounded-xl p-5 border border-slate-800 space-y-3 relative overflow-hidden group hover:border-amber-500/50 transition">
                 <div className="absolute top-0 right-0 w-24 h-24 bg-amber-500/5 rounded-bl-full pointer-events-none group-hover:bg-amber-500/10 transition"></div>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs px-2.5 py-1 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-bold">
-                    حصة {partner.sharePercentage}%
-                  </span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs px-2.5 py-1 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 font-bold">
+                      حصة {partner.sharePercentage}%
+                    </span>
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold">
+                      {partner.role || 'شريك وإدارة'}
+                    </span>
+                  </div>
                   <span className="text-[11px] text-emerald-400 font-mono font-bold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
                     عائد ROI: +{roi}%
                   </span>
                 </div>
                 <div>
                   <h4 className="font-bold text-white text-base">{partner.name}</h4>
-                  <p className="text-[11px] text-slate-400">{partner.notes || 'شريك مساهم'}</p>
+                  <p className="text-[11px] text-slate-400">{partner.notes || partner.role || 'شريك وإدارة'}</p>
                 </div>
                 <div className="space-y-1.5 pt-2 border-t border-slate-800/80 text-xs font-mono">
                   <div className="flex justify-between text-slate-300">
@@ -559,6 +564,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <thead className="bg-slate-950 text-slate-400 uppercase border-b border-slate-800">
               <tr>
                 <th className="p-3">اسم الشريك</th>
+                <th className="p-3">المسمى / الصفة</th>
                 <th className="p-3">رقم التواصل</th>
                 <th className="p-3">نسبة الحصة</th>
                 <th className="p-3">رأس المال المستثمر</th>
@@ -573,6 +579,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 return (
                   <tr key={partner.id} className="hover:bg-slate-800/40 transition">
                     <td className="p-3 font-bold text-white">{partner.name}</td>
+                    <td className="p-3 text-slate-300">{partner.role || 'شريك وإدارة'}</td>
                     <td className="p-3 font-mono text-slate-400">{partner.phone}</td>
                     <td className="p-3 font-mono font-bold text-amber-400">{partner.sharePercentage}%</td>
                     <td className="p-3 font-mono">{formatMoney(partner.investedCapital)}</td>

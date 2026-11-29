@@ -64,6 +64,14 @@ function addDaysIso(baseIso: string, offsetDays: number): string {
   return `${yy}-${mm}-${dd}`;
 }
 
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
   goals,
   suggestedAssignees = [],
@@ -71,7 +79,7 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
   onToggleGoalStatus,
   onDeleteGoal,
 }) => {
-  const todayIso = new Date().toISOString().split('T')[0];
+  const todayIso = getLocalTodayIso();
   const [roleFilter, setRoleFilter] = useState<'all' | 'technician' | 'sales'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'achieved'>('all');
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -82,7 +90,7 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
   const [category, setCategory] = useState<DailyGoalCategory>('sales_target');
   const [targetValue, setTargetValue] = useState('');
   const [unitLabel, setUnitLabel] = useState('₪');
-  const [date, setDate] = useState(todayIso);
+  const [dueDate, setDueDate] = useState(todayIso);
   const [deadline, setDeadline] = useState('16:30');
   const [notes, setNotes] = useState('');
 
@@ -94,6 +102,14 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isCreateModalOpen]);
+
+  const getGoalDueDate = (goal: DailyGoal): string => (goal.dueDate || goal.date || '').slice(0, 10);
+
+  const isGoalOverdue = (goal: DailyGoal): boolean => {
+    if (goal.status === 'achieved') return false;
+    const effDue = getGoalDueDate(goal);
+    return Boolean(effDue) && effDue < todayIso;
+  };
 
   const roleFilteredGoals = useMemo(() => {
     if (roleFilter === 'all') return goals;
@@ -107,13 +123,21 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
         : roleFilteredGoals.filter((g) => g.status === statusFilter);
     return [...list].sort((a, b) => {
       if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
-      if (a.date !== b.date) return (b.date || '').localeCompare(a.date || '');
+      const aOverdue = a.status !== 'achieved' && getGoalDueDate(a) < todayIso;
+      const bOverdue = b.status !== 'achieved' && getGoalDueDate(b) < todayIso;
+      if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
+      const aDue = getGoalDueDate(a);
+      const bDue = getGoalDueDate(b);
+      if (aDue !== bDue) return aDue.localeCompare(bDue);
       return (a.deadline || '23:59').localeCompare(b.deadline || '23:59');
     });
-  }, [roleFilteredGoals, statusFilter]);
+  }, [roleFilteredGoals, statusFilter, todayIso]);
 
   // Current-day statistics for Circular Progress Indicator
-  const todayGoals = useMemo(() => goals.filter((g) => g.date === todayIso), [goals, todayIso]);
+  const todayGoals = useMemo(
+    () => goals.filter((g) => g.date === todayIso || getGoalDueDate(g) === todayIso),
+    [goals, todayIso]
+  );
   const todayTotal = todayGoals.length;
   const todayAchieved = todayGoals.filter((g) => g.status === 'achieved').length;
   const todayPending = todayTotal - todayAchieved;
@@ -131,6 +155,7 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
   const totalCount = goals.length;
   const achievedCount = goals.filter((g) => g.status === 'achieved').length;
   const pendingCount = goals.filter((g) => g.status === 'pending').length;
+  const overdueCount = goals.filter((g) => isGoalOverdue(g)).length;
   const techCount = goals.filter((g) => g.teamRole === 'technician' || g.teamRole === 'all').length;
   const salesCount = goals.filter((g) => g.teamRole === 'sales' || g.teamRole === 'all').length;
 
@@ -140,7 +165,7 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
   const ringDashOffset = ringCircumference * (1 - todayCompletionPct / 100);
 
   const openModal = () => {
-    setDate(todayIso);
+    setDueDate(todayIso);
     setDeadline('16:30');
     setIsCreateModalOpen(true);
   };
@@ -162,8 +187,10 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
     if (!trimmedTitle) return;
 
     const parsedTarget = Number(targetValue);
+    const resolvedDue = dueDate || todayIso;
     onAddGoal({
-      date: date || todayIso,
+      date: todayIso,
+      dueDate: resolvedDue,
       deadline: deadline.trim() || undefined,
       title: trimmedTitle,
       assigneeName: trimmedAssignee,
@@ -180,7 +207,7 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
     setAssigneeName('');
     setTargetValue('');
     setNotes('');
-    setDate(todayIso);
+    setDueDate(todayIso);
     setDeadline('16:30');
     setIsCreateModalOpen(false);
   };
@@ -287,6 +314,11 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
                 <Clock className="w-3.5 h-3.5" />
                 معلق: {todayPending}
               </span>
+              {overdueCount > 0 && (
+                <span className="text-red-400 bg-red-500/15 border border-red-500/35 px-2 py-0.5 rounded-md font-bold">
+                  منتهي الاستحقاق: {overdueCount}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -437,14 +469,21 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
           </button>
         </div>
       ) : (
-        <div className="divide-y divide-slate-800/80 border-t border-slate-800/80">
+        <div className="space-y-2 border-t border-slate-800/80 pt-3">
           {visibleGoals.map((goal) => {
             const isAchieved = goal.status === 'achieved';
-            const isOverdue = !isAchieved && Boolean(goal.date) && goal.date < todayIso;
+            const effectiveDueDate = getGoalDueDate(goal);
+            const isOverdue = !isAchieved && Boolean(effectiveDueDate) && effectiveDueDate < todayIso;
             return (
               <div
                 key={goal.id}
-                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-800/25 px-2 rounded-lg transition-colors"
+                className={`py-3 px-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                  isOverdue
+                    ? 'bg-red-950/45 border-red-500/60 hover:bg-red-950/60 shadow-sm shadow-red-950/30'
+                    : isAchieved
+                    ? 'bg-slate-950/40 border-slate-800/80 hover:bg-slate-800/30'
+                    : 'bg-slate-950/65 border-slate-800 hover:bg-slate-800/35'
+                }`}
               >
                 <div className="flex items-start gap-3 min-w-0 flex-1">
                   <button
@@ -454,6 +493,8 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
                     className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                       isAchieved
                         ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25'
+                        : isOverdue
+                        ? 'bg-red-500/20 border-red-500/60 text-red-200 hover:bg-red-500/30'
                         : 'bg-slate-800/90 border-slate-700 text-amber-300 hover:border-amber-500/50 hover:bg-slate-800'
                     }`}
                   >
@@ -465,7 +506,7 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
                     ) : (
                       <>
                         <Clock className="w-4 h-4" />
-                        <span>قيد الانتظار</span>
+                        <span>{isOverdue ? 'متأخر عن الموعد' : 'قيد الانتظار'}</span>
                       </>
                     )}
                   </button>
@@ -473,13 +514,23 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
                   <div className="min-w-0 space-y-1">
                     <p
                       className={`text-sm font-bold leading-snug ${
-                        isAchieved ? 'text-emerald-200 line-through decoration-emerald-500/60' : 'text-white'
+                        isAchieved
+                          ? 'text-emerald-200 line-through decoration-emerald-500/60'
+                          : isOverdue
+                          ? 'text-red-300'
+                          : 'text-white'
                       }`}
                     >
                       {goal.title}
                     </p>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
-                      <span className="text-slate-300 font-medium">{goal.assigneeName}</span>
+                    <div
+                      className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] ${
+                        isOverdue ? 'text-red-200/85' : 'text-slate-400'
+                      }`}
+                    >
+                      <span className={isOverdue ? 'text-red-200 font-semibold' : 'text-slate-300 font-medium'}>
+                        {goal.assigneeName}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span>{ROLE_LABELS[goal.teamRole]}</span>
                       <span aria-hidden="true">·</span>
@@ -494,27 +545,37 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
                       )}
                       <span aria-hidden="true">·</span>
                       <span
-                        className={`font-mono tabular-nums inline-flex items-center gap-1 ${
-                          isOverdue ? 'text-red-400 font-bold' : ''
+                        className={`font-mono tabular-nums inline-flex items-center gap-1 px-2 py-0.5 rounded-md border ${
+                          isOverdue
+                            ? 'bg-red-500/20 border-red-500/50 text-red-200 font-black'
+                            : 'bg-slate-900/80 border-slate-700/80 text-slate-300'
                         }`}
                       >
-                        <CalendarClock className="w-3 h-3" />
-                        {goal.date}
+                        <CalendarClock className="w-3 h-3 shrink-0" />
+                        تاريخ الاستحقاق: {effectiveDueDate}
                         {goal.deadline ? ` (${goal.deadline})` : ''}
-                        {isOverdue ? ' · متأخر' : ''}
+                        {isOverdue ? ' · منتهي' : ''}
                       </span>
                     </div>
-                    {goal.notes && <p className="text-[11px] text-slate-400">{goal.notes}</p>}
+                    {goal.notes && (
+                      <p className={`text-[11px] ${isOverdue ? 'text-red-200/80' : 'text-slate-400'}`}>
+                        {goal.notes}
+                      </p>
+                    )}
                   </div>
                 </div>
 
                 <div className="flex items-center justify-end gap-2 shrink-0">
                   <span
-                    className={`text-[11px] font-bold px-2 py-1 rounded-md ${
-                      isAchieved ? 'text-emerald-400' : 'text-amber-400'
+                    className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                      isAchieved
+                        ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/25'
+                        : isOverdue
+                        ? 'text-red-200 bg-red-600/30 border-red-500/60'
+                        : 'text-amber-400 bg-amber-500/10 border-amber-500/25'
                     }`}
                   >
-                    {isAchieved ? 'Achieved' : 'Pending'}
+                    {isAchieved ? 'منجز' : isOverdue ? 'متأخر (Overdue)' : 'قيد المتابعة'}
                   </span>
                   <button
                     type="button"
@@ -621,22 +682,22 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-slate-200 font-bold">تاريخ الاستحقاق (Deadline) *</label>
+                    <label className="text-slate-200 font-bold">تاريخ الاستحقاق (Due Date) *</label>
                     <div className="flex items-center gap-1.5 text-[10px]">
                       <button
                         type="button"
-                        onClick={() => setDate(todayIso)}
+                        onClick={() => setDueDate(todayIso)}
                         className={`px-1.5 py-0.5 rounded font-semibold ${
-                          date === todayIso ? 'text-amber-400 underline' : 'text-slate-400 hover:text-white'
+                          dueDate === todayIso ? 'text-amber-400 underline' : 'text-slate-400 hover:text-white'
                         }`}
                       >
                         اليوم
                       </button>
                       <button
                         type="button"
-                        onClick={() => setDate(addDaysIso(todayIso, 1))}
+                        onClick={() => setDueDate(addDaysIso(todayIso, 1))}
                         className={`px-1.5 py-0.5 rounded font-semibold ${
-                          date === addDaysIso(todayIso, 1)
+                          dueDate === addDaysIso(todayIso, 1)
                             ? 'text-amber-400 underline'
                             : 'text-slate-400 hover:text-white'
                         }`}
@@ -648,8 +709,8 @@ export const DailyGoalsTracker: React.FC<DailyGoalsTrackerProps> = ({
                   <input
                     type="date"
                     required
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white font-mono tabular-nums focus:outline-none focus:border-amber-500"
                   />
                 </div>

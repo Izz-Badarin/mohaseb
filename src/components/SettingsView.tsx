@@ -24,22 +24,81 @@ import {
   Users,
   LogIn,
   Loader2,
+  MessageCircle,
+  Edit3,
+  Save,
+  Copy,
 } from 'lucide-react';
+import {
+  BUILT_IN_WHATSAPP_TEMPLATES,
+  ContractWhatsAppTemplate,
+  loadCustomWhatsAppTemplates,
+  resolveSampleWhatsAppPreview,
+  saveCustomWhatsAppTemplates,
+  WHATSAPP_DYNAMIC_VARIABLES,
+} from '../utils/contractWhatsAppFormatter';
+
+const DEFAULT_ARABIC_WA_TEMPLATE_BODY = [
+  'السلام عليكم ورحمة الله وبركاته،',
+  'الأخ / الأستاذ *{اسم_العميل}* المحترم،',
+  '',
+  'تحية طيبة من *{اسم_الشركة}*،',
+  'نرفق لحضرتكم *نسخة العميل* من العقد رقم *{رقم_العقد}* بصيغة *PDF*.',
+  '',
+  '*ملخص مواصفات النظام المعتمدة:*',
+  '• *سعة النظام:* {سعة_النظام}',
+  '• *عدد الألواح:* {عدد_الألواح}',
+  '• *سعة التخزين:* {سعة_التخزين}',
+  '• *نوع النظام:* {نوع_النظام}',
+  '',
+  'يرجى التكرم بمراجعة المرفقات، ويسعدنا تواصلكم على الرقم {هاتف_الشركة}.',
+].join('\n');
+
+export interface ErpBackupSnapshot {
+  projects: any[];
+  clients: any[];
+  suppliers: any[];
+  ledgerEntries: any[];
+  products?: any[];
+  invoices?: any[];
+  dailySales?: any[];
+  expenses?: any[];
+  checks?: any[];
+  payrolls?: any[];
+  tickets?: any[];
+  solarSystems?: any[];
+  currencies?: any[];
+  partners?: any[];
+  partnerMovements?: any[];
+  savedContracts?: any[];
+  contractCatalog?: any[];
+  contractAttachments?: any[];
+  dailyGoals?: any[];
+  settings?: Record<string, any>;
+}
 
 interface SettingsViewProps {
   currentTheme: string;
   onThemeChange: (theme: string) => void;
   onSyncCurrencyRates?: (ilsPerUsd: number, ilsPerJod: number) => void;
+  onSyncPartnerFromManager?: (
+    oldManager: { name: string; phone: string },
+    updatedManager: { name: string; phone: string },
+    index: number
+  ) => void;
   onReseedMissingProducts?: () => number;
   onMigrateLocalToCloud?: () => Promise<{ uploadedCount: number }>;
+  backupSnapshot?: ErpBackupSnapshot;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentTheme,
   onThemeChange,
   onSyncCurrencyRates,
+  onSyncPartnerFromManager,
   onReseedMissingProducts,
   onMigrateLocalToCloud,
+  backupSnapshot,
 }) => {
   const { settings, updateSettings, resetSettings } = useAppSettings();
   const {
@@ -55,6 +114,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isMigrating, setIsMigrating] = useState(false);
   const [savingUid, setSavingUid] = useState<string | null>(null);
+  const [waTemplates, setWaTemplates] = useState<ContractWhatsAppTemplate[]>(() =>
+    loadCustomWhatsAppTemplates()
+  );
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [tplName, setTplName] = useState('');
+  const [tplDesc, setTplDesc] = useState('');
+  const [tplBody, setTplBody] = useState(DEFAULT_ARABIC_WA_TEMPLATE_BODY);
+  const [showTplSamplePreview, setShowTplSamplePreview] = useState(true);
+  const tplBodyRef = useRef<HTMLTextAreaElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
 
@@ -80,13 +148,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleManagerChange = (idx: number, field: 'name' | 'phone', val: string) => {
-    const updated = settings.managers.map((m, i) => (i === idx ? { ...m, [field]: val } : m));
+    const prevManager = settings.managers[idx];
+    const updatedManager = { ...prevManager, [field]: val };
+    const updated = settings.managers.map((m, i) => (i === idx ? updatedManager : m));
     updateSettings({ managers: updated });
+    if (prevManager) {
+      onSyncPartnerFromManager?.(prevManager, updatedManager, idx);
+    }
   };
 
   const handleAddManager = () => {
     updateSettings({
-      managers: [...settings.managers, { name: 'مدير / شريك جديد', phone: '0590000000' }],
+      managers: [...settings.managers, { name: 'شريك وإدارة جديد', phone: '0590000000' }],
     });
   };
 
@@ -103,27 +176,146 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onSyncCurrencyRates?.(nextUsd, nextJod);
   };
 
+  const handleInsertTplVar = (token: string) => {
+    const el = tplBodyRef.current;
+    if (!el) {
+      setTplBody((prev) => `${prev}${prev.endsWith(' ') || prev === '' ? '' : ' '}${token}`);
+      return;
+    }
+    const start = el.selectionStart ?? tplBody.length;
+    const end = el.selectionEnd ?? tplBody.length;
+    const next = tplBody.slice(0, start) + token + tplBody.slice(end);
+    setTplBody(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const cursor = start + token.length;
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  const handleSaveWaTemplate = () => {
+    const cleanName = tplName.trim();
+    const cleanBody = tplBody.trim();
+    if (!cleanName || !cleanBody) {
+      showNotice('يرجى إدخال اسم القالب ونص الرسالة قبل الحفظ.');
+      return;
+    }
+
+    let nextList: ContractWhatsAppTemplate[];
+    if (editingTplId) {
+      nextList = waTemplates.map((t) =>
+        t.id === editingTplId
+          ? {
+              ...t,
+              name: cleanName,
+              description: tplDesc.trim() || 'قالب رسالة مهنية مخصص (إعدادات التطبيق)',
+              body: tplBody,
+            }
+          : t
+      );
+      showNotice(`تم تحديث القالب المهني "${cleanName}" بنجاح وسيظهر في عقود المشاريع.`);
+    } else {
+      const created: ContractWhatsAppTemplate = {
+        id: `tpl-custom-${Date.now()}`,
+        name: cleanName,
+        description: tplDesc.trim() || 'قالب رسالة مهنية محفوظ في إعدادات التطبيق',
+        mode: 'concise_pdf',
+        body: tplBody,
+        isCustom: true,
+      };
+      nextList = [created, ...waTemplates];
+      showNotice(`تم حفظ القالب المهني "${cleanName}" بنجاح ويمكن استخدامه الآن في العقود.`);
+    }
+    setWaTemplates(nextList);
+    saveCustomWhatsAppTemplates(nextList);
+    setEditingTplId(null);
+    setTplName('');
+    setTplDesc('');
+    setTplBody(DEFAULT_ARABIC_WA_TEMPLATE_BODY);
+  };
+
+  const handleEditWaTemplate = (tpl: ContractWhatsAppTemplate) => {
+    setEditingTplId(tpl.id);
+    setTplName(tpl.name);
+    setTplDesc(tpl.description || '');
+    setTplBody(tpl.body);
+  };
+
+  const handleDuplicateWaTemplate = (tpl: ContractWhatsAppTemplate) => {
+    setEditingTplId(null);
+    setTplName(`${tpl.name} (نسخة)`);
+    setTplDesc(tpl.description || '');
+    setTplBody(tpl.body);
+    showNotice(`تم تحميل "${tpl.name}" كقالب جديد للتعديل والحفظ.`);
+  };
+
+  const handleDeleteWaTemplate = (id: string) => {
+    const nextList = waTemplates.filter((t) => t.id !== id);
+    setWaTemplates(nextList);
+    saveCustomWhatsAppTemplates(nextList);
+    if (editingTplId === id) {
+      setEditingTplId(null);
+      setTplName('');
+      setTplDesc('');
+      setTplBody(DEFAULT_ARABIC_WA_TEMPLATE_BODY);
+    }
+    showNotice('تم حذف قالب الرسالة.');
+  };
+
   const handleBackup = () => {
-    const backupData: Record<string, any> = {};
+    const localStorageSnapshot: Record<string, any> = {};
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (key && key.startsWith('rawafid_')) {
         try {
-          backupData[key] = JSON.parse(localStorage.getItem(key) || 'null');
+          localStorageSnapshot[key] = JSON.parse(localStorage.getItem(key) || 'null');
         } catch {
-          backupData[key] = localStorage.getItem(key);
+          localStorageSnapshot[key] = localStorage.getItem(key);
         }
       }
     }
-    const dataStr =
-      'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
+
+    const exportedPayload = {
+      appName: settings.companyNameAr || 'الروافد لحلول الطاقة البديلة - ERP',
+      schemaVersion: '2.0',
+      exportedAt: new Date().toISOString(),
+      projects: backupSnapshot?.projects ?? localStorageSnapshot.rawafid_projects ?? [],
+      clients: backupSnapshot?.clients ?? localStorageSnapshot.rawafid_clients ?? [],
+      suppliers: backupSnapshot?.suppliers ?? localStorageSnapshot.rawafid_suppliers ?? [],
+      ledgerEntries: backupSnapshot?.ledgerEntries ?? localStorageSnapshot.rawafid_journal ?? [],
+      products: backupSnapshot?.products ?? localStorageSnapshot.rawafid_products ?? [],
+      invoices: backupSnapshot?.invoices ?? localStorageSnapshot.rawafid_invoices ?? [],
+      dailySales: backupSnapshot?.dailySales ?? localStorageSnapshot.rawafid_sales ?? [],
+      expenses: backupSnapshot?.expenses ?? localStorageSnapshot.rawafid_expenses ?? [],
+      checks: backupSnapshot?.checks ?? localStorageSnapshot.rawafid_checks ?? [],
+      payrolls: backupSnapshot?.payrolls ?? localStorageSnapshot.rawafid_payrolls ?? [],
+      tickets: backupSnapshot?.tickets ?? localStorageSnapshot.rawafid_tickets ?? [],
+      solarSystems: backupSnapshot?.solarSystems ?? localStorageSnapshot.rawafid_solar_systems ?? [],
+      currencies: backupSnapshot?.currencies ?? localStorageSnapshot.rawafid_currencies ?? [],
+      partners: backupSnapshot?.partners ?? localStorageSnapshot.rawafid_partners ?? [],
+      partnerMovements: backupSnapshot?.partnerMovements ?? localStorageSnapshot.rawafid_partner_movements ?? [],
+      savedContracts: backupSnapshot?.savedContracts ?? localStorageSnapshot.rawafid_contracts_saved_v5 ?? [],
+      contractCatalog: backupSnapshot?.contractCatalog ?? localStorageSnapshot.rawafid_contract_catalog_v5 ?? [],
+      contractAttachments:
+        backupSnapshot?.contractAttachments ?? localStorageSnapshot.rawafid_contract_attachments_v1 ?? [],
+      dailyGoals: backupSnapshot?.dailyGoals ?? localStorageSnapshot.rawafid_daily_goals_v1 ?? [],
+      settings: backupSnapshot?.settings ?? settings,
+      localStorageSnapshot,
+    };
+
+    const jsonText = JSON.stringify(exportedPayload, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
-    anchor.setAttribute('href', dataStr);
-    anchor.setAttribute('download', `rawafid_full_backup_${new Date().toISOString().split('T')[0]}.json`);
+    anchor.href = objectUrl;
+    anchor.download = `rawafid_erp_backup_${new Date().toISOString().split('T')[0]}.json`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    showNotice('تم تحميل النسخة الاحتياطية الكاملة بنجاح.');
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    showNotice(
+      `تم تصدير النسخة الاحتياطية بنجاح (${exportedPayload.projects.length} مشروع، ${exportedPayload.clients.length} عميل، ${exportedPayload.suppliers.length} مورد، ${exportedPayload.ledgerEntries.length} قيد محاسبي).`
+    );
   };
 
   const handleRestore = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -133,9 +325,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     reader.onload = (event) => {
       try {
         const parsed = JSON.parse(event.target?.result as string);
-        Object.keys(parsed).forEach((key) => {
+
+        const structuredMap: Array<[string, string]> = [
+          ['projects', 'rawafid_projects'],
+          ['clients', 'rawafid_clients'],
+          ['suppliers', 'rawafid_suppliers'],
+          ['ledgerEntries', 'rawafid_journal'],
+          ['products', 'rawafid_products'],
+          ['invoices', 'rawafid_invoices'],
+          ['dailySales', 'rawafid_sales'],
+          ['expenses', 'rawafid_expenses'],
+          ['checks', 'rawafid_checks'],
+          ['payrolls', 'rawafid_payrolls'],
+          ['tickets', 'rawafid_tickets'],
+          ['solarSystems', 'rawafid_solar_systems'],
+          ['currencies', 'rawafid_currencies'],
+          ['partners', 'rawafid_partners'],
+          ['partnerMovements', 'rawafid_partner_movements'],
+          ['savedContracts', 'rawafid_contracts_saved_v5'],
+          ['contractCatalog', 'rawafid_contract_catalog_v5'],
+          ['contractAttachments', 'rawafid_contract_attachments_v1'],
+          ['dailyGoals', 'rawafid_daily_goals_v1'],
+        ];
+
+        structuredMap.forEach(([field, lsKey]) => {
+          if (Array.isArray(parsed[field])) {
+            localStorage.setItem(lsKey, JSON.stringify(parsed[field]));
+          }
+        });
+
+        const snapshotObj =
+          parsed.localStorageSnapshot && typeof parsed.localStorageSnapshot === 'object'
+            ? parsed.localStorageSnapshot
+            : parsed;
+
+        Object.keys(snapshotObj).forEach((key) => {
           if (key.startsWith('rawafid_')) {
-            const val = typeof parsed[key] === 'string' ? parsed[key] : JSON.stringify(parsed[key]);
+            const val = typeof snapshotObj[key] === 'string' ? snapshotObj[key] : JSON.stringify(snapshotObj[key]);
             localStorage.setItem(key, val);
           }
         });
@@ -518,8 +744,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </h3>
 
           <p className="text-xs text-slate-400 leading-relaxed">
-            احفظ نسخة احتياطية كاملة لجميع بيانات الشركة (المشاريع، العقود، الشركاء، حركات الصندوق، والمستودع)، أو أضف أصناف الطاقة والكهرباء القياسية الناقصة دون المساس ببياناتك الحالية.
+            احفظ نسخة احتياطية كاملة بصيغة JSON لحالة التطبيق الحالية (المشاريع، العملاء، الموردين، قيود الأستاذ العام، العقود، والمستودع) على جهازك، أو استعد نسخة محفوظة سابقاً.
           </p>
+
+          {backupSnapshot && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+              <div className="text-center">
+                <span className="text-slate-400 block">المشاريع</span>
+                <span className="font-mono font-bold text-white">{backupSnapshot.projects.length}</span>
+              </div>
+              <div className="text-center">
+                <span className="text-slate-400 block">العملاء</span>
+                <span className="font-mono font-bold text-white">{backupSnapshot.clients.length}</span>
+              </div>
+              <div className="text-center">
+                <span className="text-slate-400 block">الموردون</span>
+                <span className="font-mono font-bold text-white">{backupSnapshot.suppliers.length}</span>
+              </div>
+              <div className="text-center">
+                <span className="text-slate-400 block">القيود المحاسبية</span>
+                <span className="font-mono font-bold text-amber-400">{backupSnapshot.ledgerEntries.length}</span>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <button
@@ -528,7 +775,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="p-3.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-amber-400 font-bold flex items-center justify-center gap-2 transition"
             >
               <Download className="w-4 h-4" />
-              تحميل نسخة احتياطية JSON
+              النسخ الاحتياطي للبيانات (Backup Data JSON)
             </button>
 
             <button
@@ -564,6 +811,244 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 إضافة/تحديث الأصناف القياسية الناقصة في المستودع (ألواح، كابلات، قواطع، هياكل، أدوات)
               </button>
             )}
+          </div>
+        </div>
+
+        {/* 4.5 Professional WhatsApp Message Templates */}
+        <div className="lg:col-span-2 bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div>
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <MessageCircle className="w-5 h-5 text-emerald-400" />
+                قوالب رسائل واتساب احترافية (WhatsApp Templates)
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                أنشئ واحفظ عدة قوالب رسائل واتساب احترافية مع متغيرات ديناميكية مثل {'{اسم_العميل}'} و {'{رقم_العقد}'} و {'{سعة_النظام}'} لاستخدامها مباشرة في العقود.
+              </p>
+            </div>
+            <div className="text-xs text-emerald-300 font-semibold tabular-nums self-start sm:self-auto">
+              <span>{waTemplates.length} قالب مخصص محفوظ</span>
+              <span className="mx-1.5 text-slate-600">·</span>
+              <span className="text-slate-400">{BUILT_IN_WHATSAPP_TEMPLATES.length} قوالب أساسية</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-5 items-start">
+            {/* Create / Edit Template Form */}
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-amber-400">
+                  {editingTplId ? 'تعديل قالب محفوظ' : 'إنشاء قالب رسالة واتساب احترافي جديد'}
+                </span>
+                {editingTplId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingTplId(null);
+                      setTplName('');
+                      setTplDesc('');
+                      setTplBody(DEFAULT_ARABIC_WA_TEMPLATE_BODY);
+                    }}
+                    className="text-[11px] text-slate-400 hover:text-white"
+                  >
+                    إلغاء التعديل
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">اسم القالب</label>
+                  <input
+                    type="text"
+                    value={tplName}
+                    onChange={(e) => setTplName(e.target.value)}
+                    placeholder="مثال: رسالة اعتماد نظام هجين مع PDF"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">وصف مختصر (اختياري)</label>
+                  <input
+                    type="text"
+                    value={tplDesc}
+                    onChange={(e) => setTplDesc(e.target.value)}
+                    placeholder="مثال: ترسل مع نسخة العميل للعقود السكنية"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {/* Dynamic Variables Chips */}
+              <div className="space-y-1.5 bg-slate-900/80 border border-slate-800 rounded-lg p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-slate-300">
+                    إدراج متغير ديناميكي في موضع المؤشر:
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    يدعم المتغيرات العربية {'{اسم_العميل}'} والإنجليزية
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {WHATSAPP_DYNAMIC_VARIABLES.map((v) => (
+                    <button
+                      key={v.token}
+                      type="button"
+                      onClick={() => handleInsertTplVar(v.token)}
+                      className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-amber-500/20 border border-slate-700 hover:border-amber-500/50 text-[10px] font-bold text-amber-300 transition flex items-center gap-1"
+                      title={`إدراج ${v.token}`}
+                    >
+                      <Plus className="w-2.5 h-2.5 shrink-0" />
+                      <span>{v.token}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold text-slate-300">
+                    نص الرسالة المهنية
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowTplSamplePreview((v) => !v)}
+                    className="text-[11px] font-semibold text-sky-400 hover:text-sky-300"
+                  >
+                    {showTplSamplePreview ? 'إخفاء المعاينة التجريبية' : 'عرض المعاينة التجريبية'}
+                  </button>
+                </div>
+                <textarea
+                  ref={tplBodyRef}
+                  rows={6}
+                  value={tplBody}
+                  onChange={(e) => setTplBody(e.target.value)}
+                  dir="rtl"
+                  placeholder="اكتب نص رسالة الواتساب مع إدراج المتغيرات مثل {اسم_العميل} و {رقم_العقد} و {سعة_النظام}..."
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-slate-100 leading-relaxed focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              {showTplSamplePreview && tplBody.trim() && (
+                <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3 space-y-1">
+                  <div className="text-[10px] font-bold text-emerald-400">
+                    معاينة تجريبية للنص بعد تعويض المتغيرات:
+                  </div>
+                  <pre className="whitespace-pre-wrap font-sans text-[11px] text-slate-200 leading-relaxed max-h-36 overflow-y-auto">
+                    {resolveSampleWhatsAppPreview(
+                      tplBody,
+                      settings.companyNameAr,
+                      settings.managers?.[0]?.phone
+                    )}
+                  </pre>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTplBody(DEFAULT_ARABIC_WA_TEMPLATE_BODY)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  تعبئة القالب الافتراضي
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveWaTemplate}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 transition"
+                >
+                  <Save className="w-4 h-4" />
+                  {editingTplId ? 'حفظ تعديلات القالب' : 'حفظ القالب للاستخدام في العقود'}
+                </button>
+              </div>
+            </div>
+
+            {/* Saved Templates List + Built-in Presets */}
+            <div className="space-y-3 text-xs">
+              <div className="text-xs font-bold text-slate-300">
+                القوالب المحفوظة ({waTemplates.length})
+              </div>
+              {waTemplates.length === 0 ? (
+                <div className="bg-slate-950/60 border border-dashed border-slate-800 rounded-xl p-6 text-center text-slate-400 space-y-1.5">
+                  <p className="font-bold text-slate-300">لا توجد قوالب مخصصة محفوظة بعد</p>
+                  <p className="text-[11px]">
+                    أنشئ قالباً من النموذج المجاور باستخدام {'{اسم_العميل}'} و {'{رقم_العقد}'} و {'{سعة_النظام}'} ليظهر مباشرة في واجهة العقود.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
+                  {waTemplates.map((tpl) => (
+                    <div
+                      key={tpl.id}
+                      className={`p-3.5 rounded-xl border transition space-y-2 ${
+                        editingTplId === tpl.id
+                          ? 'bg-emerald-500/10 border-emerald-500/50'
+                          : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-white truncate">{tpl.name}</div>
+                          {tpl.description && (
+                            <div className="text-[10px] text-slate-400 truncate mt-0.5">{tpl.description}</div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleDuplicateWaTemplate(tpl)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300"
+                            title="استنساخ كقالب جديد"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditWaTemplate(tpl)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300"
+                            title="تعديل القالب"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWaTemplate(tpl.id)}
+                            className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400"
+                            title="حذف القالب"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <pre className="whitespace-pre-wrap font-sans text-[11px] text-slate-300 bg-slate-900/70 border border-slate-800/80 rounded-lg p-2 max-h-24 overflow-y-auto leading-relaxed">
+                        {tpl.body}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Built-in Starter Presets for 1-click cloning */}
+              <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                <div className="text-[11px] font-bold text-slate-400">
+                  قوالب النظام الجاهزة (انقر لاستخدامها كنقطة بداية):
+                </div>
+                <div className="space-y-1.5">
+                  {BUILT_IN_WHATSAPP_TEMPLATES.filter((t) => t.mode !== 'full_table' && t.body).map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleDuplicateWaTemplate(preset)}
+                      className="w-full text-right px-3 py-2 rounded-lg bg-slate-950/60 hover:bg-slate-800/80 border border-slate-800 hover:border-amber-500/40 transition flex items-center justify-between gap-2"
+                    >
+                      <span className="text-[11px] font-semibold text-slate-200 truncate">{preset.name}</span>
+                      <span className="text-[10px] text-amber-400 font-bold shrink-0">استنساخ وتخصيص</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 

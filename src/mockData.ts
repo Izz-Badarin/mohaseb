@@ -41,7 +41,7 @@ export const initialPartners: Partner[] = [
   {
     id: 'part-1',
     name: 'م. مالك حريبات',
-    role: 'شريك وإدارة هندسية',
+    role: 'شريك وإدارة',
     sharePercentage: 50,
     investedCapital: 0,
     phone: '0594345464',
@@ -50,7 +50,7 @@ export const initialPartners: Partner[] = [
   {
     id: 'part-2',
     name: 'م. عز الدين بدارين',
-    role: 'شريك وإدارة مالية وتنفيذية',
+    role: 'شريك وإدارة',
     sharePercentage: 50,
     investedCapital: 0,
     phone: '0599973304',
@@ -1225,6 +1225,7 @@ export const initialDailyGoals: DailyGoal[] = [
   {
     id: 'goal-1',
     date: '2026-11-29',
+    dueDate: '2026-11-29',
     deadline: '16:30',
     title: 'إغلاق عرض سعر منظومة هجينة 10kW وتأكيد الدفعة الأولى',
     assigneeName: 'م. عز الدين بدارين',
@@ -1238,6 +1239,7 @@ export const initialDailyGoals: DailyGoal[] = [
   {
     id: 'goal-2',
     date: '2026-11-29',
+    dueDate: '2026-11-29',
     deadline: '12:00',
     title: 'فحص برمجيات عاكس Deye 12kW وتأريض الألواح لمشروع الكومي',
     assigneeName: 'م. مالك حريبات',
@@ -1252,6 +1254,7 @@ export const initialDailyGoals: DailyGoal[] = [
   {
     id: 'goal-3',
     date: '2026-11-29',
+    dueDate: '2026-11-29',
     deadline: '17:00',
     title: 'تجهيز قواعد الألومنيوم وكوابل 6mm² لتركيب 14 لوح Jinko 720W',
     assigneeName: 'فريق التركيب الميداني',
@@ -1264,6 +1267,7 @@ export const initialDailyGoals: DailyGoal[] = [
   {
     id: 'goal-4',
     date: '2026-11-29',
+    dueDate: '2026-11-29',
     deadline: '14:00',
     title: 'التواصل مع 3 عملاء مرشحين لعروض أنظمة الطاقة السكنية',
     assigneeName: 'فريق المبيعات',

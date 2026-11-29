@@ -14,6 +14,8 @@ import {
   TechnicianPayroll,
   SavedContract,
   DailyGoal,
+  ContractEquipmentItem,
+  ExpiringContractAlert,
 } from '../types';
 import {
   TrendingUp,
@@ -23,22 +25,28 @@ import {
   ArrowUpRight,
   Clock,
   AlertTriangle,
-  Users,
-  ShoppingCart,
   Wrench,
-  PieChart,
-  Sun,
   FileSignature,
   Landmark,
   Settings,
   Truck,
   CreditCard,
-  BarChart3,
   CheckCircle2,
   ArrowLeft,
+  BatteryCharging,
+  ShieldAlert,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { DEFAULT_CONTRACT_CATALOG } from '../mockData';
+import {
+  BatteryWarrantyAlert,
+  monitorActiveContractsBatteryWarranty,
+} from '../utils/batteryWarrantyMonitor';
+import {
+  getContractTypeArabicLabel,
+  formatContractMoney,
+} from '../utils/contractWhatsAppFormatter';
 import { RawafidLogo } from './RawafidLogo';
 import { DashboardCalendar } from './DashboardCalendar';
 import { DailyGoalsTracker } from './DailyGoalsTracker';
@@ -57,6 +65,9 @@ interface DashboardViewProps {
   expenses?: ExpenseRecord[];
   dailySales?: DailySale[];
   savedContracts?: SavedContract[];
+  catalog?: ContractEquipmentItem[];
+  expiringBatteryWarranties?: BatteryWarrantyAlert[];
+  expiringContracts?: ExpiringContractAlert[];
   dailyGoals?: DailyGoal[];
   onAddDailyGoal?: (goal: Omit<DailyGoal, 'id'>) => void;
   onToggleDailyGoalStatus?: (id: string) => void;
@@ -78,6 +89,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   expenses = [],
   dailySales = [],
   savedContracts = [],
+  catalog = DEFAULT_CONTRACT_CATALOG,
+  expiringBatteryWarranties,
+  expiringContracts,
   dailyGoals = [],
   onAddDailyGoal,
   onToggleDailyGoalStatus,
@@ -85,6 +99,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab,
 }) => {
   const { settings, formatMoney } = useAppSettings();
+  const expiringWithin30Days =
+    expiringBatteryWarranties ??
+    monitorActiveContractsBatteryWarranty(savedContracts, catalog, {
+      alertDaysBefore: 30,
+    }).alerts.filter((a) => a.daysRemaining >= 0 && a.daysRemaining <= 30);
+
+  const expiringContractsWithin30Days: ExpiringContractAlert[] = React.useMemo(() => {
+    if (expiringContracts) return expiringContracts;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const list: ExpiringContractAlert[] = [];
+    for (const sc of savedContracts) {
+      if ((sc.state.contractStatus || 'active') !== 'active') continue;
+      const rawEndDate = (sc.state.expiryDate || sc.state.maintEnd || '').trim();
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawEndDate);
+      if (!match) continue;
+      const endDate = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      endDate.setHours(0, 0, 0, 0);
+      if (Number.isNaN(endDate.getTime())) continue;
+      const daysRemaining = Math.round((endDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+      if (daysRemaining >= 0 && daysRemaining <= 30) {
+        list.push({
+          contractId: sc.id,
+          contractNumber: sc.state.contractNumber,
+          contractType: sc.state.contractType,
+          clientName: sc.state.clientName || 'عميل غير محدد',
+          clientPhone: sc.state.clientPhone,
+          expiryDate: rawEndDate,
+          daysRemaining,
+          contractTotal: sc.state.contractTotal || sc.state.annualMaintFee || 0,
+          currency: sc.state.currency,
+        });
+      }
+    }
+    return list.sort((a, b) => a.daysRemaining - b.daysRemaining);
+  }, [expiringContracts, savedContracts]);
 
   // Deduplicate invoices that already share an invoiceNumber with dailySales
   const saleInvoiceNumbers = new Set(
@@ -108,7 +158,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const activeProjects = projects.filter((p) => p.status === 'active' || p.status === 'survey');
   const activeProjectsCount = activeProjects.length;
-  const lowStockItems = products.filter((p) => p.stockQty <= p.minLimit);
+  const lowStockItems = products
+    .filter((p) => p.stockQty <= p.minLimit)
+    .sort((a, b) => a.stockQty - a.minLimit - (b.stockQty - b.minLimit));
+  const outOfStockCount = lowStockItems.filter((p) => p.stockQty <= 0).length;
+  const nearLimitCount = Math.max(0, lowStockItems.length - outOfStockCount);
   const inventoryTotalCost = products.reduce((sum, p) => sum + p.costPrice * p.stockQty, 0);
   const inventoryTotalSellingValue = products.reduce((sum, p) => sum + p.sellingPrice * p.stockQty, 0);
   const totalInventoryUnits = products.reduce((sum, p) => sum + p.stockQty, 0);
@@ -187,105 +241,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     companyPaidExpenses -
     paidPayrolls -
     cashboxOrBankWithdrawals;
-
-  const sections = [
-    {
-      id: 'contracts',
-      label: 'عقود المشاريع وعروض الأسعار',
-      desc: 'معالج بناء الأنظمة A4، عروض الأسعار الاحترافية، وأرشيف العقود المحفوظة',
-      icon: FileSignature,
-      accent: 'text-orange-400',
-      iconBg: 'bg-orange-500/10 border-orange-500/25',
-    },
-    {
-      id: 'suppliers',
-      label: 'الموردين والمشتريات',
-      desc: `${suppliers.length} مورد · فواتير الشراء، تغذية المخزون، المدفوعات وكشوف الحساب`,
-      icon: Truck,
-      accent: 'text-teal-400',
-      iconBg: 'bg-teal-500/10 border-teal-500/25',
-    },
-    {
-      id: 'projects',
-      label: 'المشاريع ومواقع التركيب',
-      desc: `${projects.length} مشروع · تتبع المواد والدفعات والهوامش وملف 360°`,
-      icon: FolderKanban,
-      accent: 'text-sky-400',
-      iconBg: 'bg-sky-500/10 border-sky-500/25',
-    },
-    {
-      id: 'inventory',
-      label: 'المستودع والمخزون',
-      desc: `${products.length} صنف · رصيد حالي بقيمة ${formatMoney(inventoryTotalCost)} وتنبيهات النقص`,
-      icon: PackageOpen,
-      accent: 'text-amber-400',
-      iconBg: 'bg-amber-500/10 border-amber-500/25',
-    },
-    {
-      id: 'clients',
-      label: 'الزبائن والذمم (AR)',
-      desc: `${clients.length} عميل · تتبع المديونية وكشوفات الحساب التفصيلية`,
-      icon: Users,
-      accent: 'text-purple-400',
-      iconBg: 'bg-purple-500/10 border-purple-500/25',
-    },
-    {
-      id: 'sales',
-      label: 'المبيعات والفواتير والشيكات',
-      desc: 'دفتر المبيعات اليومي، الفواتير الضريبية VAT، وحافظة الشيكات البنكية',
-      icon: ShoppingCart,
-      accent: 'text-rose-400',
-      iconBg: 'bg-rose-500/10 border-rose-500/25',
-    },
-    {
-      id: 'financials',
-      label: 'المحاسبة والمصاريف والرواتب',
-      desc: 'شجرة الحسابات الحية، القيود المزدوجة، المصاريف اليومية، وأجور الفنيين',
-      icon: Landmark,
-      accent: 'text-cyan-400',
-      iconBg: 'bg-cyan-500/10 border-cyan-500/25',
-    },
-    {
-      id: 'solar-systems',
-      label: 'الأنظمة الجاهزة والحاسبة',
-      desc: 'باقات الطاقة الجاهزة وحاسبة الألواح والبطاريات والكابلات الهندسية',
-      icon: Sun,
-      accent: 'text-yellow-400',
-      iconBg: 'bg-yellow-500/10 border-yellow-500/25',
-    },
-    {
-      id: 'maintenance',
-      label: 'الصيانة ودعم الأعطال',
-      desc: `${openTickets.length} تذكرة مفتوحة · زيارات الضمان ومتابعة الأعطال الميدانية`,
-      icon: Wrench,
-      accent: 'text-orange-400',
-      iconBg: 'bg-orange-500/10 border-orange-500/25',
-    },
-    {
-      id: 'reports',
-      label: 'التقارير المالية والأرباح',
-      desc: 'قائمة الدخل، التدفقات، تحليلات الأرباح، والتصدير المحاسبي',
-      icon: BarChart3,
-      accent: 'text-indigo-400',
-      iconBg: 'bg-indigo-500/10 border-indigo-500/25',
-    },
-    {
-      id: 'partners',
-      label: 'الشركاء ورأس المال',
-      desc: `رأس المال المسجل ${formatMoney(totalCapital)} · رقابة السحب والدفع`,
-      icon: PieChart,
-      accent: 'text-emerald-400',
-      iconBg: 'bg-emerald-500/10 border-emerald-500/25',
-    },
-    {
-      id: 'settings',
-      label: 'إعدادات النظام والشركة',
-      desc: `العملة الرسمية (${settings.officialCurrency})، الضريبة، والشعار والنسخ`,
-      icon: Settings,
-      accent: 'text-slate-300',
-      iconBg: 'bg-slate-800/80 border-slate-700',
-    },
-  ];
 
   const collectionProgress =
     totalSalesVolume > 0 ? Math.min(100, Math.round((totalCollectedRevenue / totalSalesVolume) * 100)) : 100;
@@ -538,7 +493,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigateTab('inventory')}
+          onClick={() => onNavigateTab(lowStockItems.length > 0 ? 'inventory-low-stock' : 'inventory')}
           className="text-right bg-slate-900/75 hover:bg-slate-900 border border-slate-800 hover:border-red-500/35 rounded-xl px-4 py-3.5 flex items-center justify-between transition-all duration-150"
         >
           <div className="min-w-0">
@@ -571,6 +526,226 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
       </div>
 
+      {/* Dedicated Critical Stock Items Summary Card */}
+      <div
+        className={`rounded-2xl p-5 border shadow-lg transition-all ${
+          lowStockItems.length > 0
+            ? 'bg-gradient-to-l from-red-950/35 via-slate-900/95 to-slate-900/95 border-red-500/35'
+            : 'bg-slate-900/90 border-slate-800'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-800/80">
+          <div className="flex items-center gap-3">
+            <div
+              className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${
+                lowStockItems.length > 0
+                  ? 'bg-red-500/15 border-red-500/35 text-red-400'
+                  : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+              }`}
+            >
+              {lowStockItems.length > 0 ? (
+                <AlertTriangle className="w-5 h-5" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5" />
+              )}
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-black text-white flex flex-wrap items-center gap-2">
+                <span>أصناف المخزون الحرجة (Critical Stock Items)</span>
+                <span
+                  className={`text-xs font-mono px-2 py-0.5 rounded-lg border ${
+                    lowStockItems.length > 0
+                      ? 'bg-red-500/20 border-red-500/40 text-red-300'
+                      : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  }`}
+                >
+                  {lowStockItems.length} صنف
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {lowStockItems.length > 0
+                  ? `${outOfStockCount} نفد تماماً (0) · ${nearLimitCount} عند أو دون الحد الأدنى للطلب`
+                  : 'جميع أصناف المستودع متوفرة فوق حد التنبيه الأدنى حالياً.'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab('inventory-low-stock')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 self-start sm:self-auto ${
+              lowStockItems.length > 0
+                ? 'bg-red-500 hover:bg-red-400 text-white shadow-md shadow-red-500/20'
+                : 'bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700'
+            }`}
+          >
+            <span>عرض الأصناف الحرجة في المستودع</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {lowStockItems.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3.5">
+            {lowStockItems.slice(0, 4).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onNavigateTab('inventory-low-stock')}
+                className="text-right bg-slate-950/70 hover:bg-slate-950 border border-slate-800 hover:border-red-500/40 rounded-xl p-3 transition flex flex-col justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-white block truncate">{item.name}</span>
+                  <span className="text-[10px] text-slate-400 block truncate mt-0.5">
+                    {item.supplierName}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-800/70 font-mono tabular-nums">
+                  <span className={item.stockQty <= 0 ? 'text-red-400 font-black' : 'text-amber-400 font-bold'}>
+                    المتوفر: {item.stockQty} {item.unit}
+                  </span>
+                  <span className="text-slate-400">الحد: {item.minLimit}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Active Contracts Battery Warranty Alert (Shown ONLY when expiring within 30 days) */}
+      {expiringWithin30Days.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-2xl p-5 border shadow-lg transition-all bg-gradient-to-l from-amber-950/45 via-slate-900/95 to-slate-900/95 border-amber-500/50"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-800/80">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 bg-amber-500/15 border-amber-500/40 text-amber-400">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-white flex flex-wrap items-center gap-2">
+                  <span>تنبيه انتهاء ضمان البطاريات خلال 30 يوماً</span>
+                  <span className="text-xs font-mono px-2 py-0.5 rounded-lg border bg-amber-500/20 border-amber-500/40 text-amber-300">
+                    {expiringWithin30Days.length} عقد نشط
+                  </span>
+                </h3>
+                <p className="text-[11px] text-amber-200/85 mt-0.5">
+                  توجد عقود نشطة أوشك ضمان بطارياتها على الانتهاء خلال الثلاثين يوماً القادمة — يرجى المتابعة مع العملاء.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('contracts')}
+              className="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 self-start sm:self-auto bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20"
+            >
+              <span>مراجعة العقود والضمانات</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3.5">
+            {expiringWithin30Days.map((alert) => (
+              <button
+                key={alert.contractId}
+                type="button"
+                onClick={() => onNavigateTab('contracts')}
+                className="text-right bg-slate-950/75 hover:bg-slate-950 border border-amber-500/45 hover:border-amber-400 rounded-xl p-3 transition flex flex-col justify-between gap-2"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-mono font-bold text-amber-400 tabular-nums">
+                      {alert.contractNumber}
+                    </span>
+                    <span className="font-bold px-1.5 py-0.5 rounded tabular-nums bg-amber-500/20 text-amber-300 flex items-center gap-1">
+                      <BatteryCharging className="w-3 h-3" />
+                      {alert.daysRemaining === 0 ? 'ينتهي اليوم' : `متبقي ${alert.daysRemaining} يوم`}
+                    </span>
+                  </div>
+                  <span className="text-xs font-bold text-white block truncate">{alert.clientName}</span>
+                  <span className="text-[10px] text-slate-400 block truncate">
+                    {alert.batteryKwh > 0 ? `سعة ${alert.batteryKwh.toFixed(1)} kWh` : 'بطاريات تخزين'}
+                    {alert.batteryCount > 0 ? ` · ${alert.batteryCount} وحدة` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[10px] pt-1.5 border-t border-slate-800/70 font-mono tabular-nums">
+                  <span className="text-slate-400">انتهاء الضمان:</span>
+                  <span className="text-amber-300 font-bold">{alert.warrantyEndDate}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Active Contracts Expiring Soon Alert (Shown ONLY when ending within 30 days) */}
+      {expiringContractsWithin30Days.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-2xl p-5 border shadow-lg transition-all bg-gradient-to-l from-orange-950/45 via-slate-900/95 to-slate-900/95 border-orange-500/50"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-800/80">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 bg-orange-500/15 border-orange-500/40 text-orange-400">
+                <FileSignature className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-white flex flex-wrap items-center gap-2">
+                  <span>تنبيه قرب انتهاء صلاحية العقود خلال 30 يوماً</span>
+                  <span className="text-xs font-mono px-2 py-0.5 rounded-lg border bg-orange-500/20 border-orange-500/40 text-orange-300">
+                    {expiringContractsWithin30Days.length} عقد نشط
+                  </span>
+                </h3>
+                <p className="text-[11px] text-orange-200/85 mt-0.5">
+                  توجد عقود نشطة قاربت مدة صلاحيتها على الانتهاء خلال الثلاثين يوماً القادمة — يرجى التواصل للتجديد أو الإغلاق.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onNavigateTab('contracts')}
+              className="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 self-start sm:self-auto bg-orange-500 hover:bg-orange-400 text-slate-950 shadow-md shadow-orange-500/20"
+            >
+              <span>مراجعة العقود وتجديدها</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-3.5">
+            {expiringContractsWithin30Days.map((alert) => (
+              <button
+                key={alert.contractId}
+                type="button"
+                onClick={() => onNavigateTab('contracts')}
+                className="text-right bg-slate-950/75 hover:bg-slate-950 border border-orange-500/45 hover:border-orange-400 rounded-xl p-3 transition flex flex-col justify-between gap-2"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-mono font-bold text-orange-400 tabular-nums">
+                      {alert.contractNumber}
+                    </span>
+                    <span className="font-bold px-1.5 py-0.5 rounded tabular-nums bg-orange-500/20 text-orange-300 flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      {alert.daysRemaining === 0 ? 'ينتهي اليوم' : `متبقي ${alert.daysRemaining} يوم`}
+                    </span>
+                  </div>
+                  <span className="text-xs font-bold text-white block truncate">{alert.clientName}</span>
+                  <span className="text-[10px] text-slate-400 block truncate">
+                    {getContractTypeArabicLabel(alert.contractType)} · {formatContractMoney(alert.contractTotal, alert.currency)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[10px] pt-1.5 border-t border-slate-800/70 font-mono tabular-nums">
+                  <span className="text-slate-400">تاريخ نهاية العقد:</span>
+                  <span className="text-orange-300 font-bold">{alert.expiryDate}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Daily Team Goals & Sales Target Tracker */}
       {onAddDailyGoal && onToggleDailyGoalStatus && onDeleteDailyGoal && (
         <DailyGoalsTracker
@@ -600,7 +775,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </h3>
             <button
               type="button"
-              onClick={() => onNavigateTab('inventory')}
+              onClick={() => onNavigateTab(lowStockItems.length > 0 ? 'inventory-low-stock' : 'inventory')}
               className="text-xs text-amber-400 hover:underline font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <span>إدارة المستودع</span>
@@ -612,7 +787,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {lowStockItems.slice(0, 4).map((item) => (
               <div
                 key={item.id}
-                onClick={() => onNavigateTab('inventory')}
+                onClick={() => onNavigateTab('inventory-low-stock')}
                 className="flex items-center justify-between py-2.5 px-2 rounded-lg hover:bg-slate-800/40 cursor-pointer text-xs transition-colors"
               >
                 <div className="min-w-0">
@@ -716,46 +891,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ))}
             </div>
           </div>
-        </div>
-      </div>
-
-      {/* All Sections Modern Grid Hub */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-800/80 pb-2.5">
-          <h3 className="text-lg font-bold text-white">أقسام النظام والخدمات المتاحة</h3>
-          <span className="text-xs text-slate-400">انقر على أي قسم للانتقال الفوري</span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {sections.map((sec) => {
-            const Icon = sec.icon;
-            return (
-              <button
-                key={sec.id}
-                type="button"
-                onClick={() => onNavigateTab(sec.id)}
-                className="text-right bg-slate-900/90 hover:bg-slate-900 rounded-2xl p-5 border border-slate-800 hover:border-amber-500/50 hover:-translate-y-0.5 shadow-lg transition-all duration-200 cursor-pointer flex flex-col justify-between group"
-              >
-                <div className="space-y-3 w-full">
-                  <div
-                    className={`w-10 h-10 rounded-xl border flex items-center justify-center ${sec.iconBg} ${sec.accent} group-hover:bg-amber-500 group-hover:text-slate-950 group-hover:border-amber-500 transition-colors duration-200`}
-                  >
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="font-bold text-white text-sm md:text-[15px] group-hover:text-amber-300 transition-colors">
-                      {sec.label}
-                    </h4>
-                    <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{sec.desc}</p>
-                  </div>
-                </div>
-                <div className="mt-4 pt-3 border-t border-slate-800/80 w-full flex items-center justify-between text-xs font-semibold text-amber-400">
-                  <span>فتح القسم</span>
-                  <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-1 transition-transform duration-200" />
-                </div>
-              </button>
-            );
-          })}
         </div>
       </div>
     </div>
