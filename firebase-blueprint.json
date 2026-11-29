@@ -554,6 +554,23 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "ownerId", "name", "contractType", "selectedItems", "createdAt", "updatedAt"]
+    },
+    "PublicCatalog": {
+      "title": "PublicCatalog",
+      "description": "Sanitized zero-PII public website catalog projection synced automatically from workspace ERP data",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "company": { "type": "object" },
+        "products": { "type": "array", "maxItems": 200 },
+        "solarSystems": { "type": "array", "maxItems": 50 },
+        "projects": { "type": "array", "maxItems": 40 },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "ownerId", "company", "products", "solarSystems", "projects", "publishedAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -652,6 +669,10 @@
     "/appSettings/{workspaceId}": {
       "schema": { "$ref": "#/entities/WorkspaceSettings" },
       "description": "Company & currency settings per workspace"
+    },
+    "/publicCatalog/{workspaceId}": {
+      "schema": { "$ref": "#/entities/PublicCatalog" },
+      "description": "Sanitized public website catalog projection synced from admin ERP"
     }
   }
 }

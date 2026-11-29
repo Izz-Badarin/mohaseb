@@ -614,3 +614,75 @@ export interface ErpBackupSnapshot {
   suppliersDirectory: ContractSupplierDirectoryItem[];
 }
 
+export type PublicStockStatus = 'available' | 'low' | 'on_order';
+
+export interface PublicProductItem {
+  id: string;
+  name: string;
+  category: Product['category'];
+  brand: string;
+  model: string;
+  specs?: string;
+  unit: string;
+  stockStatus: PublicStockStatus;
+  imageUrl?: string;
+  sku?: string;
+}
+
+export interface PublicSolarSystemItem {
+  id: string;
+  name: string;
+  capacityKW: number;
+  description: string;
+  components: string[];
+  warrantyYears: number;
+  targetAudience: 'سكني' | 'تجاري' | 'زراعي';
+}
+
+export interface PublicProjectShowcaseItem {
+  id: string;
+  projectName: string;
+  status: Exclude<ProjectStatus, 'canceled'>;
+  assignedEngineer?: string;
+  startDate?: string;
+  sitePhotos: string[];
+  equipmentHighlights: string[];
+  summary?: string;
+}
+
+export interface PublicCompanyInfo {
+  companyNameAr: string;
+  companyNameEn: string;
+  taglineAr: string;
+  taglineEn: string;
+  locationAr: string;
+  locationEn: string;
+  agentsAr: string;
+  agentsEn: string;
+  managers: CompanyManager[];
+  logoDataUrl?: string;
+  officialCurrency: OfficialCurrencyCode;
+  ilsPerUsd: number;
+  ilsPerJod: number;
+  theme?: string;
+}
+
+export interface PublicShowcaseSnapshot {
+  workspaceId: string;
+  company: PublicCompanyInfo;
+  products: PublicProductItem[];
+  solarSystems: PublicSolarSystemItem[];
+  projects: PublicProjectShowcaseItem[];
+  publishedAt: string;
+}
+
+export interface PublicInquiryPayload {
+  name: string;
+  company?: string;
+  phone: string;
+  city?: string;
+  notes?: string;
+  itemsSummary: string[];
+}
+
+

@@ -91,6 +91,10 @@ import {
   subscribeWorkspaceCollection,
   upsertErpDoc,
 } from './services/firestoreErp';
+import {
+  buildPublicShowcaseSnapshot,
+  publishPublicShowcase,
+} from './services/publicCatalogSync';
 import { getCategoryFallbackImage } from './utils/productThumbnails';
 import { DEFAULT_APP_SETTINGS } from './utils/settings';
 
@@ -870,6 +874,35 @@ function AppContent() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canSyncCloud, profile?.workspaceId, profile?.uid]);
+
+  // Silent Zero-PII Public Website Projection Sync (any admin dashboard edit auto-updates public site)
+  useEffect(() => {
+    if (!isAuthorizedMember || !canSyncCloud || isCloudHydrating) return;
+    if (profile?.workspaceId !== SHARED_WORKSPACE_ID) return;
+    if (products.length === 0 && solarSystems.length === 0 && projects.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const snapshot = buildPublicShowcaseSnapshot({
+        workspaceId: SHARED_WORKSPACE_ID,
+        settings,
+        products,
+        solarSystems,
+        projects,
+      });
+      void publishPublicShowcase(snapshot);
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    isAuthorizedMember,
+    canSyncCloud,
+    isCloudHydrating,
+    profile?.workspaceId,
+    settings,
+    products,
+    solarSystems,
+    projects,
+  ]);
 
   // Helper: Deduct project BOM materials from warehouse stock & post COGS journal entry
   const applyProjectStockDeduction = (

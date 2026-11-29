@@ -565,6 +565,27 @@ service cloud.firestore {
         (!('dismissedAlertIds' in data) || (data.dismissedAlertIds is list && data.dismissedAlertIds.size() <= 500));
     }
 
+    function isValidPublicCatalog(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'ownerId', 'company', 'products',
+          'solarSystems', 'projects', 'publishedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'workspaceId', 'ownerId', 'company', 'products',
+          'solarSystems', 'projects', 'publishedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidStr(data.workspaceId, 1, 80) &&
+        isValidStr(data.ownerId, 1, 128) &&
+        data.company is map &&
+        data.company.keys().size() <= 20 &&
+        data.products is list && data.products.size() <= 200 &&
+        data.solarSystems is list && data.solarSystems.size() <= 50 &&
+        data.projects is list && data.projects.size() <= 40 &&
+        isValidStr(data.publishedAt, 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /test/connection {
       allow get: if isSignedIn();
     }
@@ -793,6 +814,23 @@ service cloud.firestore {
         isValidId(wsId) &&
         hasImmutableEnvelope(incoming(), existing()) &&
         isValidAppSettings(incoming()) &&
+        hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
+      allow delete: if false;
+    }
+
+    match /publicCatalog/{wsId} {
+      allow get: if isValidId(wsId);
+      allow list: if false;
+      allow create: if isVerified() &&
+        isValidId(wsId) &&
+        incoming().workspaceId == wsId &&
+        hasCreateTimestamps(incoming()) &&
+        isValidPublicCatalog(incoming()) &&
+        hasWorkspaceAccess(wsId, incoming().ownerId);
+      allow update: if isVerified() &&
+        isValidId(wsId) &&
+        hasImmutableEnvelope(incoming(), existing()) &&
+        isValidPublicCatalog(incoming()) &&
         hasWorkspaceAccess(existing().workspaceId, existing().ownerId);
       allow delete: if false;
     }

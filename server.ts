@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -180,6 +181,150 @@ async function fetchPollinationsImage(promptText: string): Promise<{ dataUrl: st
   throw error;
 }
 
+interface FirebaseAppletConfig {
+  apiKey?: string;
+  projectId?: string;
+}
+
+function loadFirebaseAppletConfig(): FirebaseAppletConfig {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    return JSON.parse(raw) as FirebaseAppletConfig;
+  } catch {
+    return {};
+  }
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<{ uid: string; email: string; emailVerified: boolean } | null> {
+  const cfg = loadFirebaseAppletConfig();
+  if (!cfg.apiKey || !idToken || idToken.length > 4096) return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+    };
+    const u = data.users?.[0];
+    if (!u?.localId || !u.email || !u.emailVerified) return null;
+    return { uid: u.localId, email: u.email.toLowerCase(), emailVerified: true };
+  } catch {
+    return null;
+  }
+}
+
+const CACHE_DIR = path.resolve(__dirname, '.cache');
+const PUBLIC_SHOWCASE_FILE = path.join(CACHE_DIR, 'public-showcase.json');
+const PUBLIC_INQUIRIES_FILE = path.join(CACHE_DIR, 'public-inquiries.json');
+let memoryPublicShowcase: Record<string, unknown> | null = null;
+const inquiryRateMap = new Map<string, number>();
+
+function ensureCacheDir(): void {
+  if (!fs.existsSync(CACHE_DIR)) {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+  }
+}
+
+function readPersistedPublicShowcase(): Record<string, unknown> | null {
+  if (memoryPublicShowcase) return memoryPublicShowcase;
+  try {
+    if (fs.existsSync(PUBLIC_SHOWCASE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PUBLIC_SHOWCASE_FILE, 'utf8')) as Record<string, unknown>;
+      memoryPublicShowcase = parsed;
+      return parsed;
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+  return null;
+}
+
+function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || !raw.company || !Array.isArray(raw.products)) {
+    return null;
+  }
+  const products = (raw.products as any[]).slice(0, 150).map((p) => ({
+    id: String(p?.id || '').slice(0, 80),
+    name: String(p?.name || '').slice(0, 180),
+    category: String(p?.category || 'accessories').slice(0, 40),
+    brand: String(p?.brand || '').slice(0, 80),
+    model: String(p?.model || '').slice(0, 100),
+    specs: typeof p?.specs === 'string' ? p.specs.slice(0, 320) : undefined,
+    unit: String(p?.unit || 'قطعة').slice(0, 30),
+    stockStatus: ['available', 'low', 'on_order'].includes(p?.stockStatus) ? p.stockStatus : 'available',
+    imageUrl: typeof p?.imageUrl === 'string' ? p.imageUrl.slice(0, 60000) : undefined,
+    sku: typeof p?.sku === 'string' ? p.sku.slice(0, 60) : undefined,
+  }));
+  const solarSystems = Array.isArray(raw.solarSystems)
+    ? raw.solarSystems.slice(0, 45).map((s: any) => ({
+        id: String(s?.id || '').slice(0, 80),
+        name: String(s?.name || '').slice(0, 180),
+        capacityKW: Math.max(0, Number(s?.capacityKW) || 0),
+        description: String(s?.description || '').slice(0, 450),
+        components: Array.isArray(s?.components)
+          ? s.components.slice(0, 15).map((c: any) => String(c || '').slice(0, 140))
+          : [],
+        warrantyYears: Math.max(1, Number(s?.warrantyYears) || 10),
+        targetAudience: ['سكني', 'تجاري', 'زراعي'].includes(s?.targetAudience) ? s.targetAudience : 'سكني',
+      }))
+    : [];
+  const projects = Array.isArray(raw.projects)
+    ? raw.projects.slice(0, 24).map((pr: any) => ({
+        id: String(pr?.id || '').slice(0, 80),
+        projectName: String(pr?.projectName || '').slice(0, 180),
+        status: ['survey', 'quotation', 'active', 'installed', 'warranty'].includes(pr?.status)
+          ? pr.status
+          : 'installed',
+        assignedEngineer: typeof pr?.assignedEngineer === 'string' ? pr.assignedEngineer.slice(0, 100) : undefined,
+        startDate: typeof pr?.startDate === 'string' ? pr.startDate.slice(0, 32) : undefined,
+        sitePhotos: Array.isArray(pr?.sitePhotos)
+          ? pr.sitePhotos.slice(0, 3).map((img: any) => String(img || '').slice(0, 80000))
+          : [],
+        equipmentHighlights: Array.isArray(pr?.equipmentHighlights)
+          ? pr.equipmentHighlights.slice(0, 6).map((m: any) => String(m || '').slice(0, 100))
+          : [],
+        summary: typeof pr?.summary === 'string' ? pr.summary.slice(0, 260) : undefined,
+      }))
+    : [];
+  const c = raw.company || {};
+  const company = {
+    companyNameAr: String(c.companyNameAr || 'الروافد لحلول الطاقة البديلة').slice(0, 140),
+    companyNameEn: String(c.companyNameEn || 'RAWAFED ENERGY SOLUTIONS').slice(0, 140),
+    taglineAr: String(c.taglineAr || '').slice(0, 220),
+    taglineEn: String(c.taglineEn || '').slice(0, 220),
+    locationAr: String(c.locationAr || 'الخليل - فلسطين').slice(0, 160),
+    locationEn: String(c.locationEn || 'Hebron - Palestine').slice(0, 160),
+    agentsAr: String(c.agentsAr || '').slice(0, 180),
+    agentsEn: String(c.agentsEn || '').slice(0, 180),
+    managers: Array.isArray(c.managers)
+      ? c.managers.slice(0, 6).map((m: any) => ({
+          name: String(m?.name || '').slice(0, 100),
+          phone: String(m?.phone || '').slice(0, 30),
+        }))
+      : [],
+    logoDataUrl: typeof c.logoDataUrl === 'string' ? c.logoDataUrl.slice(0, 150000) : undefined,
+    officialCurrency: ['ILS', 'USD', 'JOD'].includes(c.officialCurrency) ? c.officialCurrency : 'ILS',
+    ilsPerUsd: Number(c.ilsPerUsd) > 0 ? Number(c.ilsPerUsd) : 3.65,
+    ilsPerJod: Number(c.ilsPerJod) > 0 ? Number(c.ilsPerJod) : 5.15,
+    theme: typeof c.theme === 'string' ? c.theme.slice(0, 40) : 'rawafid',
+  };
+
+  return {
+    workspaceId: String(raw.workspaceId || 'rawafid-main').slice(0, 80),
+    company,
+    products,
+    solarSystems,
+    projects,
+    publishedAt: typeof raw.publishedAt === 'string' ? raw.publishedAt.slice(0, 64) : new Date().toISOString(),
+  };
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
@@ -191,6 +336,94 @@ async function startServer() {
       freeImageGeneration: true,
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
     });
+  });
+
+  app.get('/api/public-showcase', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const snapshot = readPersistedPublicShowcase();
+    res.json({ snapshot });
+  });
+
+  app.post('/api/public-showcase', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified) {
+        res.status(401).json({ error: 'مطلوب مصادقة Firebase صالحة لتحديث الواجهة العامة.' });
+        return;
+      }
+
+      const sanitized = sanitizePublicPayloadServer(req.body);
+      if (!sanitized) {
+        res.status(400).json({ error: 'صيغة بيانات الكتالوج العام غير صالحة.' });
+        return;
+      }
+
+      memoryPublicShowcase = sanitized;
+      ensureCacheDir();
+      fs.writeFileSync(PUBLIC_SHOWCASE_FILE, JSON.stringify(sanitized), 'utf8');
+      res.json({ ok: true, publishedAt: sanitized.publishedAt });
+    } catch (err: any) {
+      console.error('Failed to persist public showcase cache:', err);
+      res.status(500).json({ error: 'تعذر حفظ نسخة الكتالوج العام على الخادم.' });
+    }
+  });
+
+  app.post('/api/public-inquiries', (req: Request, res: Response) => {
+    try {
+      const ip = getClientIp(req);
+      const now = Date.now();
+      const prevAt = inquiryRateMap.get(ip) || 0;
+      if (now - prevAt < 5000) {
+        res.status(429).json({ error: 'يرجى الانتظار بضع ثوانٍ قبل إرسال طلب آخر.' });
+        return;
+      }
+
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 120) : '';
+      const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 32) : '';
+      const company = typeof req.body?.company === 'string' ? req.body.company.trim().slice(0, 120) : '';
+      const city = typeof req.body?.city === 'string' ? req.body.city.trim().slice(0, 80) : '';
+      const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 800) : '';
+      const itemsSummary = Array.isArray(req.body?.itemsSummary)
+        ? req.body.itemsSummary.slice(0, 25).map((x: any) => String(x || '').slice(0, 180))
+        : [];
+
+      if (name.length < 2 || phone.length < 7) {
+        res.status(400).json({ error: 'يرجى إدخال الاسم ورقم الهاتف الصحيحين.' });
+        return;
+      }
+
+      inquiryRateMap.set(ip, now);
+      const id = `inq-${now}`;
+      const record = {
+        id,
+        name,
+        phone,
+        company,
+        city,
+        notes,
+        itemsSummary,
+        createdAt: new Date().toISOString(),
+      };
+
+      ensureCacheDir();
+      let list: any[] = [];
+      if (fs.existsSync(PUBLIC_INQUIRIES_FILE)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(PUBLIC_INQUIRIES_FILE, 'utf8'));
+          if (Array.isArray(parsed)) list = parsed;
+        } catch {
+          list = [];
+        }
+      }
+      list.unshift(record);
+      fs.writeFileSync(PUBLIC_INQUIRIES_FILE, JSON.stringify(list.slice(0, 200)), 'utf8');
+      res.json({ ok: true, id });
+    } catch (err) {
+      console.error('Public inquiry save failed:', err);
+      res.status(500).json({ error: 'تعذر حفظ الطلب على الخادم.' });
+    }
   });
 
   app.post('/api/ai/generate-product-image', async (req: Request, res: Response) => {
