@@ -2,10 +2,79 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    match /{document=**} {
-      allow read, write: if false;
+    // ------------------------------------------------------------------
+    // 1. Auth, Email Verification & RBAC Helpers
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
     }
 
+    function isEmailVerified() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 3
+        && request.auth.token.email_verified == true;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isPrimarySuperAdminEmail() {
+      return isEmailVerified() && authEmail() == 'eng.izzbadarin@gmail.com';
+    }
+
+    function isBootstrapAdminEmail() {
+      return isEmailVerified() && (
+        authEmail() == 'hraibat.malek@gmail.com'
+        || authEmail() == 'emoalb96@gmail.com'
+      );
+    }
+
+    function hasDirEntry() {
+      return isEmailVerified()
+        && exists(/databases/$(database)/documents/user_directory/$(authEmail()));
+    }
+
+    function dirEntry() {
+      return get(/databases/$(database)/documents/user_directory/$(authEmail())).data;
+    }
+
+    function isActiveDirUser() {
+      return hasDirEntry() && dirEntry().status == 'active';
+    }
+
+    function effectiveRole() {
+      return isPrimarySuperAdminEmail()
+        ? 'super_admin'
+        : (isActiveDirUser()
+            ? dirEntry().role
+            : (!hasDirEntry() && isBootstrapAdminEmail() ? 'admin' : 'user'));
+    }
+
+    function isSuperAdmin() {
+      return effectiveRole() == 'super_admin';
+    }
+
+    function isAdmin() {
+      return effectiveRole() == 'admin';
+    }
+
+    function isAdminOrSuperAdmin() {
+      return effectiveRole() in ['super_admin', 'admin'];
+    }
+
+    function isEditorOrAbove() {
+      return effectiveRole() in ['super_admin', 'admin', 'editor'];
+    }
+
+    function isViewerOrAbove() {
+      return effectiveRole() in ['super_admin', 'admin', 'editor', 'viewer'];
+    }
+
+    // ------------------------------------------------------------------
+    // 2. Common Schema & Data Invariant Helpers
+    // ------------------------------------------------------------------
     function incoming() {
       return request.resource.data;
     }
@@ -14,1118 +83,620 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isBootstrapAdmin() {
-      return isVerified() &&
-        request.auth.token.email is string &&
-        request.auth.token.email.lower() in ['eng.izzbadarin@gmail.com', 'hraibat.malek@gmail.com', 'emoalb96@gmail.com'];
-    }
-
-    function memberPath(wsId, uid) {
-      return /databases/$(database)/documents/workspaces/$(wsId)/members/$(uid);
-    }
-
-    function isMembershipDisabled(wsId) {
-      return exists(memberPath(wsId, request.auth.uid)) &&
-        get(memberPath(wsId, request.auth.uid)).data.status != 'active';
-    }
-
-    function isUserPending() {
-      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'pending';
-    }
-
-    function isAdmin() {
-      return isBootstrapAdmin() || (
-        isVerified() &&
-        !isMembershipDisabled('rawafid-main') &&
-        (
-          (
-            exists(memberPath('rawafid-main', request.auth.uid)) &&
-            get(memberPath('rawafid-main', request.auth.uid)).data.status == 'active' &&
-            get(memberPath('rawafid-main', request.auth.uid)).data.role == 'admin'
-          ) ||
-          (
-            !exists(memberPath('rawafid-main', request.auth.uid)) &&
-            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == 'rawafid-main' &&
-            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
-          )
-        )
-      );
-    }
-
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
-
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 80 && id.matches('^[a-zA-Z0-9_-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 120 && id.matches('^[a-zA-Z0-9._\\-]+$');
     }
 
-    function isValidStr(val, minLen, maxLen) {
-      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 160
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
-    function isOptionalStr(data, field, maxLen) {
-      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
     }
 
-    function hasValidBaseEnvelope(data, expectedDocId) {
-      return data.id is string &&
-        data.id == expectedDocId &&
-        isValidId(data.id) &&
-        isValidStr(data.workspaceId, 1, 80) &&
-        isValidStr(data.ownerId, 1, 128) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+    function isOptStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
     }
 
-    function hasCreateTimestamps(data) {
-      return data.ownerId == request.auth.uid &&
-        data.createdAt == request.time &&
-        data.updatedAt == request.time;
+    function isFiniteNum(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
     }
 
-    function hasImmutableEnvelope(newData, oldData) {
-      return newData.workspaceId == oldData.workspaceId &&
-        newData.ownerId == oldData.ownerId &&
-        newData.createdAt == oldData.createdAt &&
-        newData.updatedAt == request.time;
+    function hasErpEnvelopeCreate(d, docId) {
+      return d.id == docId
+        && isValidId(d.id)
+        && d.workspaceId == 'rawafid-main'
+        && d.createdAt == request.time
+        && d.updatedAt == request.time;
     }
 
-    function hasWorkspaceMembership(wsId) {
-      return isVerified() &&
-        exists(memberPath(wsId, request.auth.uid)) &&
-        get(memberPath(wsId, request.auth.uid)).data.status == 'active' &&
-        get(memberPath(wsId, request.auth.uid)).data.workspaceId == wsId &&
-        get(memberPath(wsId, request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant'];
+    function hasErpEnvelopeUpdate(d, docId) {
+      return d.id == docId
+        && isValidId(d.id)
+        && d.workspaceId == 'rawafid-main'
+        && d.createdAt == existing().createdAt
+        && d.updatedAt == request.time;
     }
 
-    function hasWorkspaceAccess(wsId) {
-      return isVerified() &&
-        isValidId(wsId) &&
-        (
-          // Break-glass bootstrap accounts must not be blocked by a stale/disabled/missing membership.
-          (wsId == 'rawafid-main' && isBootstrapAdmin()) ||
-          (
-            !isMembershipDisabled(wsId) &&
-            (
-              wsId == ('ws-' + request.auth.uid) ||
-              (
-                !isUserPending() &&
-                (
-                  hasWorkspaceMembership(wsId) ||
-                  (
-                    !exists(memberPath(wsId, request.auth.uid)) &&
-                    exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                    get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == wsId &&
-                    get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'partner', 'engineer', 'accountant']
-                  )
-                )
-              )
-            )
-          )
-        );
+    // ------------------------------------------------------------------
+    // 3. Entity Validators
+    // ------------------------------------------------------------------
+    function isValidUserDirDoc(d, emailId) {
+      return isValidEmailId(emailId)
+        && d.keys().hasAll(['email', 'fullName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['email', 'fullName', 'role', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.email == emailId
+        && isNonEmptyStr(d.fullName, 140)
+        && d.role in ['super_admin', 'admin', 'editor', 'viewer']
+        && d.status in ['active', 'disabled']
+        && (!('createdBy' in d) || isOptStr(d.createdBy, 160));
     }
 
-    function canDeletePrivilegedDoc(data) {
-      return hasWorkspaceAccess(data.workspaceId) && (
-        data.workspaceId == ('ws-' + request.auth.uid) ||
-        data.ownerId == request.auth.uid ||
-        (data.workspaceId == 'rawafid-main' && isAdmin())
-      );
+    function isValidUserSessionDoc(d, uid) {
+      return d.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && d.uid == uid
+        && isNonEmptyStr(d.email, 160)
+        && isNonEmptyStr(d.displayName, 140)
+        && (!('photoURL' in d) || isOptStr(d.photoURL, 500));
     }
 
-    function isValidUserDoc(data, userId) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'workspaceId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'workspaceId', 'createdAt', 'updatedAt']) &&
-        data.uid == userId &&
-        isValidStr(data.email, 3, 200) &&
-        isValidStr(data.displayName, 1, 120) &&
-        isOptionalStr(data, 'photoURL', 500) &&
-        data.role in ['admin', 'partner', 'engineer', 'accountant', 'pending'] &&
-        isValidStr(data.workspaceId, 1, 80) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidWorkspace(data, wsId) {
-      return data.keys().hasAll(['id', 'name', 'ownerId', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'ownerId', 'status', 'createdAt', 'updatedAt']) &&
-        isValidId(data.id) &&
-        data.id == wsId &&
-        isValidStr(data.name, 1, 160) &&
-        isValidStr(data.ownerId, 1, 128) &&
-        data.status in ['active', 'archived'] &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidWorkspaceMember(data, wsId, memberId) {
-      return data.keys().hasAll(['uid', 'workspaceId', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'workspaceId', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt']) &&
-        data.uid == memberId &&
-        isValidStr(data.uid, 1, 128) &&
-        data.workspaceId == wsId &&
-        isValidStr(data.email, 3, 200) &&
-        isValidStr(data.displayName, 1, 120) &&
-        data.role in ['admin', 'partner', 'engineer', 'accountant'] &&
-        data.status in ['active', 'disabled'] &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidDiagnosticProbe(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'probeStep', 'nonce', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'probeStep', 'checkedByEmail', 'nonce', 'createdAt', 'updatedAt']) &&
-        data.probeStep in ['created', 'updated', 'verified'] &&
-        isOptionalStr(data, 'checkedByEmail', 200) &&
-        isValidStr(data.nonce, 1, 80);
-    }
-
-    function inviteIdForCurrentUser() {
-      return request.auth.token.email.lower().replace('[^a-zA-Z0-9_-]', '_');
-    }
-
-    function hasMatchingInviteForRole(role, wsId) {
-      let invId = inviteIdForCurrentUser();
-      return invId.size() <= 80 &&
-        exists(/databases/$(database)/documents/workspaceInvites/$(invId)) &&
-        get(/databases/$(database)/documents/workspaceInvites/$(invId)).data.email == request.auth.token.email.lower() &&
-        role == get(/databases/$(database)/documents/workspaceInvites/$(invId)).data.role &&
-        wsId == get(/databases/$(database)/documents/workspaceInvites/$(invId)).data.workspaceId;
-    }
-
-    function isValidWorkspaceInvite(data) {
-      return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'workspaceId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'email', 'displayName', 'role', 'workspaceId', 'invitedBy', 'createdAt', 'updatedAt']) &&
-        isValidId(data.id) &&
-        isValidStr(data.email, 3, 200) &&
-        isValidStr(data.displayName, 1, 120) &&
-        data.role in ['admin', 'partner', 'engineer', 'accountant'] &&
-        isValidStr(data.workspaceId, 1, 80) &&
-        isOptionalStr(data, 'invitedBy', 128) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidProject(data) {
-      return data.keys().hasAll([
-          'id', 'workspaceId', 'ownerId', 'clientName', 'projectName',
-          'status', 'totalContractValue', 'startDate', 'materials', 'milestones',
-          'sitePhotos', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'clientId', 'clientName', 'clientPhone',
-          'clientAddress', 'gpsLocation', 'projectName', 'status', 'totalContractValue',
-          'startDate', 'endDate', 'assignedEngineer', 'materials', 'milestones',
-          'sitePhotos', 'notes', 'contractId', 'stockDeducted', 'cogsJournalId', 'createdAt', 'updatedAt'
-        ]) &&
-        isOptionalStr(data, 'clientId', 80) &&
-        isValidStr(data.clientName, 1, 160) &&
-        isOptionalStr(data, 'clientPhone', 40) &&
-        isOptionalStr(data, 'clientAddress', 250) &&
-        isOptionalStr(data, 'gpsLocation', 500) &&
-        isValidStr(data.projectName, 1, 200) &&
-        data.status in ['survey', 'quotation', 'active', 'installed', 'warranty', 'canceled'] &&
-        data.totalContractValue is number &&
-        isValidStr(data.startDate, 1, 32) &&
-        isOptionalStr(data, 'endDate', 32) &&
-        isOptionalStr(data, 'assignedEngineer', 120) &&
-        data.materials is list && data.materials.size() <= 100 &&
-        data.milestones is list && data.milestones.size() <= 50 &&
-        data.sitePhotos is list && data.sitePhotos.size() <= 30 &&
-        isOptionalStr(data, 'notes', 2000) &&
-        isOptionalStr(data, 'contractId', 80) &&
-        (!('stockDeducted' in data) || data.stockDeducted is bool) &&
-        isOptionalStr(data, 'cogsJournalId', 80);
-    }
-
-    function isValidProduct(data) {
-      return data.keys().hasAll([
-          'id', 'workspaceId', 'ownerId', 'name', 'category',
-          'costPrice', 'sellingPrice', 'stockQty', 'minLimit', 'unit',
-          'serialNumbers', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'name', 'category', 'brand', 'model',
-          'connectionType', 'stockAvailability',
-          'costPrice', 'sellingPrice', 'stockQty', 'minLimit', 'unit', 'serialNumbers',
-          'supplierName', 'supplierPrice', 'imageUrl', 'thumbnailUrl', 'galleryImages',
-          'specs', 'sku', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.name, 1, 200) &&
-        data.category in ['panels', 'inverters', 'batteries', 'wind', 'breakers', 'cables', 'mounting', 'accessories'] &&
-        isOptionalStr(data, 'brand', 100) &&
-        isOptionalStr(data, 'model', 120) &&
-        (!('connectionType' in data) || data.connectionType in ['أون-جريد', 'أوف-جريد', 'هجين']) &&
-        (!('stockAvailability' in data) || data.stockAvailability in ['متوفر', 'غير متوفر', 'طلب مسبق']) &&
-        data.costPrice is number &&
-        data.sellingPrice is number &&
-        data.stockQty is number &&
-        data.minLimit is number &&
-        isValidStr(data.unit, 1, 40) &&
-        data.serialNumbers is list && data.serialNumbers.size() <= 500 &&
-        isOptionalStr(data, 'supplierName', 160) &&
-        (!('supplierPrice' in data) || data.supplierPrice is number) &&
-        isOptionalStr(data, 'imageUrl', 190000) &&
-        isOptionalStr(data, 'thumbnailUrl', 50000) &&
-        (!('galleryImages' in data) || (data.galleryImages is list && data.galleryImages.size() <= 6)) &&
-        isOptionalStr(data, 'specs', 500) &&
-        isOptionalStr(data, 'sku', 80);
-    }
-
-    function isValidClient(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'name', 'balance', 'clientType', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'name', 'phone', 'email', 'address', 'balance', 'clientType', 'createdAt', 'updatedAt']) &&
-        isValidStr(data.name, 1, 160) &&
-        isOptionalStr(data, 'phone', 40) &&
-        isOptionalStr(data, 'email', 160) &&
-        isOptionalStr(data, 'address', 250) &&
-        data.balance is number &&
-        data.clientType in ['residential', 'commercial', 'industrial'];
-    }
-
-    function isValidSupplier(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'name', 'balance', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'name', 'companyName', 'contactPerson',
-          'phone', 'email', 'balance', 'country', 'paymentTerm', 'paymentDays',
-          'transactions', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.name, 1, 160) &&
-        isOptionalStr(data, 'companyName', 160) &&
-        isOptionalStr(data, 'contactPerson', 120) &&
-        isOptionalStr(data, 'phone', 40) &&
-        isOptionalStr(data, 'email', 160) &&
-        data.balance is number &&
-        isOptionalStr(data, 'country', 100) &&
-        (!('paymentTerm' in data) || data.paymentTerm in ['cash', 'cheque', 'credit']) &&
-        (!('paymentDays' in data) || data.paymentDays is number) &&
-        (!('transactions' in data) || (data.transactions is list && data.transactions.size() <= 200));
-    }
-
-    function isValidInvoice(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'invoiceNumber', 'clientName', 'totalAmount', 'status', 'items', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'invoiceNumber', 'projectId', 'clientId',
-          'clientName', 'issueDate', 'dueDate', 'subTotal', 'taxAmount', 'totalAmount',
-          'status', 'contractId', 'paidJournalId', 'notes', 'cancelReason', 'canceledAt',
-          'editedAt', 'items', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.invoiceNumber, 1, 80) &&
-        isOptionalStr(data, 'projectId', 80) &&
-        isOptionalStr(data, 'clientId', 80) &&
-        isValidStr(data.clientName, 1, 160) &&
-        isOptionalStr(data, 'issueDate', 32) &&
-        isOptionalStr(data, 'dueDate', 32) &&
-        (!('subTotal' in data) || data.subTotal is number) &&
-        (!('taxAmount' in data) || data.taxAmount is number) &&
-        data.totalAmount is number &&
-        data.status in ['unpaid', 'partial', 'paid', 'canceled'] &&
-        isOptionalStr(data, 'contractId', 80) &&
-        isOptionalStr(data, 'paidJournalId', 80) &&
-        isOptionalStr(data, 'notes', 400) &&
-        isOptionalStr(data, 'cancelReason', 400) &&
-        isOptionalStr(data, 'canceledAt', 64) &&
-        isOptionalStr(data, 'editedAt', 64) &&
-        data.items is list && data.items.size() <= 100;
-    }
-
-    function isValidDailySale(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'date', 'clientName', 'amount', 'paymentMethod', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'date', 'invoiceNumber', 'clientId', 'clientName',
-          'projectName', 'amount', 'tax', 'paymentMethod', 'status', 'salesRep', 'collectedTo',
-          'notes', 'cancelReason', 'canceledAt', 'editedAt', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.date, 1, 32) &&
-        isOptionalStr(data, 'invoiceNumber', 80) &&
-        isOptionalStr(data, 'clientId', 80) &&
-        isValidStr(data.clientName, 1, 160) &&
-        isOptionalStr(data, 'projectName', 200) &&
-        data.amount is number &&
-        (!('tax' in data) || data.tax is number) &&
-        data.paymentMethod in ['cash', 'bank_transfer', 'check', 'credit'] &&
-        data.status in ['paid', 'partial', 'unpaid', 'canceled'] &&
-        isOptionalStr(data, 'salesRep', 120) &&
-        (!('collectedTo' in data) || data.collectedTo in ['cashbox', 'bank', 'receivable']) &&
-        isOptionalStr(data, 'notes', 400) &&
-        isOptionalStr(data, 'cancelReason', 400) &&
-        isOptionalStr(data, 'canceledAt', 64) &&
-        isOptionalStr(data, 'editedAt', 64);
-    }
-
-    function isValidExpense(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'date', 'category', 'amount', 'description', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'date', 'category', 'amount', 'description',
-          'paymentMethod', 'recordedBy', 'paidSource', 'paidByPartnerId', 'paidByPartnerName',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.date, 1, 32) &&
-        data.category in ['transport', 'tools', 'salaries', 'office', 'fuel', 'maintenance', 'other'] &&
-        data.amount is number &&
-        isValidStr(data.description, 1, 400) &&
-        (!('paymentMethod' in data) || data.paymentMethod in ['cash', 'bank_transfer']) &&
-        isOptionalStr(data, 'recordedBy', 120) &&
-        (!('paidSource' in data) || data.paidSource in ['cashbox', 'bank', 'partner']) &&
-        isOptionalStr(data, 'paidByPartnerId', 80) &&
-        isOptionalStr(data, 'paidByPartnerName', 120);
-    }
-
-    function isValidCheck(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'checkNumber', 'amount', 'dueDate', 'drawerName', 'type', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'checkNumber', 'bankName', 'amount', 'dueDate',
-          'drawerName', 'clientId', 'supplierId', 'settledJournalId', 'type', 'status',
-          'contractId', 'notes', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.checkNumber, 1, 80) &&
-        isOptionalStr(data, 'bankName', 120) &&
-        data.amount is number &&
-        isValidStr(data.dueDate, 1, 32) &&
-        isValidStr(data.drawerName, 1, 160) &&
-        isOptionalStr(data, 'clientId', 80) &&
-        isOptionalStr(data, 'supplierId', 80) &&
-        isOptionalStr(data, 'settledJournalId', 80) &&
-        data.type in ['incoming', 'outgoing'] &&
-        data.status in ['pending', 'cleared', 'bounced', 'canceled'] &&
-        isOptionalStr(data, 'contractId', 80) &&
-        isOptionalStr(data, 'notes', 400);
-    }
-
-    function isValidPayroll(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'technicianName', 'amount', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'technicianName', 'projectName', 'amount', 'date', 'status', 'createdAt', 'updatedAt']) &&
-        isValidStr(data.technicianName, 1, 120) &&
-        isOptionalStr(data, 'projectName', 200) &&
-        data.amount is number &&
-        isOptionalStr(data, 'date', 32) &&
-        data.status in ['paid', 'pending'];
-    }
-
-    function isValidTicket(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'clientName', 'issueDescription', 'status', 'priority', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'clientName', 'clientPhone', 'systemInfo',
-          'issueDescription', 'status', 'priority', 'date', 'technician',
-          'projectId', 'productId', 'serialNumber', 'warrantyEndDate', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.clientName, 1, 160) &&
-        isOptionalStr(data, 'clientPhone', 40) &&
-        isOptionalStr(data, 'systemInfo', 250) &&
-        isValidStr(data.issueDescription, 1, 1000) &&
-        data.status in ['open', 'in_progress', 'resolved'] &&
-        data.priority in ['normal', 'urgent'] &&
-        isOptionalStr(data, 'date', 32) &&
-        isOptionalStr(data, 'technician', 120) &&
-        isOptionalStr(data, 'projectId', 80) &&
-        isOptionalStr(data, 'productId', 80) &&
-        isOptionalStr(data, 'serialNumber', 120) &&
-        isOptionalStr(data, 'warrantyEndDate', 32);
-    }
-
-    function isValidSolarSystem(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'name', 'capacityKW', 'price', 'components', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'name', 'capacityKW', 'price', 'description', 'components', 'warrantyYears', 'targetAudience', 'imageUrl', 'createdAt', 'updatedAt']) &&
-        isValidStr(data.name, 1, 180) &&
-        data.capacityKW is number &&
-        data.price is number &&
-        isOptionalStr(data, 'description', 600) &&
-        data.components is list && data.components.size() <= 30 &&
-        (!('warrantyYears' in data) || data.warrantyYears is number) &&
-        (!('targetAudience' in data) || data.targetAudience in ['سكني', 'تجاري', 'زراعي']) &&
-        isOptionalStr(data, 'imageUrl', 190000);
-    }
-
-    function isValidCurrency(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'code', 'name', 'symbol', 'rateToUSD', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'code', 'name', 'symbol', 'rateToUSD', 'createdAt', 'updatedAt']) &&
-        isValidStr(data.code, 2, 10) &&
-        isValidStr(data.name, 1, 80) &&
-        isValidStr(data.symbol, 1, 10) &&
-        data.rateToUSD is number;
-    }
-
-    function isValidPartner(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'name', 'sharePercentage', 'investedCapital', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'name', 'role', 'sharePercentage', 'investedCapital', 'phone', 'notes', 'createdAt', 'updatedAt']) &&
-        isValidStr(data.name, 1, 120) &&
-        isOptionalStr(data, 'role', 80) &&
-        data.sharePercentage is number &&
-        data.investedCapital is number &&
-        isOptionalStr(data, 'phone', 40) &&
-        isOptionalStr(data, 'notes', 500);
-    }
-
-    function isValidPartnerMovement(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'date', 'partnerId', 'type', 'amount', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'date', 'partnerId', 'partnerName',
-          'type', 'fundAccount', 'amount', 'description', 'relatedExpenseId', 'recordedBy',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.date, 1, 32) &&
-        isValidStr(data.partnerId, 1, 80) &&
-        isOptionalStr(data, 'partnerName', 120) &&
-        data.type in ['capital_deposit', 'withdrawal', 'profit_payout', 'expense_paid_by_partner', 'reimbursement'] &&
-        (!('fundAccount' in data) || data.fundAccount in ['cashbox', 'bank', 'partner_pocket']) &&
-        data.amount is number &&
-        isOptionalStr(data, 'description', 400) &&
-        isOptionalStr(data, 'relatedExpenseId', 80) &&
-        isOptionalStr(data, 'recordedBy', 120);
-    }
-
-    function isValidJournalEntry(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'date', 'description', 'debitAccount', 'creditAccount', 'amount', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'date', 'description', 'debitAccount', 'creditAccount', 'amount', 'createdAt', 'updatedAt']) &&
-        isValidStr(data.date, 1, 32) &&
-        isValidStr(data.description, 1, 400) &&
-        isValidStr(data.debitAccount, 1, 160) &&
-        isValidStr(data.creditAccount, 1, 160) &&
-        data.amount is number;
-    }
-
-    function isValidSavedContract(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'state', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'updatedAtIso', 'state', 'createdAt', 'updatedAt']) &&
-        isOptionalStr(data, 'updatedAtIso', 64) &&
-        data.state is map &&
-        data.state.keys().size() <= 80 &&
-        ('contractNumber' in data.state) &&
-        isValidStr(data.state.contractNumber, 1, 80) &&
-        (!('selectedItems' in data.state) || (data.state.selectedItems is list && data.state.selectedItems.size() <= 100));
-    }
-
-    function isValidContractCatalogItem(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'category', 'name', 'powerType', 'suppliers', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'category', 'name', 'warranty', 'power', 'powerType', 'linkedProductId', 'suppliers', 'createdAt', 'updatedAt']) &&
-        isValidStr(data.category, 1, 80) &&
-        isValidStr(data.name, 1, 200) &&
-        isOptionalStr(data, 'warranty', 100) &&
-        (!('power' in data) || data.power is number) &&
-        data.powerType in ['none', 'solar_w', 'inverter_kw', 'wind_kw'] &&
-        isOptionalStr(data, 'linkedProductId', 80) &&
-        data.suppliers is list && data.suppliers.size() <= 20;
-    }
-
-    function isValidContractAttachment(data) {
-      return data.keys().hasAll([
-          'id', 'workspaceId', 'ownerId', 'title', 'category',
-          'dataUrl', 'mimeType', 'uploadedAt', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'title', 'category',
-          'contractNumber', 'clientName', 'dataUrl', 'mimeType',
-          'uploadedAt', 'notes', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.title, 1, 160) &&
-        data.category in ['scanned_contract', 'site_photo', 'other'] &&
-        isOptionalStr(data, 'contractNumber', 80) &&
-        isOptionalStr(data, 'clientName', 160) &&
-        isValidStr(data.dataUrl, 1, 190000) &&
-        isValidStr(data.mimeType, 3, 60) &&
-        isValidStr(data.uploadedAt, 1, 64) &&
-        isOptionalStr(data, 'notes', 400);
-    }
-
-    function isValidDailyGoal(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'date', 'title', 'assigneeName', 'teamRole', 'category', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'date', 'dueDate', 'deadline', 'title',
-          'assigneeName', 'teamRole', 'category', 'targetValue', 'unitLabel',
-          'status', 'achievedAt', 'notes', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.date, 1, 32) &&
-        isOptionalStr(data, 'dueDate', 32) &&
-        isOptionalStr(data, 'deadline', 32) &&
-        isValidStr(data.title, 1, 200) &&
-        isValidStr(data.assigneeName, 1, 120) &&
-        data.teamRole in ['technician', 'sales', 'all'] &&
-        data.category in ['installation', 'maintenance', 'sales_target', 'collection', 'follow_up'] &&
-        (!('targetValue' in data) || data.targetValue is number) &&
-        isOptionalStr(data, 'unitLabel', 40) &&
-        data.status in ['pending', 'achieved'] &&
-        isOptionalStr(data, 'achievedAt', 64) &&
-        isOptionalStr(data, 'notes', 400);
-    }
-
-    function isValidQuotation(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'quotationNumber', 'clientName', 'taxMode', 'items', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'quotationNumber', 'date', 'validityDays',
-          'clientId', 'clientName', 'clientPhone', 'clientAddress', 'projectName',
-          'taxMode', 'discount', 'notes', 'items', 'updatedAtIso', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.quotationNumber, 1, 80) &&
-        isOptionalStr(data, 'date', 32) &&
-        (!('validityDays' in data) || data.validityDays is number) &&
-        isOptionalStr(data, 'clientId', 80) &&
-        isValidStr(data.clientName, 1, 160) &&
-        isOptionalStr(data, 'clientPhone', 40) &&
-        isOptionalStr(data, 'clientAddress', 250) &&
-        isOptionalStr(data, 'projectName', 200) &&
-        data.taxMode in ['exclusive', 'inclusive', 'none'] &&
-        (!('discount' in data) || data.discount is number) &&
-        isOptionalStr(data, 'notes', 2000) &&
-        data.items is list && data.items.size() <= 100 &&
-        isOptionalStr(data, 'updatedAtIso', 64);
-    }
-
-    function isValidWizardTemplate(data) {
-      return data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'name', 'contractType', 'selectedItems', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'ownerId', 'name', 'description', 'createdAtIso', 'isBuiltIn',
-          'contractType', 'siteType', 'targetKw', 'phaseType', 'batteryOption', 'includeWind',
-          'includeProtectionAndMounting', 'mountingSurface', 'priorityNeed', 'currency', 'taxMode',
-          'downPaymentPercent', 'clientCashPercent', 'targetMarginPercent', 'cableDistanceMeters',
-          'installmentsCount', 'executionDays', 'warrantyYears', 'freeMaintMonths', 'maintenanceReason',
-          'paymentNotes', 'customTerms', 'selectedItems', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.name, 1, 160) &&
-        isOptionalStr(data, 'description', 400) &&
-        isOptionalStr(data, 'createdAtIso', 64) &&
-        (!('isBuiltIn' in data) || data.isBuiltIn is bool) &&
-        data.contractType in ['supply', 'turnkey', 'maintenance'] &&
-        (!('siteType' in data) || data.siteType in ['residential', 'commercial', 'industrial', 'agricultural']) &&
-        (!('targetKw' in data) || data.targetKw is number) &&
-        (!('phaseType' in data) || data.phaseType in ['1p', '3p']) &&
-        (!('batteryOption' in data) || data.batteryOption in ['none', '16kwh', '32kwh', '48kwh']) &&
-        (!('includeWind' in data) || data.includeWind is bool) &&
-        (!('includeProtectionAndMounting' in data) || data.includeProtectionAndMounting is bool) &&
-        (!('mountingSurface' in data) || data.mountingSurface in ['concrete_roof', 'metal_roof', 'tile_roof', 'ground', 'supply_only']) &&
-        (!('priorityNeed' in data) || data.priorityNeed in ['bill_saving', 'backup_power', 'off_grid', 'agricultural_pump']) &&
-        (!('currency' in data) || data.currency in ['ILS', 'USD', 'JOD']) &&
-        (!('taxMode' in data) || data.taxMode in ['inclusive', 'exclusive']) &&
-        (!('downPaymentPercent' in data) || data.downPaymentPercent is number) &&
-        (!('clientCashPercent' in data) || data.clientCashPercent is number) &&
-        (!('targetMarginPercent' in data) || data.targetMarginPercent is number) &&
-        (!('cableDistanceMeters' in data) || data.cableDistanceMeters is number) &&
-        (!('installmentsCount' in data) || data.installmentsCount is number) &&
-        (!('executionDays' in data) || data.executionDays is number) &&
-        (!('warrantyYears' in data) || data.warrantyYears is number) &&
-        (!('freeMaintMonths' in data) || data.freeMaintMonths is number) &&
-        (!('maintenanceReason' in data) || data.maintenanceReason in ['renewal', 'external']) &&
-        isOptionalStr(data, 'paymentNotes', 500) &&
-        isOptionalStr(data, 'customTerms', 2000) &&
-        data.selectedItems is list && data.selectedItems.size() <= 100;
-    }
-
-    function isValidAppSettings(data) {
-      return data.keys().hasAll(['workspaceId', 'ownerId', 'companyNameAr', 'officialCurrency', 'ilsPerUsd', 'ilsPerJod', 'vatRate', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'workspaceId', 'ownerId', 'companyNameAr', 'companyNameEn', 'taglineAr', 'taglineEn',
+    function isValidWorkspaceSettings(d) {
+      return d.keys().hasAll(['workspaceId', 'companyNameAr', 'officialCurrency', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'workspaceId', 'companyNameAr', 'companyNameEn', 'taglineAr', 'taglineEn',
           'locationAr', 'locationEn', 'agentsAr', 'agentsEn', 'managers', 'logoDataUrl',
           'officialCurrency', 'ilsPerUsd', 'ilsPerJod', 'vatRate', 'displayDensity',
-          'allowUncappedInputs', 'showPriceWarnings', 'showEngineeringWarnings', 'convertDisplayByRate',
-          'theme', 'suppliersDirectory', 'customWaTemplates', 'expiryAlertWindowDays',
-          'waScheduleConfig', 'waReminderLogs', 'readAlertIds', 'dismissedAlertIds',
-          'publicSiteConfig', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.companyNameAr, 1, 160) &&
-        isOptionalStr(data, 'companyNameEn', 160) &&
-        isOptionalStr(data, 'taglineAr', 250) &&
-        isOptionalStr(data, 'taglineEn', 250) &&
-        isOptionalStr(data, 'locationAr', 250) &&
-        isOptionalStr(data, 'locationEn', 250) &&
-        isOptionalStr(data, 'agentsAr', 250) &&
-        isOptionalStr(data, 'agentsEn', 250) &&
-        (!('managers' in data) || (data.managers is list && data.managers.size() <= 20)) &&
-        isOptionalStr(data, 'logoDataUrl', 190000) &&
-        data.officialCurrency in ['ILS', 'USD', 'JOD'] &&
-        data.ilsPerUsd is number &&
-        data.ilsPerJod is number &&
-        data.vatRate is number &&
-        isOptionalStr(data, 'theme', 40) &&
-        (!('suppliersDirectory' in data) || (data.suppliersDirectory is list && data.suppliersDirectory.size() <= 100)) &&
-        (!('customWaTemplates' in data) || (data.customWaTemplates is list && data.customWaTemplates.size() <= 50)) &&
-        (!('expiryAlertWindowDays' in data) || data.expiryAlertWindowDays is number) &&
-        (!('waScheduleConfig' in data) || (data.waScheduleConfig is map && data.waScheduleConfig.keys().size() <= 10)) &&
-        (!('waReminderLogs' in data) || (data.waReminderLogs is map && data.waReminderLogs.keys().size() <= 500)) &&
-        (!('readAlertIds' in data) || (data.readAlertIds is list && data.readAlertIds.size() <= 500)) &&
-        (!('dismissedAlertIds' in data) || (data.dismissedAlertIds is list && data.dismissedAlertIds.size() <= 500)) &&
-        (!('publicSiteConfig' in data) || (data.publicSiteConfig is map && data.publicSiteConfig.keys().size() <= 80));
-    }
-
-    function isValidPublicCatalog(data) {
-      return data.keys().hasAll([
-          'workspaceId', 'ownerId', 'company', 'products',
-          'solarSystems', 'projects', 'publishedAt', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'workspaceId', 'ownerId', 'company', 'siteConfig', 'products',
-          'solarSystems', 'projects', 'publishedAt', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidStr(data.workspaceId, 1, 80) &&
-        isValidStr(data.ownerId, 1, 128) &&
-        data.company is map &&
-        data.company.keys().size() <= 20 &&
-        (!('siteConfig' in data) || (data.siteConfig is map && data.siteConfig.keys().size() <= 80)) &&
-        data.products is list && data.products.size() <= 200 &&
-        data.solarSystems is list && data.solarSystems.size() <= 50 &&
-        data.projects is list && data.projects.size() <= 40 &&
-        isValidStr(data.publishedAt, 1, 64) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidPublicInquiry(data, inquiryId) {
-      return data.keys().hasAll([
-          'id', 'workspaceId', 'name', 'phone', 'itemsSummary', 'status', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'id', 'workspaceId', 'name', 'phone', 'company', 'city', 'notes',
-          'itemsSummary', 'status', 'emailDelivered', 'emailProvider', 'createdAtIso',
+          'allowUncappedInputs', 'showPriceWarnings', 'showEngineeringWarnings',
+          'convertDisplayByRate', 'theme', 'suppliersDirectory', 'customWaTemplates',
+          'expiryAlertWindowDays', 'waScheduleConfig', 'waReminderLogs',
+          'readAlertIds', 'dismissedAlertIds', 'publicSiteConfig', 'updatedBy',
           'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        data.id == inquiryId &&
-        data.workspaceId == 'rawafid-main' &&
-        isValidStr(data.name, 2, 120) &&
-        isValidStr(data.phone, 7, 32) &&
-        isOptionalStr(data, 'company', 120) &&
-        isOptionalStr(data, 'city', 80) &&
-        isOptionalStr(data, 'notes', 800) &&
-        data.itemsSummary is list &&
-        data.itemsSummary.size() <= 25 &&
-        data.status in ['new', 'contacted', 'quoted', 'closed'] &&
-        (!('emailDelivered' in data) || data.emailDelivered is bool) &&
-        isOptionalStr(data, 'emailProvider', 40) &&
-        isOptionalStr(data, 'createdAtIso', 64) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        ])
+        && d.workspaceId == 'rawafid-main'
+        && isNonEmptyStr(d.companyNameAr, 180)
+        && d.officialCurrency in ['ILS', 'USD', 'JOD']
+        && (!('ilsPerUsd' in d) || isFiniteNum(d.ilsPerUsd, 0.01, 1000))
+        && (!('ilsPerJod' in d) || isFiniteNum(d.ilsPerJod, 0.01, 1000))
+        && (!('vatRate' in d) || isFiniteNum(d.vatRate, 0, 100))
+        && (!('managers' in d) || (d.managers is list && d.managers.size() <= 20));
     }
 
-    match /test/connection {
-      allow get: if isSignedIn();
+    function isValidPublicShowcase(d) {
+      return d.keys().hasAll(['workspaceId', 'company', 'products', 'publishedAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'workspaceId', 'company', 'siteConfig', 'products', 'solarSystems',
+          'projects', 'publishedAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.workspaceId, 80)
+        && d.company is map
+        && d.products is list
+        && d.products.size() <= 200
+        && (!('solarSystems' in d) || (d.solarSystems is list && d.solarSystems.size() <= 60))
+        && (!('projects' in d) || (d.projects is list && d.projects.size() <= 30))
+        && isNonEmptyStr(d.publishedAt, 64);
     }
 
-    match /users/{userId} {
-      allow get: if isOwner(userId) || isAdmin();
-      allow list: if isAdmin();
-      allow create: if isVerified() &&
-        isOwner(userId) &&
-        isValidUserDoc(incoming(), userId) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (
-          (
-            isBootstrapAdmin() &&
-            incoming().role == 'admin' &&
-            incoming().workspaceId == 'rawafid-main'
-          ) ||
-          hasMatchingInviteForRole(incoming().role, incoming().workspaceId) ||
-          (
-            incoming().role == 'pending' &&
-            incoming().workspaceId == ('ws-' + request.auth.uid)
-          )
+    function isValidPublicInquiryCreate(d, inquiryId) {
+      return isValidId(inquiryId)
+        && d.keys().hasAll(['id', 'name', 'phone', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'name', 'phone', 'company', 'city', 'notes', 'itemsSummary',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && d.id == inquiryId
+        && isNonEmptyStr(d.name, 120) && d.name.size() >= 2
+        && isNonEmptyStr(d.phone, 32) && d.phone.size() >= 7
+        && (!('company' in d) || isOptStr(d.company, 140))
+        && (!('city' in d) || isOptStr(d.city, 100))
+        && (!('notes' in d) || isOptStr(d.notes, 900))
+        && (!('itemsSummary' in d) || (d.itemsSummary is list && d.itemsSummary.size() <= 30))
+        && d.status == 'new'
+        && d.createdAt == request.time
+        && d.updatedAt == request.time;
+    }
+
+    function isValidPublicInquiryUpdate(d, inquiryId) {
+      return d.id == inquiryId
+        && d.keys().hasOnly([
+          'id', 'name', 'phone', 'company', 'city', 'notes', 'itemsSummary',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && d.status in ['new', 'contacted', 'quoted', 'closed']
+        && d.createdAt == existing().createdAt
+        && d.updatedAt == request.time;
+    }
+
+    function isValidProject(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'projectName', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'clientId', 'clientName', 'clientPhone', 'clientAddress',
+          'gpsLocation', 'projectName', 'status', 'totalContractValue', 'startDate',
+          'endDate', 'assignedEngineer', 'materials', 'milestones', 'sitePhotos',
+          'notes', 'contractId', 'stockDeducted', 'cogsJournalId', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.projectName, 220)
+        && d.status in ['survey', 'quotation', 'active', 'installed', 'warranty', 'canceled']
+        && (!('totalContractValue' in d) || isFiniteNum(d.totalContractValue, 0, 100000000));
+    }
+
+    function isValidProduct(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'name', 'category', 'stockQty', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'category', 'brand', 'model', 'connectionType',
+          'stockAvailability', 'costPrice', 'sellingPrice', 'stockQty', 'minLimit', 'unit',
+          'serialNumbers', 'supplierName', 'supplierPrice', 'imageUrl', 'thumbnailUrl',
+          'galleryImages', 'specs', 'sku', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 220)
+        && d.category in ['panels', 'inverters', 'batteries', 'wind', 'breakers', 'cables', 'mounting', 'accessories']
+        && isFiniteNum(d.stockQty, 0, 10000000);
+    }
+
+    function isValidClient(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'name', 'clientType', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'phone', 'email', 'address', 'balance',
+          'clientType', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 180)
+        && d.clientType in ['residential', 'commercial', 'industrial']
+        && (!('balance' in d) || isFiniteNum(d.balance, -100000000, 100000000));
+    }
+
+    function isValidSupplier(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'name', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'companyName', 'contactPerson', 'phone', 'email',
+          'balance', 'country', 'paymentTerm', 'paymentDays', 'transactions',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 180)
+        && (!('balance' in d) || isFiniteNum(d.balance, -100000000, 100000000));
+    }
+
+    function isValidInvoice(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'invoiceNumber', 'totalAmount', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'invoiceNumber', 'projectId', 'clientId', 'clientName',
+          'issueDate', 'dueDate', 'subTotal', 'taxAmount', 'totalAmount', 'status',
+          'contractId', 'paidJournalId', 'notes', 'cancelReason', 'canceledAt', 'editedAt',
+          'items', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.invoiceNumber, 80)
+        && isFiniteNum(d.totalAmount, 0, 100000000)
+        && d.status in ['unpaid', 'partial', 'paid', 'canceled'];
+    }
+
+    function isValidDailySale(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'amount', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'date', 'invoiceNumber', 'clientId', 'clientName',
+          'projectName', 'amount', 'tax', 'paymentMethod', 'status', 'salesRep',
+          'collectedTo', 'notes', 'cancelReason', 'canceledAt', 'editedAt',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isFiniteNum(d.amount, 0, 100000000)
+        && d.status in ['paid', 'partial', 'unpaid', 'canceled'];
+    }
+
+    function isValidExpense(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'amount', 'description', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'date', 'category', 'amount', 'description',
+          'paymentMethod', 'recordedBy', 'paidSource', 'paidByPartnerId',
+          'paidByPartnerName', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isFiniteNum(d.amount, 0, 100000000)
+        && isOptStr(d.description, 400);
+    }
+
+    function isValidCheck(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'checkNumber', 'amount', 'type', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'checkNumber', 'bankName', 'amount', 'dueDate',
+          'drawerName', 'clientId', 'supplierId', 'settledJournalId', 'type', 'status',
+          'contractId', 'notes', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.checkNumber, 80)
+        && isFiniteNum(d.amount, 0, 100000000)
+        && d.type in ['incoming', 'outgoing']
+        && d.status in ['pending', 'cleared', 'bounced', 'canceled'];
+    }
+
+    function isValidPayroll(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'technicianName', 'amount', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'technicianName', 'projectName', 'amount', 'date',
+          'status', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.technicianName, 140)
+        && isFiniteNum(d.amount, 0, 10000000)
+        && d.status in ['paid', 'pending'];
+    }
+
+    function isValidTicket(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'clientName', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'clientName', 'clientPhone', 'systemInfo',
+          'issueDescription', 'status', 'priority', 'date', 'technician', 'projectId',
+          'productId', 'serialNumber', 'warrantyEndDate', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.clientName, 160)
+        && d.status in ['open', 'in_progress', 'resolved'];
+    }
+
+    function isValidSolarSystem(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'name', 'capacityKW', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'capacityKW', 'price', 'description',
+          'components', 'warrantyYears', 'targetAudience', 'imageUrl',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 200)
+        && isFiniteNum(d.capacityKW, 0, 100000);
+    }
+
+    function isValidCurrency(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'code', 'name', 'symbol', 'rateToUSD', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'code', 'name', 'symbol', 'rateToUSD',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.code, 12)
+        && isFiniteNum(d.rateToUSD, 0.0001, 100000);
+    }
+
+    function isValidPartner(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'name', 'sharePercentage', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'role', 'sharePercentage', 'investedCapital',
+          'phone', 'notes', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 140)
+        && isFiniteNum(d.sharePercentage, 0, 100);
+    }
+
+    function isValidPartnerMovement(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'partnerId', 'type', 'amount', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'date', 'partnerId', 'partnerName', 'type',
+          'fundAccount', 'amount', 'description', 'relatedExpenseId', 'recordedBy',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isFiniteNum(d.amount, 0, 100000000);
+    }
+
+    function isValidJournalEntry(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'debitAccount', 'creditAccount', 'amount', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'date', 'description', 'debitAccount', 'creditAccount',
+          'amount', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.debitAccount, 180)
+        && isNonEmptyStr(d.creditAccount, 180)
+        && isFiniteNum(d.amount, 0, 100000000);
+    }
+
+    function isValidContractCatalog(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'category', 'name', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'category', 'name', 'warranty', 'power', 'powerType',
+          'linkedProductId', 'suppliers', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 200);
+    }
+
+    function isValidSavedContract(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'updatedAtIso', 'state', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'updatedAtIso', 'state', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && d.state is map
+        && isNonEmptyStr(d.updatedAtIso, 64);
+    }
+
+    function isValidContractAttachment(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'title', 'category', 'dataUrl', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'title', 'category', 'contractNumber', 'clientName',
+          'dataUrl', 'mimeType', 'uploadedAt', 'notes', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.title, 200)
+        && isNonEmptyStr(d.dataUrl, 900000);
+    }
+
+    function isValidDailyGoal(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'title', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'date', 'dueDate', 'deadline', 'title', 'assigneeName',
+          'teamRole', 'category', 'targetValue', 'unitLabel', 'status', 'achievedAt',
+          'notes', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.title, 240)
+        && d.status in ['pending', 'achieved'];
+    }
+
+    function isValidQuotation(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'quotationNumber', 'items', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'quotationNumber', 'date', 'validityDays', 'clientId',
+          'clientName', 'clientPhone', 'clientAddress', 'projectName', 'taxMode',
+          'discount', 'notes', 'items', 'updatedAtIso', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.quotationNumber, 80)
+        && d.items is list;
+    }
+
+    function isValidWizardTemplate(d) {
+      return d.keys().hasAll(['id', 'workspaceId', 'name', 'contractType', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'description', 'createdAtIso', 'isBuiltIn',
+          'contractType', 'siteType', 'targetKw', 'phaseType', 'batteryOption',
+          'includeWind', 'includeProtectionAndMounting', 'mountingSurface', 'priorityNeed',
+          'currency', 'taxMode', 'downPaymentPercent', 'clientCashPercent',
+          'targetMarginPercent', 'cableDistanceMeters', 'installmentsCount', 'executionDays',
+          'warrantyYears', 'freeMaintMonths', 'maintenanceReason', 'paymentNotes',
+          'customTerms', 'selectedItems', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyStr(d.name, 160);
+    }
+
+    // ------------------------------------------------------------------
+    // 4. Collection Rules
+    // ------------------------------------------------------------------
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    match /user_directory/{emailId} {
+      allow get: if isAdminOrSuperAdmin() || (isEmailVerified() && emailId == authEmail());
+      allow list: if isAdminOrSuperAdmin();
+      allow create: if isValidUserDirDoc(incoming(), emailId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (isAdmin() && incoming().role in ['editor', 'viewer'])
         );
-      allow update: if isVerified() &&
-        isValidUserDoc(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          isAdmin() ||
-          (
-            isOwner(userId) &&
-            (
-              (
-                incoming().role == existing().role &&
-                incoming().workspaceId == existing().workspaceId
-              ) ||
-              (
-                existing().role == 'pending' &&
-                hasMatchingInviteForRole(incoming().role, incoming().workspaceId)
-              )
-            )
-          )
+      allow update: if isValidUserDirDoc(incoming(), emailId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && !(emailId == 'eng.izzbadarin@gmail.com' && (incoming().role != 'super_admin' || incoming().status != 'active')))
+          || (isAdmin() && existing().role in ['editor', 'viewer'] && incoming().role in ['editor', 'viewer'])
         );
-      // Bootstrap accounts can repair their own corrupted profile document without reading its old role/workspace fields.
-      allow update: if isBootstrapAdmin() &&
-        userId == request.auth.uid &&
-        isValidUserDoc(incoming(), userId) &&
-        incoming().uid == userId &&
-        incoming().email == request.auth.token.email.lower() &&
-        incoming().role == 'admin' &&
-        incoming().workspaceId == 'rawafid-main' &&
-        incoming().createdAt is timestamp &&
-        incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && userId != request.auth.uid;
+      allow delete: if (isSuperAdmin() && emailId != 'eng.izzbadarin@gmail.com')
+        || (isAdmin() && existing().role in ['editor', 'viewer']);
     }
 
-    match /workspaceInvites/{inviteId} {
-      allow get, list: if isAdmin() || (
-        isVerified() &&
-        resource.data.email == request.auth.token.email.lower()
-      );
-      allow create: if isAdmin() &&
-        isValidId(inviteId) &&
-        isValidWorkspaceInvite(incoming()) &&
-        incoming().id == inviteId &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isAdmin() &&
-        isValidId(inviteId) &&
-        isValidWorkspaceInvite(incoming()) &&
-        incoming().id == inviteId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time;
-      allow delete: if isAdmin();
+    match /users/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow create: if isEmailVerified()
+        && request.auth.uid == uid
+        && isValidUserSessionDoc(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmailVerified()
+        && request.auth.uid == uid
+        && isValidUserSessionDoc(incoming(), uid)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin();
     }
 
-    match /workspaces/{wsId} {
-      allow get: if isValidId(wsId) && hasWorkspaceAccess(wsId);
-      allow list: if isVerified() && hasWorkspaceAccess(existing().id);
-      allow create: if isVerified() &&
-        isValidId(wsId) &&
-        isValidWorkspace(incoming(), wsId) &&
-        hasCreateTimestamps(incoming()) &&
-        (
-          (wsId == 'rawafid-main' && isAdmin()) ||
-          hasWorkspaceAccess(wsId)
-        );
-      allow update: if isVerified() &&
-        isValidId(wsId) &&
-        isValidWorkspace(incoming(), wsId) &&
-        incoming().ownerId == existing().ownerId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        hasWorkspaceAccess(wsId);
-      // Only the fixed bootstrap allowlist can repair the shared workspace envelope when ownership metadata is corrupt.
-      allow update: if isBootstrapAdmin() &&
-        wsId == 'rawafid-main' &&
-        isValidWorkspace(incoming(), wsId) &&
-        incoming().ownerId == request.auth.uid &&
-        incoming().updatedAt == request.time;
-      allow delete: if false;
-
-      match /members/{memberId} {
-        allow get: if isValidId(wsId) && isVerified() && (
-          request.auth.uid == memberId ||
-          hasWorkspaceAccess(wsId)
-        );
-        allow list: if isValidId(wsId) && hasWorkspaceAccess(wsId);
-        allow create: if isVerified() &&
-          isValidId(wsId) &&
-          isValidWorkspaceMember(incoming(), wsId, memberId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          (
-            (wsId == 'rawafid-main' && isAdmin()) ||
-            (
-              request.auth.uid == memberId &&
-              (
-                (wsId == 'rawafid-main' && isBootstrapAdmin()) ||
-                hasMatchingInviteForRole(incoming().role, wsId) ||
-                (
-                  exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                  get(/databases/$(database)/documents/users/$(request.auth.uid)).data.workspaceId == wsId &&
-                  get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == incoming().role
-                )
-              )
-            )
-          );
-        allow update: if isVerified() &&
-          isValidId(wsId) &&
-          isValidWorkspaceMember(incoming(), wsId, memberId) &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (
-            (wsId == 'rawafid-main' && isAdmin()) ||
-            (
-              request.auth.uid == memberId &&
-              incoming().role == existing().role &&
-              incoming().status == existing().status
-            )
-          );
-        // Allow only a verified bootstrap account to restore its own shared-workspace membership.
-        allow update: if isBootstrapAdmin() &&
-          wsId == 'rawafid-main' &&
-          memberId == request.auth.uid &&
-          isValidWorkspaceMember(incoming(), wsId, memberId) &&
-          incoming().email == request.auth.token.email.lower() &&
-          incoming().role == 'admin' &&
-          incoming().status == 'active' &&
-          incoming().createdAt is timestamp &&
-          incoming().updatedAt == request.time;
-        allow delete: if wsId == 'rawafid-main' && isAdmin() && memberId != request.auth.uid;
-      }
-
-      match /diagnostics/{probeId} {
-        allow get: if isValidId(wsId) && isValidId(probeId) && hasWorkspaceAccess(wsId);
-        allow list: if isValidId(wsId) && hasWorkspaceAccess(wsId);
-        allow create: if isVerified() &&
-          isValidId(wsId) &&
-          isValidId(probeId) &&
-          hasWorkspaceAccess(wsId) &&
-          hasValidBaseEnvelope(incoming(), probeId) &&
-          incoming().workspaceId == wsId &&
-          hasCreateTimestamps(incoming()) &&
-          isValidDiagnosticProbe(incoming());
-        allow update: if isVerified() &&
-          isValidId(wsId) &&
-          isValidId(probeId) &&
-          hasWorkspaceAccess(wsId) &&
-          existing().ownerId == request.auth.uid &&
-          hasValidBaseEnvelope(incoming(), probeId) &&
-          incoming().workspaceId == wsId &&
-          hasImmutableEnvelope(incoming(), existing()) &&
-          isValidDiagnosticProbe(incoming());
-        allow delete: if isValidId(wsId) &&
-          isValidId(probeId) &&
-          hasWorkspaceAccess(wsId) &&
-          (existing().ownerId == request.auth.uid || (wsId == 'rawafid-main' && isAdmin()));
-      }
-
-      match /adminAuditLog/{auditId} {
-        allow get, list: if wsId == 'rawafid-main' && isBootstrapAdmin();
-        allow create: if wsId == 'rawafid-main' &&
-          isBootstrapAdmin() &&
-          isValidId(auditId) &&
-          incoming().keys().hasAll(['id', 'workspaceId', 'actorUid', 'actorEmail', 'action', 'device', 'result', 'details', 'createdAt']) &&
-          incoming().keys().hasOnly(['id', 'workspaceId', 'actorUid', 'actorEmail', 'action', 'device', 'result', 'details', 'createdAt']) &&
-          incoming().id == auditId &&
-          incoming().workspaceId == wsId &&
-          incoming().actorUid == request.auth.uid &&
-          incoming().actorEmail == request.auth.token.email.lower() &&
-          isValidStr(incoming().action, 1, 100) &&
-          isValidStr(incoming().device, 1, 300) &&
-          incoming().result in ['success', 'partial', 'failure'] &&
-          isValidStr(incoming().details, 1, 1000) &&
-          incoming().createdAt == request.time;
-        allow update, delete: if false;
-      }
-    }
-
-    match /projects/{projectId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(projectId) && hasValidBaseEnvelope(incoming(), projectId) && hasCreateTimestamps(incoming()) && isValidProject(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(projectId) && hasValidBaseEnvelope(incoming(), projectId) && hasImmutableEnvelope(incoming(), existing()) && isValidProject(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /products/{productId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(productId) && hasValidBaseEnvelope(incoming(), productId) && hasCreateTimestamps(incoming()) && isValidProduct(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(productId) && hasValidBaseEnvelope(incoming(), productId) && hasImmutableEnvelope(incoming(), existing()) && isValidProduct(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /clients/{clientId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(clientId) && hasValidBaseEnvelope(incoming(), clientId) && hasCreateTimestamps(incoming()) && isValidClient(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(clientId) && hasValidBaseEnvelope(incoming(), clientId) && hasImmutableEnvelope(incoming(), existing()) && isValidClient(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /suppliers/{supplierId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(supplierId) && hasValidBaseEnvelope(incoming(), supplierId) && hasCreateTimestamps(incoming()) && isValidSupplier(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(supplierId) && hasValidBaseEnvelope(incoming(), supplierId) && hasImmutableEnvelope(incoming(), existing()) && isValidSupplier(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /invoices/{invoiceId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(invoiceId) && hasValidBaseEnvelope(incoming(), invoiceId) && hasCreateTimestamps(incoming()) && isValidInvoice(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(invoiceId) && hasValidBaseEnvelope(incoming(), invoiceId) && hasImmutableEnvelope(incoming(), existing()) && isValidInvoice(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /dailySales/{saleId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(saleId) && hasValidBaseEnvelope(incoming(), saleId) && hasCreateTimestamps(incoming()) && isValidDailySale(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(saleId) && hasValidBaseEnvelope(incoming(), saleId) && hasImmutableEnvelope(incoming(), existing()) && isValidDailySale(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /expenses/{expenseId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(expenseId) && hasValidBaseEnvelope(incoming(), expenseId) && hasCreateTimestamps(incoming()) && isValidExpense(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(expenseId) && hasValidBaseEnvelope(incoming(), expenseId) && hasImmutableEnvelope(incoming(), existing()) && isValidExpense(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /checks/{checkId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(checkId) && hasValidBaseEnvelope(incoming(), checkId) && hasCreateTimestamps(incoming()) && isValidCheck(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(checkId) && hasValidBaseEnvelope(incoming(), checkId) && hasImmutableEnvelope(incoming(), existing()) && isValidCheck(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /payrolls/{payrollId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(payrollId) && hasValidBaseEnvelope(incoming(), payrollId) && hasCreateTimestamps(incoming()) && isValidPayroll(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(payrollId) && hasValidBaseEnvelope(incoming(), payrollId) && hasImmutableEnvelope(incoming(), existing()) && isValidPayroll(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /tickets/{ticketId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(ticketId) && hasValidBaseEnvelope(incoming(), ticketId) && hasCreateTimestamps(incoming()) && isValidTicket(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(ticketId) && hasValidBaseEnvelope(incoming(), ticketId) && hasImmutableEnvelope(incoming(), existing()) && isValidTicket(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /solarSystems/{systemId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(systemId) && hasValidBaseEnvelope(incoming(), systemId) && hasCreateTimestamps(incoming()) && isValidSolarSystem(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(systemId) && hasValidBaseEnvelope(incoming(), systemId) && hasImmutableEnvelope(incoming(), existing()) && isValidSolarSystem(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /currencies/{currencyId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(currencyId) && hasValidBaseEnvelope(incoming(), currencyId) && hasCreateTimestamps(incoming()) && isValidCurrency(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(currencyId) && hasValidBaseEnvelope(incoming(), currencyId) && hasImmutableEnvelope(incoming(), existing()) && isValidCurrency(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /partners/{partnerId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(partnerId) && hasValidBaseEnvelope(incoming(), partnerId) && hasCreateTimestamps(incoming()) && isValidPartner(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(partnerId) && hasValidBaseEnvelope(incoming(), partnerId) && hasImmutableEnvelope(incoming(), existing()) && isValidPartner(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /partnerMovements/{movementId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(movementId) && hasValidBaseEnvelope(incoming(), movementId) && hasCreateTimestamps(incoming()) && isValidPartnerMovement(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(movementId) && hasValidBaseEnvelope(incoming(), movementId) && hasImmutableEnvelope(incoming(), existing()) && isValidPartnerMovement(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /journalEntries/{entryId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(entryId) && hasValidBaseEnvelope(incoming(), entryId) && hasCreateTimestamps(incoming()) && isValidJournalEntry(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(entryId) && hasValidBaseEnvelope(incoming(), entryId) && hasImmutableEnvelope(incoming(), existing()) && isValidJournalEntry(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if canDeletePrivilegedDoc(existing());
-    }
-
-    match /savedContracts/{contractId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(contractId) && hasValidBaseEnvelope(incoming(), contractId) && hasCreateTimestamps(incoming()) && isValidSavedContract(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(contractId) && hasValidBaseEnvelope(incoming(), contractId) && hasImmutableEnvelope(incoming(), existing()) && isValidSavedContract(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /contractCatalog/{itemId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(itemId) && hasValidBaseEnvelope(incoming(), itemId) && hasCreateTimestamps(incoming()) && isValidContractCatalogItem(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(itemId) && hasValidBaseEnvelope(incoming(), itemId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractCatalogItem(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /contractAttachments/{attachmentId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasCreateTimestamps(incoming()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(attachmentId) && hasValidBaseEnvelope(incoming(), attachmentId) && hasImmutableEnvelope(incoming(), existing()) && isValidContractAttachment(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /dailyGoals/{goalId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(goalId) && hasValidBaseEnvelope(incoming(), goalId) && hasCreateTimestamps(incoming()) && isValidDailyGoal(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(goalId) && hasValidBaseEnvelope(incoming(), goalId) && hasImmutableEnvelope(incoming(), existing()) && isValidDailyGoal(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /quotations/{quotationId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(quotationId) && hasValidBaseEnvelope(incoming(), quotationId) && hasCreateTimestamps(incoming()) && isValidQuotation(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(quotationId) && hasValidBaseEnvelope(incoming(), quotationId) && hasImmutableEnvelope(incoming(), existing()) && isValidQuotation(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /wizardTemplates/{templateId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() && isValidId(templateId) && hasValidBaseEnvelope(incoming(), templateId) && hasCreateTimestamps(incoming()) && isValidWizardTemplate(incoming()) && hasWorkspaceAccess(incoming().workspaceId);
-      allow update: if isVerified() && isValidId(templateId) && hasValidBaseEnvelope(incoming(), templateId) && hasImmutableEnvelope(incoming(), existing()) && isValidWizardTemplate(incoming()) && hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if hasWorkspaceAccess(existing().workspaceId);
-    }
-
-    match /appSettings/{wsId} {
-      allow get: if isValidId(wsId) && (
-        (hasWorkspaceAccess(wsId) && (resource == null || existing().workspaceId == wsId)) ||
-        (wsId == 'rawafid-main' && isBootstrapAdmin())
-      );
-      allow list: if isVerified() && hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isVerified() &&
-        isValidId(wsId) &&
-        incoming().workspaceId == wsId &&
-        hasCreateTimestamps(incoming()) &&
-        isValidAppSettings(incoming()) &&
-        hasWorkspaceAccess(wsId);
-      allow update: if isVerified() &&
-        isValidId(wsId) &&
-        incoming().workspaceId == wsId &&
-        hasImmutableEnvelope(incoming(), existing()) &&
-        isValidAppSettings(incoming()) &&
-        hasWorkspaceAccess(existing().workspaceId);
-      // Allow a verified bootstrap admin to repair appSettings/rawafid-main if legacy envelope metadata is missing or stale.
-      allow update: if isBootstrapAdmin() &&
-        wsId == 'rawafid-main' &&
-        incoming().workspaceId == wsId &&
-        isValidStr(incoming().ownerId, 1, 128) &&
-        incoming().createdAt is timestamp &&
-        incoming().updatedAt == request.time &&
-        isValidAppSettings(incoming());
-      allow delete: if false;
-    }
-
-    match /publicCatalog/{wsId} {
-      allow get: if isValidId(wsId);
+    match /workspace_settings/{settingId} {
+      allow get: if settingId == 'main' && isViewerOrAbove();
       allow list: if false;
-      allow create: if isVerified() &&
-        isValidId(wsId) &&
-        incoming().workspaceId == wsId &&
-        hasCreateTimestamps(incoming()) &&
-        isValidPublicCatalog(incoming()) &&
-        hasWorkspaceAccess(wsId);
-      allow update: if isVerified() &&
-        isValidId(wsId) &&
-        incoming().workspaceId == wsId &&
-        hasImmutableEnvelope(incoming(), existing()) &&
-        isValidPublicCatalog(incoming()) &&
-        hasWorkspaceAccess(existing().workspaceId);
-      // Allow a verified bootstrap admin to repair publicCatalog/rawafid-main if legacy envelope metadata is missing or stale.
-      allow update: if isBootstrapAdmin() &&
-        wsId == 'rawafid-main' &&
-        incoming().workspaceId == wsId &&
-        isValidStr(incoming().ownerId, 1, 128) &&
-        incoming().createdAt is timestamp &&
-        incoming().updatedAt == request.time &&
-        isValidPublicCatalog(incoming());
+      allow create: if settingId == 'main'
+        && isSuperAdmin()
+        && isValidWorkspaceSettings(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if settingId == 'main'
+        && isSuperAdmin()
+        && isValidWorkspaceSettings(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
       allow delete: if false;
     }
 
-    match /publicInquiries/{inquiryId} {
-      allow read: if hasWorkspaceAccess(existing().workspaceId);
-      allow create: if isValidId(inquiryId) &&
-        isValidPublicInquiry(incoming(), inquiryId) &&
-        incoming().status == 'new' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isVerified() &&
-        isValidId(inquiryId) &&
-        isValidPublicInquiry(incoming(), inquiryId) &&
-        incoming().workspaceId == existing().workspaceId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        hasWorkspaceAccess(existing().workspaceId);
-      allow delete: if isVerified() &&
-        hasWorkspaceAccess(existing().workspaceId);
+    match /public_showcase/{docId} {
+      allow get: if docId == 'main';
+      allow list: if false;
+      allow create, update: if docId == 'main'
+        && isEditorOrAbove()
+        && isValidPublicShowcase(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /public_site_config/{docId} {
+      allow get: if docId == 'main' && isViewerOrAbove();
+      allow list: if false;
+      allow create: if docId == 'main'
+        && isEditorOrAbove()
+        && incoming().keys().hasAll(['workspaceId', 'publicSiteConfig', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['workspaceId', 'publicSiteConfig', 'updatedBy', 'createdAt', 'updatedAt'])
+        && incoming().workspaceId == 'rawafid-main'
+        && incoming().publicSiteConfig is map
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if docId == 'main'
+        && isEditorOrAbove()
+        && incoming().keys().hasAll(['workspaceId', 'publicSiteConfig', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['workspaceId', 'publicSiteConfig', 'updatedBy', 'createdAt', 'updatedAt'])
+        && incoming().workspaceId == 'rawafid-main'
+        && incoming().publicSiteConfig is map
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /public_inquiries/{inquiryId} {
+      allow get, list: if isEditorOrAbove();
+      allow create: if isValidPublicInquiryCreate(incoming(), inquiryId);
+      allow update: if isEditorOrAbove() && isValidPublicInquiryUpdate(incoming(), inquiryId);
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_projects/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidProject(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidProject(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_products/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidProduct(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidProduct(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_clients/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidClient(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidClient(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_suppliers/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidSupplier(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidSupplier(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_invoices/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidInvoice(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidInvoice(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_daily_sales/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidDailySale(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidDailySale(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_expenses/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidExpense(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidExpense(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_checks/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidCheck(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidCheck(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_payrolls/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidPayroll(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidPayroll(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_tickets/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidTicket(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidTicket(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_solar_systems/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidSolarSystem(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidSolarSystem(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_currencies/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidCurrency(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidCurrency(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_partners/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidPartner(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidPartner(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_partner_movements/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidPartnerMovement(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidPartnerMovement(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_journal_entries/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidJournalEntry(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidJournalEntry(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_contract_catalog/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidContractCatalog(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidContractCatalog(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_saved_contracts/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidSavedContract(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidSavedContract(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_contract_attachments/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidContractAttachment(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidContractAttachment(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_daily_goals/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidDailyGoal(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidDailyGoal(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_quotations/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidQuotation(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidQuotation(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_wizard_templates/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidWizardTemplate(incoming());
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidWizardTemplate(incoming());
+      allow delete: if isAdminOrSuperAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 5. Catch-all Default Deny
+    // ------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

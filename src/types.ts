@@ -503,7 +503,20 @@ export interface ContractAttachment {
   notes?: string;
 }
 
-export type UserRole = 'admin' | 'partner' | 'engineer' | 'accountant' | 'pending';
+export type ManagedUserRole = 'super_admin' | 'admin' | 'editor' | 'viewer';
+export type UserRole = ManagedUserRole | 'user';
+export type UserStatus = 'active' | 'disabled';
+
+export interface ManagedUserRecord {
+  id: string;
+  email: string;
+  fullName: string;
+  role: ManagedUserRole;
+  status: UserStatus;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
 
 export interface UserProfile {
   uid: string;
@@ -511,16 +524,9 @@ export interface UserProfile {
   displayName: string;
   photoURL?: string;
   role: UserRole;
+  status: UserStatus;
   workspaceId: string;
-}
-
-export interface WorkspaceInvite {
-  id: string;
-  email: string;
-  displayName: string;
-  role: Exclude<UserRole, 'pending'>;
-  workspaceId: string;
-  invitedBy?: string;
+  isBootstrap?: boolean;
 }
 
 export interface QuotationContractDraft {

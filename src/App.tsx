@@ -1,21 +1,11 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   initialProducts,
-  initialProjects,
-  initialInvoices,
-  initialJournalEntries,
   initialSuppliers,
-  initialExpenses,
-  initialClients,
-  initialDailySales,
   initialSolarSystems,
-  initialTickets,
-  initialPayrolls,
-  initialChecks,
   initialCurrencies,
   initialPartners,
-  initialPartnerMovements,
   DEFAULT_CONTRACT_CATALOG,
   DEFAULT_CONTRACT_SUPPLIERS,
   initialDailyGoals,
@@ -54,8 +44,13 @@ import {
 } from './types';
 import {
   AlertTriangle,
+  ArrowRight,
+  Eye,
   Loader2,
-  RefreshCw,
+  Lock,
+  LogIn,
+  LogOut,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import { RawafidLogo } from './components/RawafidLogo';
@@ -73,38 +68,96 @@ import { AccountingHubView, AccountingSubTab } from './components/AccountingHubV
 import { SolarHubView, SolarSubTab } from './components/SolarHubView';
 import { ReportsPartnersHubView, ReportsSubTab } from './components/ReportsPartnersHubView';
 import { SettingsView } from './components/SettingsView';
+import { UserManagementView } from './components/UserManagementView';
 import { QuickActionsMenu } from './components/QuickActionsMenu';
 import { PublicShowcaseLanding } from './components/PublicShowcaseLanding';
 import { PublicSiteAdminView } from './components/PublicSiteAdminView';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
-import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './contexts/AuthContext';
+import { useAuth } from './contexts/AuthContext';
 import {
   BatteryWarrantyAlert,
   computeBatteryWarrantyInfo,
 } from './utils/batteryWarrantyMonitor';
-import {
-  ErpCollectionName,
-  checkWorkspaceHasData,
-  checkWorkspaceInitialized,
-  deleteErpDoc,
-  formatFirestoreErrorAr,
-  pushCollectionDataset,
-  retryPendingFirestoreWrites,
-  saveWorkspaceSettings,
-  subscribeWorkspaceCollection,
-  upsertErpDoc,
-} from './services/firestoreErp';
-import {
-  listPendingFirestoreWrites,
-  PENDING_FIRESTORE_WRITES_EVENT,
-} from './services/pendingFirestoreWrites';
 import {
   buildPublicShowcaseSnapshot,
   publishPublicShowcase,
 } from './services/publicCatalogSync';
 import { getCategoryFallbackImage } from './utils/productThumbnails';
 import { isSvgFallbackImage } from './utils/imageCompress';
-import { DEFAULT_APP_SETTINGS } from './utils/settings';
+import {
+  clearErpCollection,
+  ERP_COLLECTIONS,
+  ErpCollectionName,
+  seedInitialWorkspaceDataIfNeeded,
+  subscribeErpCollection,
+  syncErpCollectionDiff,
+} from './services/firestoreErp';
+import { WORKSPACE_ID } from './firebase';
+
+const TAB_TO_PATH: Record<ActiveTab, string> = {
+  dashboard: '/admin',
+  contracts: '/admin/contracts',
+  'quote-builder': '/admin/contracts',
+  projects: '/admin/projects',
+  'solar-systems': '/admin/solar-systems',
+  calculator: '/admin/solar-systems',
+  suppliers: '/admin/suppliers',
+  inventory: '/admin/inventory',
+  clients: '/admin/clients',
+  sales: '/admin/sales',
+  'daily-sales': '/admin/sales',
+  checks: '/admin/sales',
+  financials: '/admin/financials',
+  expenses: '/admin/financials',
+  payroll: '/admin/financials',
+  currencies: '/admin/financials',
+  reports: '/admin/reports',
+  partners: '/admin/reports',
+  maintenance: '/admin/maintenance',
+  'public-site': '/admin/public-site',
+  users: '/admin/users',
+  settings: '/admin/settings',
+};
+
+function parseRoutePath(pathname: string): { isAdminRoute: boolean; tab: ActiveTab } {
+  const clean = (pathname || '/').replace(/\/+$/, '') || '/';
+  if (!clean.startsWith('/admin')) {
+    return { isAdminRoute: false, tab: 'dashboard' };
+  }
+  const sub = clean.slice('/admin'.length).replace(/^\/+/, '');
+  switch (sub) {
+    case '':
+      return { isAdminRoute: true, tab: 'dashboard' };
+    case 'users':
+      return { isAdminRoute: true, tab: 'users' };
+    case 'settings':
+      return { isAdminRoute: true, tab: 'settings' };
+    case 'reports':
+      return { isAdminRoute: true, tab: 'reports' };
+    case 'contracts':
+      return { isAdminRoute: true, tab: 'contracts' };
+    case 'projects':
+      return { isAdminRoute: true, tab: 'projects' };
+    case 'solar-systems':
+      return { isAdminRoute: true, tab: 'solar-systems' };
+    case 'suppliers':
+      return { isAdminRoute: true, tab: 'suppliers' };
+    case 'inventory':
+      return { isAdminRoute: true, tab: 'inventory' };
+    case 'clients':
+      return { isAdminRoute: true, tab: 'clients' };
+    case 'sales':
+      return { isAdminRoute: true, tab: 'sales' };
+    case 'financials':
+      return { isAdminRoute: true, tab: 'financials' };
+    case 'maintenance':
+      return { isAdminRoute: true, tab: 'maintenance' };
+    case 'public-site':
+      return { isAdminRoute: true, tab: 'public-site' };
+    default:
+      return { isAdminRoute: true, tab: 'dashboard' };
+  }
+}
 
 function findMatchingClient(list: Client[], clientId?: string, clientName?: string): Client | undefined {
   if (clientId) {
@@ -230,28 +283,64 @@ export function checkActiveContractsExpiringSoon(
   return alerts.sort((a, b) => a.daysRemaining - b.daysRemaining);
 }
 
+function normalizePartnerConsistency(list: Partner[]): Partner[] {
+  const legacyAsymRoles = new Set([
+    'شريك وإدارة هندسية',
+    'شريك وإدارة مالية وتنفيذية',
+    'شريك ومستثمر',
+    'شريك',
+    '',
+  ]);
+  const equalBase = list.length > 0 ? Math.floor((100 / list.length) * 100) / 100 : 50;
+  const commonRole =
+    list.find((p) => p.role && !legacyAsymRoles.has(p.role.trim()))?.role?.trim() || 'شريك وإدارة';
+
+  return list.map((p, idx) => {
+    const hasLegacyRole = !p.role || legacyAsymRoles.has(p.role.trim());
+    const equalShare =
+      idx === list.length - 1
+        ? Number((100 - equalBase * (list.length - 1)).toFixed(2))
+        : equalBase;
+    return {
+      ...p,
+      role: hasLegacyRole ? commonRole : p.role,
+      sharePercentage:
+        list.length === 2 && (p.sharePercentage === 50 || hasLegacyRole)
+          ? 50
+          : hasLegacyRole
+          ? equalShare
+          : p.sharePercentage,
+    };
+  });
+}
+
 function AppContent() {
   const { settings, updateSettings, settingsSyncError, clearSettingsSyncError } = useAppSettings();
   const {
-    user,
     profile,
-    isCloudActive,
     authReady,
+    isAuthenticated,
+    isAuthorizedTeamMember,
+    canManageUsers,
+    canAccessSettings,
+    canAccessReports,
+    canEditRecords,
+    canDeleteRecords,
+    isSigningIn,
+    authError,
+    signInWithGoogle,
+    logout,
+    clearAuthError,
   } = useAuth();
-  const isAuthorizedMember = Boolean(
-    isCloudActive &&
-      profile &&
-      (isBootstrapAdminEmail(profile.email) ||
-        (profile.role !== 'pending' && profile.workspaceId === SHARED_WORKSPACE_ID))
-  );
-  const canSyncCloud = isAuthorizedMember;
-  const seededWorkspaceRef = useRef<string | null>(null);
-  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
-  const [isCloudHydrating, setIsCloudHydrating] = useState(false);
-  const [pendingWritesCount, setPendingWritesCount] = useState(0);
-  const [isRetryingPendingWrites, setIsRetryingPendingWrites] = useState(false);
+
   const uidSuffix = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+
+  // Real Browser URL Routing (/ + /admin/*)
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname || '/' : '/'
+  );
+  const parsedRoute = useMemo(() => parseRoutePath(currentPath), [currentPath]);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(parsedRoute.tab);
   const [contractsSubTab, setContractsSubTab] = useState<ContractsSubTab>('editor');
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('daily-sales');
   const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('ledger');
@@ -259,58 +348,124 @@ function AppContent() {
   const [reportsSubTab, setReportsSubTab] = useState<ReportsSubTab>('reports');
   const [inventoryOnlyLowStock, setInventoryOnlyLowStock] = useState(false);
   const [navNonce, setNavNonce] = useState(0);
+  const [erpSyncError, setErpSyncError] = useState<string | null>(null);
+
+  const pushPath = useCallback((targetPath: string) => {
+    const clean = targetPath.replace(/\/+$/, '') || '/';
+    setCurrentPath(clean);
+    if (typeof window !== 'undefined' && window.location.pathname !== clean) {
+      window.history.pushState(null, '', clean);
+    }
+    const parsed = parseRoutePath(clean);
+    if (parsed.isAdminRoute) {
+      setActiveTab(parsed.tab);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = window.location.pathname || '/';
+      setCurrentPath(next);
+      const parsed = parseRoutePath(next);
+      if (parsed.isAdminRoute) {
+        setActiveTab(parsed.tab);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Keep activeTab synced when URL route changes
+  useEffect(() => {
+    if (parsedRoute.isAdminRoute) {
+      setActiveTab(parsedRoute.tab);
+    }
+  }, [parsedRoute.isAdminRoute, parsedRoute.tab]);
+
+  // Auto-enter /admin when an authorized user completes Google Sign-In from the public page
+  const prevAuthStateRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!authReady) return;
+    if (prevAuthStateRef.current === null) {
+      prevAuthStateRef.current = isAuthorizedTeamMember;
+      return;
+    }
+    if (!prevAuthStateRef.current && isAuthorizedTeamMember && !parsedRoute.isAdminRoute) {
+      pushPath('/admin');
+    } else if (prevAuthStateRef.current && !isAuthorizedTeamMember && parsedRoute.isAdminRoute) {
+      pushPath('/');
+    }
+    prevAuthStateRef.current = isAuthorizedTeamMember;
+  }, [authReady, isAuthorizedTeamMember, parsedRoute.isAdminRoute, pushPath]);
 
   const navigateToTab = (tab: ActiveTab | 'inventory-low-stock') => {
     setNavNonce((n) => n + 1);
     if (tab === 'inventory-low-stock') {
       setInventoryOnlyLowStock(true);
       setActiveTab('inventory');
+      pushPath('/admin/inventory');
     } else if (tab === 'inventory') {
       setInventoryOnlyLowStock(false);
       setActiveTab('inventory');
+      pushPath('/admin/inventory');
     } else if (tab === 'quote-builder') {
       setContractsSubTab('quotations');
       setActiveTab('contracts');
+      pushPath('/admin/contracts');
     } else if (tab === 'suppliers') {
       setActiveTab('suppliers');
+      pushPath('/admin/suppliers');
     } else if (tab === 'contracts') {
       setContractsSubTab('editor');
       setActiveTab('contracts');
+      pushPath('/admin/contracts');
     } else if (tab === 'daily-sales') {
       setSalesSubTab('daily-sales');
       setActiveTab('sales');
+      pushPath('/admin/sales');
     } else if (tab === 'checks') {
       setSalesSubTab('checks');
       setActiveTab('sales');
+      pushPath('/admin/sales');
     } else if (tab === 'sales') {
       setSalesSubTab('invoices');
       setActiveTab('sales');
+      pushPath('/admin/sales');
     } else if (tab === 'expenses') {
       setAccountingSubTab('expenses');
       setActiveTab('financials');
+      pushPath('/admin/financials');
     } else if (tab === 'payroll') {
       setAccountingSubTab('payroll');
       setActiveTab('financials');
+      pushPath('/admin/financials');
     } else if (tab === 'currencies') {
       setAccountingSubTab('currencies');
       setActiveTab('financials');
+      pushPath('/admin/financials');
     } else if (tab === 'financials') {
       setAccountingSubTab('ledger');
       setActiveTab('financials');
+      pushPath('/admin/financials');
     } else if (tab === 'calculator') {
       setSolarSubTab('calculator');
       setActiveTab('solar-systems');
+      pushPath('/admin/solar-systems');
     } else if (tab === 'solar-systems') {
       setSolarSubTab('systems');
       setActiveTab('solar-systems');
+      pushPath('/admin/solar-systems');
     } else if (tab === 'partners') {
       setReportsSubTab('partners');
       setActiveTab('reports');
+      pushPath('/admin/reports');
     } else if (tab === 'reports') {
       setReportsSubTab('reports');
       setActiveTab('reports');
+      pushPath('/admin/reports');
     } else {
       setActiveTab(tab);
+      pushPath(TAB_TO_PATH[tab] || '/admin');
     }
   };
 
@@ -323,60 +478,287 @@ function AppContent() {
     document.documentElement.setAttribute('data-theme', currentTheme);
   }, [currentTheme]);
 
-  // Centralized Firestore-synced ERP states (zero browser LocalStorage/SessionStorage persistence)
+  // ERP Collections State + Mirror Refs for clean diff synchronization with Cloud Firestore
   const [projects, setProjects] = useState<Project[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [solarSystems, setSolarSystems] = useState<SolarSystemPackage[]>([]);
+  const [products, setProducts] = useState<Product[]>(() => initialProducts);
+  const [solarSystems, setSolarSystems] = useState<SolarSystemPackage[]>(() => initialSolarSystems);
   const [currencies, setCurrencies] = useState<Currency[]>(initialCurrencies);
-
-  const normalizePartnerConsistency = (list: Partner[]): Partner[] => {
-    const legacyAsymRoles = new Set([
-      'شريك وإدارة هندسية',
-      'شريك وإدارة مالية وتنفيذية',
-      'شريك ومستثمر',
-      'شريك',
-      '',
-    ]);
-    const equalBase = list.length > 0 ? Math.floor((100 / list.length) * 100) / 100 : 50;
-    const commonRole =
-      list.find((p) => p.role && !legacyAsymRoles.has(p.role.trim()))?.role?.trim() || 'شريك وإدارة';
-
-    return list.map((p, idx) => {
-      const hasLegacyRole = !p.role || legacyAsymRoles.has(p.role.trim());
-      const equalShare =
-        idx === list.length - 1
-          ? Number((100 - equalBase * (list.length - 1)).toFixed(2))
-          : equalBase;
-      return {
-        ...p,
-        role: hasLegacyRole ? commonRole : p.role,
-        sharePercentage:
-          list.length === 2 && (p.sharePercentage === 50 || hasLegacyRole)
-            ? 50
-            : hasLegacyRole
-            ? equalShare
-            : p.sharePercentage,
-      };
-    });
-  };
-
-  const [partners, setPartners] = useState<Partner[]>([]);
+  const [partners, setPartners] = useState<Partner[]>(() => normalizePartnerConsistency(initialPartners));
   const [partnerMovements, setPartnerMovements] = useState<PartnerMovement[]>([]);
   const [checks, setChecks] = useState<CheckRecord[]>([]);
   const [tickets, setTickets] = useState<MaintenanceTicket[]>([]);
   const [payrolls, setPayrolls] = useState<TechnicianPayroll[]>([]);
-  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>(() => initialSuppliers);
   const [clients, setClients] = useState<Client[]>([]);
   const [dailySales, setDailySales] = useState<DailySale[]>([]);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
-  const [contractCatalog, setContractCatalog] = useState<ContractEquipmentItem[]>([]);
+  const [contractCatalog, setContractCatalog] = useState<ContractEquipmentItem[]>(() => DEFAULT_CONTRACT_CATALOG);
   const [savedContracts, setSavedContracts] = useState<SavedContract[]>([]);
-  const [dailyGoals, setDailyGoals] = useState<DailyGoal[]>([]);
+  const [dailyGoals, setDailyGoals] = useState<DailyGoal[]>(() => initialDailyGoals);
   const [contractAttachments, setContractAttachments] = useState<ContractAttachment[]>([]);
   const [quotations, setQuotations] = useState<SavedQuotation[]>([]);
   const [wizardTemplates, setWizardTemplates] = useState<ContractWizardTemplate[]>([]);
+
+  const projectsRef = useRef(projects);
+  const productsRef = useRef(products);
+  const solarSystemsRef = useRef(solarSystems);
+  const currenciesRef = useRef(currencies);
+  const partnersRef = useRef(partners);
+  const partnerMovementsRef = useRef(partnerMovements);
+  const checksRef = useRef(checks);
+  const ticketsRef = useRef(tickets);
+  const payrollsRef = useRef(payrolls);
+  const suppliersRef = useRef(suppliers);
+  const clientsRef = useRef(clients);
+  const dailySalesRef = useRef(dailySales);
+  const expensesRef = useRef(expenses);
+  const invoicesRef = useRef(invoices);
+  const journalEntriesRef = useRef(journalEntries);
+  const contractCatalogRef = useRef(contractCatalog);
+  const savedContractsRef = useRef(savedContracts);
+  const dailyGoalsRef = useRef(dailyGoals);
+  const contractAttachmentsRef = useRef(contractAttachments);
+  const quotationsRef = useRef(quotations);
+  const wizardTemplatesRef = useRef(wizardTemplates);
+
+  projectsRef.current = projects;
+  productsRef.current = products;
+  solarSystemsRef.current = solarSystems;
+  currenciesRef.current = currencies;
+  partnersRef.current = partners;
+  partnerMovementsRef.current = partnerMovements;
+  checksRef.current = checks;
+  ticketsRef.current = tickets;
+  payrollsRef.current = payrolls;
+  suppliersRef.current = suppliers;
+  clientsRef.current = clients;
+  dailySalesRef.current = dailySales;
+  expensesRef.current = expenses;
+  invoicesRef.current = invoices;
+  journalEntriesRef.current = journalEntries;
+  contractCatalogRef.current = contractCatalog;
+  savedContractsRef.current = savedContracts;
+  dailyGoalsRef.current = dailyGoals;
+  contractAttachmentsRef.current = contractAttachments;
+  quotationsRef.current = quotations;
+  wizardTemplatesRef.current = wizardTemplates;
+
+  // Real-time Firestore subscriptions for all 21 ERP collections (ONLY when authenticated & authorized)
+  const seededWorkspaceRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !isAuthorizedTeamMember) return;
+
+    const serverLoaded = new Set<string>();
+    const emptyFromServer = new Set<string>();
+
+    const checkAndSeedInitialCatalog = () => {
+      if (seededWorkspaceRef.current || !canEditRecords || !profile?.email) return;
+      const coreCols = [
+        ERP_COLLECTIONS.products,
+        ERP_COLLECTIONS.suppliers,
+        ERP_COLLECTIONS.solarSystems,
+        ERP_COLLECTIONS.currencies,
+        ERP_COLLECTIONS.partners,
+        ERP_COLLECTIONS.contractCatalog,
+      ];
+      if (!coreCols.every((c) => serverLoaded.has(c))) return;
+      seededWorkspaceRef.current = true;
+      if (coreCols.some((c) => emptyFromServer.has(c))) {
+        void seedInitialWorkspaceDataIfNeeded({
+          actorEmail: profile.email,
+          products: initialProducts,
+          suppliers: initialSuppliers,
+          solarSystems: initialSolarSystems,
+          currencies: initialCurrencies,
+          partners: normalizePartnerConsistency(initialPartners),
+          contractCatalog: DEFAULT_CONTRACT_CATALOG,
+        });
+      }
+    };
+
+    const bindCollection = <T,>(
+      colName: ErpCollectionName,
+      ref: React.MutableRefObject<T[]>,
+      setter: React.Dispatch<React.SetStateAction<T[]>>,
+      options?: { keepDefaultsIfEmpty?: boolean; transform?: (items: T[]) => T[] }
+    ) =>
+      subscribeErpCollection<T>(
+        colName,
+        (items, meta) => {
+          if (meta.fromServer) {
+            serverLoaded.add(colName);
+            if (meta.empty) emptyFromServer.add(colName);
+            else emptyFromServer.delete(colName);
+            checkAndSeedInitialCatalog();
+          }
+          if (items.length === 0 && options?.keepDefaultsIfEmpty) {
+            return;
+          }
+          const finalList = options?.transform ? options.transform(items) : items;
+          ref.current = finalList;
+          setter(finalList);
+        },
+        (err) => {
+          console.warn(`Firestore subscription notice (${colName}):`, err.message);
+        }
+      );
+
+    const unsubs = [
+      bindCollection<Project>(ERP_COLLECTIONS.projects, projectsRef, setProjects),
+      bindCollection<Product>(ERP_COLLECTIONS.products, productsRef, setProducts, {
+        keepDefaultsIfEmpty: true,
+      }),
+      bindCollection<Client>(ERP_COLLECTIONS.clients, clientsRef, setClients),
+      bindCollection<Supplier>(ERP_COLLECTIONS.suppliers, suppliersRef, setSuppliers, {
+        keepDefaultsIfEmpty: true,
+      }),
+      bindCollection<Invoice>(ERP_COLLECTIONS.invoices, invoicesRef, setInvoices),
+      bindCollection<DailySale>(ERP_COLLECTIONS.dailySales, dailySalesRef, setDailySales),
+      bindCollection<ExpenseRecord>(ERP_COLLECTIONS.expenses, expensesRef, setExpenses),
+      bindCollection<CheckRecord>(ERP_COLLECTIONS.checks, checksRef, setChecks),
+      bindCollection<TechnicianPayroll>(ERP_COLLECTIONS.payrolls, payrollsRef, setPayrolls),
+      bindCollection<MaintenanceTicket>(ERP_COLLECTIONS.tickets, ticketsRef, setTickets),
+      bindCollection<SolarSystemPackage>(
+        ERP_COLLECTIONS.solarSystems,
+        solarSystemsRef,
+        setSolarSystems,
+        { keepDefaultsIfEmpty: true }
+      ),
+      bindCollection<Currency>(ERP_COLLECTIONS.currencies, currenciesRef, setCurrencies, {
+        keepDefaultsIfEmpty: true,
+      }),
+      bindCollection<Partner>(ERP_COLLECTIONS.partners, partnersRef, setPartners, {
+        keepDefaultsIfEmpty: true,
+        transform: (list) => normalizePartnerConsistency(list),
+      }),
+      bindCollection<PartnerMovement>(
+        ERP_COLLECTIONS.partnerMovements,
+        partnerMovementsRef,
+        setPartnerMovements
+      ),
+      bindCollection<JournalEntry>(
+        ERP_COLLECTIONS.journalEntries,
+        journalEntriesRef,
+        setJournalEntries
+      ),
+      bindCollection<ContractEquipmentItem>(
+        ERP_COLLECTIONS.contractCatalog,
+        contractCatalogRef,
+        setContractCatalog,
+        { keepDefaultsIfEmpty: true }
+      ),
+      bindCollection<SavedContract>(
+        ERP_COLLECTIONS.savedContracts,
+        savedContractsRef,
+        setSavedContracts,
+        {
+          transform: (list) =>
+            [...list].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
+        }
+      ),
+      bindCollection<ContractAttachment>(
+        ERP_COLLECTIONS.contractAttachments,
+        contractAttachmentsRef,
+        setContractAttachments
+      ),
+      bindCollection<DailyGoal>(ERP_COLLECTIONS.dailyGoals, dailyGoalsRef, setDailyGoals, {
+        keepDefaultsIfEmpty: true,
+      }),
+      bindCollection<SavedQuotation>(ERP_COLLECTIONS.quotations, quotationsRef, setQuotations, {
+        transform: (list) =>
+          [...list].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
+      }),
+      bindCollection<ContractWizardTemplate>(
+        ERP_COLLECTIONS.wizardTemplates,
+        wizardTemplatesRef,
+        setWizardTemplates
+      ),
+    ];
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, isAuthorizedTeamMember, canEditRecords, profile?.email]);
+
+  // Optimistic local state + automatic Firestore diff sync helper
+  const commitSynced = useCallback(
+    <T extends Record<string, any>>(
+      colName: ErpCollectionName,
+      ref: React.MutableRefObject<T[]>,
+      setter: React.Dispatch<React.SetStateAction<T[]>>,
+      updater: T[] | ((prev: T[]) => T[]),
+      getId?: (item: T) => string
+    ) => {
+      if (!canEditRecords) {
+        setErpSyncError('حسابك في وضع المشاهدة فقط (Viewer) — لا تملك صلاحية تعديل أو حفظ السجلات.');
+        return;
+      }
+      const prev = ref.current;
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      ref.current = next;
+      setter(next);
+      void syncErpCollectionDiff(colName, prev, next, {
+        actorEmail: profile?.email,
+        canEdit: canEditRecords,
+        canDelete: canDeleteRecords,
+        getId,
+      }).catch((err) => {
+        setErpSyncError(
+          err instanceof Error ? err.message : 'تعذر مزامنة التغييرات مع قاعدة البيانات السحابية.'
+        );
+      });
+    },
+    [canEditRecords, canDeleteRecords, profile?.email]
+  );
+
+  // Scoped collection setters that persist to Firestore cleanly
+  const updateProjects = (u: Project[] | ((p: Project[]) => Project[])) =>
+    commitSynced(ERP_COLLECTIONS.projects, projectsRef, setProjects, u);
+  const updateProducts = (u: Product[] | ((p: Product[]) => Product[])) =>
+    commitSynced(ERP_COLLECTIONS.products, productsRef, setProducts, u);
+  const updateClients = (u: Client[] | ((p: Client[]) => Client[])) =>
+    commitSynced(ERP_COLLECTIONS.clients, clientsRef, setClients, u);
+  const updateSuppliers = (u: Supplier[] | ((p: Supplier[]) => Supplier[])) =>
+    commitSynced(ERP_COLLECTIONS.suppliers, suppliersRef, setSuppliers, u);
+  const updateInvoices = (u: Invoice[] | ((p: Invoice[]) => Invoice[])) =>
+    commitSynced(ERP_COLLECTIONS.invoices, invoicesRef, setInvoices, u);
+  const updateDailySales = (u: DailySale[] | ((p: DailySale[]) => DailySale[])) =>
+    commitSynced(ERP_COLLECTIONS.dailySales, dailySalesRef, setDailySales, u);
+  const updateExpenses = (u: ExpenseRecord[] | ((p: ExpenseRecord[]) => ExpenseRecord[])) =>
+    commitSynced(ERP_COLLECTIONS.expenses, expensesRef, setExpenses, u);
+  const updateChecks = (u: CheckRecord[] | ((p: CheckRecord[]) => CheckRecord[])) =>
+    commitSynced(ERP_COLLECTIONS.checks, checksRef, setChecks, u);
+  const updatePayrolls = (u: TechnicianPayroll[] | ((p: TechnicianPayroll[]) => TechnicianPayroll[])) =>
+    commitSynced(ERP_COLLECTIONS.payrolls, payrollsRef, setPayrolls, u);
+  const updateTickets = (u: MaintenanceTicket[] | ((p: MaintenanceTicket[]) => MaintenanceTicket[])) =>
+    commitSynced(ERP_COLLECTIONS.tickets, ticketsRef, setTickets, u);
+  const updateSolarSystems = (u: SolarSystemPackage[] | ((p: SolarSystemPackage[]) => SolarSystemPackage[])) =>
+    commitSynced(ERP_COLLECTIONS.solarSystems, solarSystemsRef, setSolarSystems, u);
+  const updateCurrencies = (u: Currency[] | ((p: Currency[]) => Currency[])) =>
+    commitSynced(ERP_COLLECTIONS.currencies, currenciesRef, setCurrencies, u, (c) => c.code);
+  const updatePartners = (u: Partner[] | ((p: Partner[]) => Partner[])) =>
+    commitSynced(ERP_COLLECTIONS.partners, partnersRef, setPartners, u);
+  const updatePartnerMovements = (u: PartnerMovement[] | ((p: PartnerMovement[]) => PartnerMovement[])) =>
+    commitSynced(ERP_COLLECTIONS.partnerMovements, partnerMovementsRef, setPartnerMovements, u);
+  const updateJournalEntries = (u: JournalEntry[] | ((p: JournalEntry[]) => JournalEntry[])) =>
+    commitSynced(ERP_COLLECTIONS.journalEntries, journalEntriesRef, setJournalEntries, u);
+  const updateContractCatalog = (
+    u: ContractEquipmentItem[] | ((p: ContractEquipmentItem[]) => ContractEquipmentItem[])
+  ) => commitSynced(ERP_COLLECTIONS.contractCatalog, contractCatalogRef, setContractCatalog, u);
+  const updateSavedContracts = (u: SavedContract[] | ((p: SavedContract[]) => SavedContract[])) =>
+    commitSynced(ERP_COLLECTIONS.savedContracts, savedContractsRef, setSavedContracts, u);
+  const updateDailyGoals = (u: DailyGoal[] | ((p: DailyGoal[]) => DailyGoal[])) =>
+    commitSynced(ERP_COLLECTIONS.dailyGoals, dailyGoalsRef, setDailyGoals, u);
+  const updateContractAttachments = (
+    u: ContractAttachment[] | ((p: ContractAttachment[]) => ContractAttachment[])
+  ) => commitSynced(ERP_COLLECTIONS.contractAttachments, contractAttachmentsRef, setContractAttachments, u);
+  const updateQuotations = (u: SavedQuotation[] | ((p: SavedQuotation[]) => SavedQuotation[])) =>
+    commitSynced(ERP_COLLECTIONS.quotations, quotationsRef, setQuotations, u);
+  const updateWizardTemplates = (
+    u: ContractWizardTemplate[] | ((p: ContractWizardTemplate[]) => ContractWizardTemplate[])
+  ) => commitSynced(ERP_COLLECTIONS.wizardTemplates, wizardTemplatesRef, setWizardTemplates, u);
 
   const suppliersDirectory = useMemo<ContractSupplierDirectoryItem[]>(() => {
     const base =
@@ -403,259 +785,16 @@ function AppContent() {
       | ContractSupplierDirectoryItem[]
       | ((prev: ContractSupplierDirectoryItem[]) => ContractSupplierDirectoryItem[])
   ) => {
+    if (!canAccessSettings) return;
     const nextDir = typeof updater === 'function' ? updater(suppliersDirectory) : updater;
     updateSettings({ suppliersDirectory: nextDir });
-  };
-
-  const syncUpsert = (col: ErpCollectionName, item: Record<string, any>) => {
-    if (canSyncCloud && profile?.workspaceId) {
-      void upsertErpDoc(col, profile.workspaceId, item).catch((err) => {
-        setCloudSyncError(formatFirestoreErrorAr(err));
-      });
-    }
-  };
-
-  const syncDelete = (col: ErpCollectionName, id: string) => {
-    if (canSyncCloud && profile?.workspaceId) {
-      void deleteErpDoc(col, id).catch((err) => {
-        setCloudSyncError(formatFirestoreErrorAr(err));
-      });
-    }
-  };
-
-  const clearLegacyBrowserStorage = () => {
-    try {
-      const keysToRemove: string[] = [];
-      for (let i = 0; i < window.localStorage.length; i++) {
-        const key = window.localStorage.key(i);
-        if (key && key.startsWith('rawafid_')) {
-          keysToRemove.push(key);
-        }
-      }
-      keysToRemove.forEach((k) => window.localStorage.removeItem(k));
-      const ssKeys: string[] = [];
-      for (let i = 0; i < window.sessionStorage.length; i++) {
-        const key = window.sessionStorage.key(i);
-        if (key && key.startsWith('rawafid_')) {
-          ssKeys.push(key);
-        }
-      }
-      ssKeys.forEach((k) => window.sessionStorage.removeItem(k));
-    } catch {
-      // Ignore storage access restrictions
-    }
-  };
-
-  const readLegacyJson = <T,>(key: string): T | null => {
-    try {
-      const raw = window.localStorage.getItem(key);
-      return raw ? (JSON.parse(raw) as T) : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const migrateLegacyLocalStorageToCloud = async (
-    seedMissingDefaults = false
-  ): Promise<{ uploadedCount: number }> => {
-    if (!canSyncCloud || !profile?.workspaceId) {
-      return { uploadedCount: 0 };
-    }
-    const wsId = profile.workspaceId;
-    let uploadedCount = 0;
-
-    const legacyProjects = readLegacyJson<Project[]>('rawafid_projects');
-    const legacyProducts = readLegacyJson<Product[]>('rawafid_products');
-    const legacyClients = readLegacyJson<Client[]>('rawafid_clients');
-    const legacySuppliers = readLegacyJson<Supplier[]>('rawafid_suppliers');
-    const legacyInvoices = readLegacyJson<Invoice[]>('rawafid_invoices');
-    const legacyDailySales = readLegacyJson<DailySale[]>('rawafid_daily_sales');
-    const legacyExpenses = readLegacyJson<ExpenseRecord[]>('rawafid_expenses');
-    const legacyChecks = readLegacyJson<CheckRecord[]>('rawafid_checks');
-    const legacyPayrolls = readLegacyJson<TechnicianPayroll[]>('rawafid_payrolls');
-    const legacyTickets = readLegacyJson<MaintenanceTicket[]>('rawafid_tickets');
-    const legacySolar = readLegacyJson<SolarSystemPackage[]>('rawafid_solar_systems');
-    const legacyCurrencies = readLegacyJson<Currency[]>('rawafid_currencies');
-    const legacyPartners = readLegacyJson<Partner[]>('rawafid_partners');
-    const legacyMovements = readLegacyJson<PartnerMovement[]>('rawafid_partner_movements_v1');
-    const legacyJournals = readLegacyJson<JournalEntry[]>('rawafid_journal');
-    const legacyContracts = readLegacyJson<SavedContract[]>('rawafid_saved_contracts_v1');
-    const legacyCatalog = readLegacyJson<ContractEquipmentItem[]>('rawafid_catalog_v3');
-    const legacyAttachments = readLegacyJson<ContractAttachment[]>('rawafid_contract_attachments_v1');
-    const legacyGoals = readLegacyJson<DailyGoal[]>('rawafid_daily_goals_v1');
-    const legacyQuotations = readLegacyJson<SavedQuotation[]>('rawafid_quotations_v1');
-    const legacyTemplates = readLegacyJson<ContractWizardTemplate[]>('rawafid_wizard_templates_v1');
-    const legacySettings = readLegacyJson<Partial<typeof settings>>('rawafid_app_settings_v1');
-    const legacyTheme = (() => {
-      try {
-        return window.localStorage.getItem('rawafid_theme');
-      } catch {
-        return null;
-      }
-    })();
-    const legacyLogo = (() => {
-      try {
-        return window.localStorage.getItem('rawafid_logo_v1');
-      } catch {
-        return null;
-      }
-    })();
-    const legacyDir = readLegacyJson<ContractSupplierDirectoryItem[]>('rawafid_suppliers_v1');
-    const legacyWaTemplates = readLegacyJson<any[]>('rawafid_wa_custom_templates_v1');
-    const legacyAlertDays = readLegacyJson<number>('rawafid_contract_alert_window_v1');
-    const legacyWaSchedule = readLegacyJson<any>('rawafid_wa_schedule_config_v1');
-    const legacyWaLogs = readLegacyJson<any>('rawafid_wa_reminder_logs_v1');
-    const legacyReadAlerts = readLegacyJson<string[]>('rawafid_read_notifications');
-    const legacyDismissedAlerts = readLegacyJson<string[]>('rawafid_dismissed_notifications');
-
-    const pushIfAny = async (col: ErpCollectionName, list: Record<string, any>[] | null) => {
-      if (Array.isArray(list) && list.length > 0) {
-        uploadedCount += await pushCollectionDataset(col, wsId, list);
-      }
-    };
-
-    const seedProductIds = new Set(initialProducts.map((p) => p.id));
-    const seedSupplierIds = new Set(initialSuppliers.map((s) => s.id));
-    const seedSolarIds = new Set(initialSolarSystems.map((s) => s.id));
-    const seedCurrencyCodes = new Set(initialCurrencies.map((c) => c.code));
-    const seedPartnerIds = new Set(initialPartners.map((p) => p.id));
-    const seedCatalogIds = new Set(DEFAULT_CONTRACT_CATALOG.map((c) => c.id));
-
-    await pushIfAny('projects', legacyProjects);
-    if (Array.isArray(legacyProducts) && legacyProducts.length > 0) {
-      const itemsToPush = seedMissingDefaults
-        ? migrateInitialProducts(legacyProducts)
-        : legacyProducts.filter((p) => !seedProductIds.has(p.id));
-      await pushIfAny('products', itemsToPush);
-    } else if (seedMissingDefaults) {
-      await pushIfAny('products', initialProducts);
-    }
-
-    await pushIfAny('clients', legacyClients);
-
-    if (Array.isArray(legacySuppliers) && legacySuppliers.length > 0) {
-      const itemsToPush = seedMissingDefaults
-        ? legacySuppliers
-        : legacySuppliers.filter((s) => !seedSupplierIds.has(s.id));
-      await pushIfAny('suppliers', itemsToPush);
-    } else if (seedMissingDefaults) {
-      await pushIfAny('suppliers', initialSuppliers);
-    }
-
-    await pushIfAny('invoices', legacyInvoices);
-    await pushIfAny('dailySales', legacyDailySales);
-    await pushIfAny('expenses', legacyExpenses);
-    await pushIfAny('checks', legacyChecks);
-    await pushIfAny('payrolls', legacyPayrolls);
-    await pushIfAny('tickets', legacyTickets);
-
-    if (Array.isArray(legacySolar) && legacySolar.length > 0) {
-      await pushIfAny('solarSystems', seedMissingDefaults ? legacySolar : legacySolar.filter((s) => !seedSolarIds.has(s.id)));
-    } else if (seedMissingDefaults) {
-      await pushIfAny('solarSystems', initialSolarSystems);
-    }
-
-    if (Array.isArray(legacyCurrencies) && legacyCurrencies.length > 0) {
-      const mapped = (seedMissingDefaults ? legacyCurrencies : legacyCurrencies.filter((c) => !seedCurrencyCodes.has(c.code))).map(
-        (c) => ({ ...c, id: c.code })
-      );
-      await pushIfAny('currencies', mapped);
-    } else if (seedMissingDefaults) {
-      await pushIfAny('currencies', initialCurrencies.map((c) => ({ ...c, id: c.code })));
-    }
-
-    if (Array.isArray(legacyPartners) && legacyPartners.length > 0) {
-      await pushIfAny('partners', seedMissingDefaults ? legacyPartners : legacyPartners.filter((p) => !seedPartnerIds.has(p.id)));
-    } else if (seedMissingDefaults) {
-      await pushIfAny('partners', initialPartners);
-    }
-
-    await pushIfAny('partnerMovements', legacyMovements);
-    await pushIfAny('journalEntries', legacyJournals);
-    await pushIfAny('savedContracts', legacyContracts);
-
-    if (Array.isArray(legacyCatalog) && legacyCatalog.length > 0) {
-      await pushIfAny('contractCatalog', seedMissingDefaults ? legacyCatalog : legacyCatalog.filter((c) => !seedCatalogIds.has(c.id)));
-    } else if (seedMissingDefaults) {
-      await pushIfAny('contractCatalog', DEFAULT_CONTRACT_CATALOG);
-    }
-
-    await pushIfAny('contractAttachments', legacyAttachments);
-    await pushIfAny('dailyGoals', legacyGoals);
-    await pushIfAny('quotations', legacyQuotations);
-    await pushIfAny('wizardTemplates', legacyTemplates);
-
-    const hasLegacySettingsPatch = Boolean(
-      legacySettings ||
-        legacyTheme ||
-        legacyLogo ||
-        legacyDir ||
-        legacyWaTemplates ||
-        legacyAlertDays ||
-        legacyWaSchedule ||
-        legacyWaLogs ||
-        legacyReadAlerts ||
-        legacyDismissedAlerts
-    );
-
-    if (seedMissingDefaults || hasLegacySettingsPatch) {
-      const mergedSettings = {
-        ...DEFAULT_APP_SETTINGS,
-        ...settings,
-        ...(legacySettings || {}),
-        ...(legacyTheme ? { theme: legacyTheme } : {}),
-        ...(legacyLogo && legacyLogo.length <= 190000 ? { logoDataUrl: legacyLogo } : {}),
-        ...(Array.isArray(legacyDir) && legacyDir.length > 0 ? { suppliersDirectory: legacyDir } : {}),
-        ...(Array.isArray(legacyWaTemplates) && legacyWaTemplates.length > 0 ? { customWaTemplates: legacyWaTemplates } : {}),
-        ...(typeof legacyAlertDays === 'number' && legacyAlertDays > 0 ? { expiryAlertWindowDays: legacyAlertDays } : {}),
-        ...(legacyWaSchedule ? { waScheduleConfig: legacyWaSchedule } : {}),
-        ...(legacyWaLogs ? { waReminderLogs: legacyWaLogs } : {}),
-        ...(Array.isArray(legacyReadAlerts) ? { readAlertIds: legacyReadAlerts.slice(-500) } : {}),
-        ...(Array.isArray(legacyDismissedAlerts) ? { dismissedAlertIds: legacyDismissedAlerts.slice(-500) } : {}),
-      };
-      await saveWorkspaceSettings(wsId, mergedSettings);
-      uploadedCount += 1;
-    }
-
-    clearLegacyBrowserStorage();
-    return { uploadedCount };
-  };
-
-  const refreshPendingWritesCount = async (targetUid?: string) => {
-    const uid = targetUid || profile?.uid;
-    if (!uid) {
-      setPendingWritesCount(0);
-      return;
-    }
-    try {
-      const pending = await listPendingFirestoreWrites(uid);
-      setPendingWritesCount(pending.length);
-    } catch {
-      // Ignore IndexedDB unavailability
-    }
-  };
-
-  const handleRetryPendingWrites = async () => {
-    if (!canSyncCloud || !profile?.uid) {
-      return { attempted: 0, succeeded: 0, failed: 0, remaining: 0 };
-    }
-    setIsRetryingPendingWrites(true);
-    try {
-      const result = await retryPendingFirestoreWrites(profile.uid);
-      setPendingWritesCount(result.remaining);
-      if (result.remaining === 0) {
-        setCloudSyncError(null);
-      }
-      return result;
-    } finally {
-      setIsRetryingPendingWrites(false);
-    }
   };
 
   const handleRestoreBackupSnapshot = async (
     snapshot: Record<string, any>,
     options?: { mode?: 'merge' | 'replace' }
   ): Promise<void> => {
+    if (!canEditRecords) return;
     const mode = options?.mode ?? 'merge';
 
     const parseSnapField = <T,>(directKey: string, legacyKey: string): T | null => {
@@ -674,9 +813,9 @@ function AppContent() {
       currentList: T[],
       incomingList: T[] | null,
       keySelector: (item: T) => string = (item) => String(item.id || '')
-    ): { merged: T[] | null; toPush: T[] } => {
-      if (!incomingList) return { merged: null, toPush: [] };
-      if (mode === 'replace') return { merged: incomingList, toPush: incomingList };
+    ): T[] | null => {
+      if (!incomingList) return null;
+      if (mode === 'replace') return incomingList;
 
       const byKey = new Map<string, T>();
       currentList.forEach((item) => {
@@ -684,34 +823,26 @@ function AppContent() {
         if (key) byKey.set(key, item);
       });
 
-      const addedOrNewer: T[] = [];
       const extraWithoutKey: T[] = [];
-
       incomingList.forEach((item) => {
         const key = keySelector(item);
         if (!key) {
           extraWithoutKey.push(item);
-          addedOrNewer.push(item);
           return;
         }
         const existing = byKey.get(key);
         if (!existing) {
           byKey.set(key, item);
-          addedOrNewer.push(item);
         } else {
           const existingTs = String(existing.updatedAt || existing.uploadedAt || '');
           const incomingTs = String(item.updatedAt || item.uploadedAt || '');
           if (incomingTs && (!existingTs || incomingTs > existingTs)) {
             byKey.set(key, item);
-            addedOrNewer.push(item);
           }
         }
       });
 
-      return {
-        merged: [...Array.from(byKey.values()), ...extraWithoutKey],
-        toPush: addedOrNewer,
-      };
+      return [...Array.from(byKey.values()), ...extraWithoutKey];
     };
 
     const mProjects = mergeCollections(projects, parseSnapField<Project[]>('projects', 'rawafid_projects'));
@@ -741,319 +872,98 @@ function AppContent() {
     const mTemplates = mergeCollections(wizardTemplates, parseSnapField<ContractWizardTemplate[]>('wizardTemplates', 'rawafid_wizard_templates_v1'));
     const nextDir = parseSnapField<ContractSupplierDirectoryItem[]>('suppliersDirectory', 'rawafid_suppliers_v1');
 
-    if (mProjects.merged) setProjects(mProjects.merged);
-    if (mClients.merged) setClients(mClients.merged);
-    if (mSuppliers.merged) setSuppliers(mSuppliers.merged);
-    if (mJournals.merged) setJournalEntries(mJournals.merged);
-    if (mProducts.merged) setProducts(mProducts.merged);
-    if (mInvoices.merged) setInvoices(mInvoices.merged);
-    if (mDailySales.merged) setDailySales(mDailySales.merged);
-    if (mExpenses.merged) setExpenses(mExpenses.merged);
-    if (mChecks.merged) setChecks(mChecks.merged);
-    if (mPayrolls.merged) setPayrolls(mPayrolls.merged);
-    if (mTickets.merged) setTickets(mTickets.merged);
-    if (mSolar.merged) setSolarSystems(mSolar.merged);
-    if (mCurrencies.merged) setCurrencies(mCurrencies.merged);
-    if (mPartners.merged) setPartners(mPartners.merged);
-    if (mMovements.merged) setPartnerMovements(mMovements.merged);
-    if (mContracts.merged) setSavedContracts(mContracts.merged);
-    if (mCatalog.merged) setContractCatalog(mCatalog.merged);
-    if (mAttachments.merged) setContractAttachments(mAttachments.merged);
-    if (mGoals.merged) setDailyGoals(mGoals.merged);
-    if (mQuotations.merged) setQuotations(mQuotations.merged);
-    if (mTemplates.merged) setWizardTemplates(mTemplates.merged);
+    if (mProjects) updateProjects(mProjects);
+    if (mClients) updateClients(mClients);
+    if (mSuppliers) updateSuppliers(mSuppliers);
+    if (mJournals) updateJournalEntries(mJournals);
+    if (mProducts) updateProducts(mProducts);
+    if (mInvoices) updateInvoices(mInvoices);
+    if (mDailySales) updateDailySales(mDailySales);
+    if (mExpenses) updateExpenses(mExpenses);
+    if (mChecks) updateChecks(mChecks);
+    if (mPayrolls) updatePayrolls(mPayrolls);
+    if (mTickets) updateTickets(mTickets);
+    if (mSolar) updateSolarSystems(mSolar);
+    if (mCurrencies) updateCurrencies(mCurrencies);
+    if (mPartners) updatePartners(mPartners);
+    if (mMovements) updatePartnerMovements(mMovements);
+    if (mContracts) updateSavedContracts(mContracts);
+    if (mCatalog) updateContractCatalog(mCatalog);
+    if (mAttachments) updateContractAttachments(mAttachments);
+    if (mGoals) updateDailyGoals(mGoals);
+    if (mQuotations) updateQuotations(mQuotations);
+    if (mTemplates) updateWizardTemplates(mTemplates);
 
-    const incomingSettingsPatch: Partial<typeof settings> = {
-      ...(snapshot.settings && typeof snapshot.settings === 'object' ? snapshot.settings : {}),
-      ...(nextDir ? { suppliersDirectory: nextDir } : {}),
-    };
-    const settingsPatch: Partial<typeof settings> =
-      mode === 'replace'
-        ? incomingSettingsPatch
-        : {
-            ...incomingSettingsPatch,
-            // In merge mode keep current company branding/settings intact unless missing
-            companyNameAr: settings.companyNameAr || incomingSettingsPatch.companyNameAr,
-            logoDataUrl: settings.logoDataUrl || incomingSettingsPatch.logoDataUrl,
-            suppliersDirectory:
-              settings.suppliersDirectory && settings.suppliersDirectory.length > 0
-                ? settings.suppliersDirectory
-                : incomingSettingsPatch.suppliersDirectory,
-          };
-    if (Object.keys(settingsPatch).length > 0) {
-      updateSettings(settingsPatch);
-    }
-
-    if (canSyncCloud && profile?.workspaceId) {
-      const wsId = profile.workspaceId;
-      try {
-        if (mProjects.toPush.length > 0) await pushCollectionDataset('projects', wsId, mProjects.toPush);
-        if (mClients.toPush.length > 0) await pushCollectionDataset('clients', wsId, mClients.toPush);
-        if (mSuppliers.toPush.length > 0) await pushCollectionDataset('suppliers', wsId, mSuppliers.toPush);
-        if (mJournals.toPush.length > 0) await pushCollectionDataset('journalEntries', wsId, mJournals.toPush);
-        if (mProducts.toPush.length > 0) await pushCollectionDataset('products', wsId, mProducts.toPush);
-        if (mInvoices.toPush.length > 0) await pushCollectionDataset('invoices', wsId, mInvoices.toPush);
-        if (mDailySales.toPush.length > 0) await pushCollectionDataset('dailySales', wsId, mDailySales.toPush);
-        if (mExpenses.toPush.length > 0) await pushCollectionDataset('expenses', wsId, mExpenses.toPush);
-        if (mChecks.toPush.length > 0) await pushCollectionDataset('checks', wsId, mChecks.toPush);
-        if (mPayrolls.toPush.length > 0) await pushCollectionDataset('payrolls', wsId, mPayrolls.toPush);
-        if (mTickets.toPush.length > 0) await pushCollectionDataset('tickets', wsId, mTickets.toPush);
-        if (mSolar.toPush.length > 0) await pushCollectionDataset('solarSystems', wsId, mSolar.toPush);
-        if (mCurrencies.toPush.length > 0) {
-          await pushCollectionDataset(
-            'currencies',
-            wsId,
-            mCurrencies.toPush.map((c) => ({ ...c, id: c.code }))
-          );
-        }
-        if (mPartners.toPush.length > 0) await pushCollectionDataset('partners', wsId, mPartners.toPush);
-        if (mMovements.toPush.length > 0) await pushCollectionDataset('partnerMovements', wsId, mMovements.toPush);
-        if (mContracts.toPush.length > 0) await pushCollectionDataset('savedContracts', wsId, mContracts.toPush);
-        if (mCatalog.toPush.length > 0) await pushCollectionDataset('contractCatalog', wsId, mCatalog.toPush);
-        if (mAttachments.toPush.length > 0) await pushCollectionDataset('contractAttachments', wsId, mAttachments.toPush);
-        if (mGoals.toPush.length > 0) await pushCollectionDataset('dailyGoals', wsId, mGoals.toPush);
-        if (mQuotations.toPush.length > 0) await pushCollectionDataset('quotations', wsId, mQuotations.toPush);
-        if (mTemplates.toPush.length > 0) await pushCollectionDataset('wizardTemplates', wsId, mTemplates.toPush);
-        if (Object.keys(settingsPatch).length > 0) {
-          await saveWorkspaceSettings(wsId, { ...settings, ...settingsPatch });
-        }
-      } catch (err) {
-        setCloudSyncError(formatFirestoreErrorAr(err));
-        throw err;
+    if (canAccessSettings) {
+      const incomingSettingsPatch: Partial<typeof settings> = {
+        ...(snapshot.settings && typeof snapshot.settings === 'object' ? snapshot.settings : {}),
+        ...(nextDir ? { suppliersDirectory: nextDir } : {}),
+      };
+      const settingsPatch: Partial<typeof settings> =
+        mode === 'replace'
+          ? incomingSettingsPatch
+          : {
+              ...incomingSettingsPatch,
+              companyNameAr: settings.companyNameAr || incomingSettingsPatch.companyNameAr,
+              logoDataUrl: settings.logoDataUrl || incomingSettingsPatch.logoDataUrl,
+              suppliersDirectory:
+                settings.suppliersDirectory && settings.suppliersDirectory.length > 0
+                  ? settings.suppliersDirectory
+                  : incomingSettingsPatch.suppliersDirectory,
+            };
+      if (Object.keys(settingsPatch).length > 0) {
+        updateSettings(settingsPatch);
       }
     }
   };
 
   const handleSaveContract = (saved: SavedContract) => {
-    setSavedContracts((prev) => {
+    updateSavedContracts((prev) => {
       const next = [saved, ...prev.filter((x) => x.id !== saved.id)];
       return next.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     });
-    syncUpsert('savedContracts', saved);
   };
 
   const handleDeleteSavedContract = (id: string) => {
-    setSavedContracts((prev) => prev.filter((x) => x.id !== id));
-    syncDelete('savedContracts', id);
+    updateSavedContracts((prev) => prev.filter((x) => x.id !== id));
   };
 
   const handleAddContractAttachment = (att: ContractAttachment) => {
-    setContractAttachments((prev) => [att, ...prev.filter((x) => x.id !== att.id)]);
-    syncUpsert('contractAttachments', att);
+    updateContractAttachments((prev) => [att, ...prev.filter((x) => x.id !== att.id)]);
   };
 
   const handleDeleteContractAttachment = (id: string) => {
-    setContractAttachments((prev) => prev.filter((x) => x.id !== id));
-    syncDelete('contractAttachments', id);
+    updateContractAttachments((prev) => prev.filter((x) => x.id !== id));
   };
 
   const handleSaveQuotation = (q: SavedQuotation) => {
-    setQuotations((prev) => {
+    updateQuotations((prev) => {
       const idx = prev.findIndex((x) => x.id === q.id);
       const next = idx >= 0 ? prev.map((x) => (x.id === q.id ? q : x)) : [q, ...prev];
       return [...next].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     });
-    syncUpsert('quotations', q);
   };
 
   const handleDeleteQuotation = (id: string) => {
-    setQuotations((prev) => prev.filter((x) => x.id !== id));
-    syncDelete('quotations', id);
+    updateQuotations((prev) => prev.filter((x) => x.id !== id));
   };
 
   const handleSaveWizardTemplate = (tpl: ContractWizardTemplate) => {
-    setWizardTemplates((prev) => [tpl, ...prev.filter((x) => x.id !== tpl.id)]);
-    syncUpsert('wizardTemplates', tpl);
+    updateWizardTemplates((prev) => [tpl, ...prev.filter((x) => x.id !== tpl.id)]);
   };
 
   const handleDeleteWizardTemplate = (id: string) => {
-    setWizardTemplates((prev) => prev.filter((x) => x.id !== id));
-    syncDelete('wizardTemplates', id);
+    updateWizardTemplates((prev) => prev.filter((x) => x.id !== id));
   };
 
-  // Real-Time Firestore Workspace Subscriptions + One-Time Legacy Migration & Safe First-Time Seeding
+  // Silent Zero-PII Public Website Projection Sync (only Editor/Admin/Super Admin can publish)
   useEffect(() => {
-    if (!canSyncCloud || !profile?.workspaceId) return;
-    const wsId = profile.workspaceId;
-    let active = true;
-    setIsCloudHydrating(true);
-    setCloudSyncError(null);
-
-    const onSubError = (err: unknown) => {
-      if (!active) return;
-      setCloudSyncError(formatFirestoreErrorAr(err));
-    };
-
-    const bootstrapWorkspace = async () => {
-      try {
-        const [isInitialized, hasProducts] = await Promise.all([
-          checkWorkspaceInitialized(wsId),
-          checkWorkspaceHasData(wsId),
-        ]);
-        if (!active) return;
-        const seedKey = `${profile.uid}:${wsId}`;
-        if (seededWorkspaceRef.current !== seedKey) {
-          seededWorkspaceRef.current = seedKey;
-          const shouldSeedDefaults = !isInitialized && !hasProducts;
-          await migrateLegacyLocalStorageToCloud(shouldSeedDefaults);
-        } else {
-          clearLegacyBrowserStorage();
-        }
-      } catch (err) {
-        if (active) {
-          setCloudSyncError(formatFirestoreErrorAr(err));
-        }
-      } finally {
-        if (active) {
-          setIsCloudHydrating(false);
-        }
-      }
-    };
-    void bootstrapWorkspace();
-
-    const upgradedSeedIds = new Set<string>();
-
-    const unsubscribers = [
-      subscribeWorkspaceCollection<Project>('projects', wsId, (items) => active && setProjects(items), onSubError),
-      subscribeWorkspaceCollection<Product>(
-        'products',
-        wsId,
-        (items) => {
-          if (!active) return;
-          const seedById = new Map(initialProducts.map((sp) => [sp.id, sp]));
-          const pendingSeedUpgrades: Product[] = [];
-          const normalized = items.map((p) => {
-            const seed = seedById.get(p.id);
-            const hasSvgOrEmpty = !p.imageUrl || isSvgFallbackImage(p.imageUrl);
-            const upgradedUrl = hasSvgOrEmpty
-              ? seed?.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name)
-              : p.imageUrl;
-            const nextProd = {
-              ...p,
-              imageUrl: upgradedUrl,
-            };
-            if (
-              hasSvgOrEmpty &&
-              seed?.imageUrl &&
-              !isSvgFallbackImage(seed.imageUrl) &&
-              !upgradedSeedIds.has(p.id)
-            ) {
-              upgradedSeedIds.add(p.id);
-              pendingSeedUpgrades.push(nextProd);
-            }
-            return nextProd;
-          });
-          setProducts(normalized);
-          if (pendingSeedUpgrades.length > 0) {
-            pendingSeedUpgrades.forEach((prod) => {
-              void upsertErpDoc('products', wsId, prod).catch(() => {});
-            });
-          }
-        },
-        onSubError
-      ),
-      subscribeWorkspaceCollection<Client>('clients', wsId, (items) => active && setClients(items), onSubError),
-      subscribeWorkspaceCollection<Supplier>('suppliers', wsId, (items) => active && setSuppliers(items), onSubError),
-      subscribeWorkspaceCollection<Invoice>('invoices', wsId, (items) => active && setInvoices(items), onSubError),
-      subscribeWorkspaceCollection<DailySale>('dailySales', wsId, (items) => active && setDailySales(items), onSubError),
-      subscribeWorkspaceCollection<ExpenseRecord>('expenses', wsId, (items) => active && setExpenses(items), onSubError),
-      subscribeWorkspaceCollection<CheckRecord>('checks', wsId, (items) => active && setChecks(items), onSubError),
-      subscribeWorkspaceCollection<TechnicianPayroll>('payrolls', wsId, (items) => active && setPayrolls(items), onSubError),
-      subscribeWorkspaceCollection<MaintenanceTicket>('tickets', wsId, (items) => active && setTickets(items), onSubError),
-      subscribeWorkspaceCollection<SolarSystemPackage>('solarSystems', wsId, (items) => active && setSolarSystems(items), onSubError),
-      subscribeWorkspaceCollection<Currency>('currencies', wsId, (items) => {
-        if (!active) return;
-        setCurrencies(items.length > 0 ? items : initialCurrencies);
-      }, onSubError),
-      subscribeWorkspaceCollection<Partner>('partners', wsId, (items) => {
-        if (!active) return;
-        setPartners(normalizePartnerConsistency(items));
-      }, onSubError),
-      subscribeWorkspaceCollection<PartnerMovement>('partnerMovements', wsId, (items) => active && setPartnerMovements(items), onSubError),
-      subscribeWorkspaceCollection<JournalEntry>('journalEntries', wsId, (items) => active && setJournalEntries(items), onSubError),
-      subscribeWorkspaceCollection<ContractEquipmentItem>('contractCatalog', wsId, (items) => active && setContractCatalog(items), onSubError),
-      subscribeWorkspaceCollection<SavedContract>(
-        'savedContracts',
-        wsId,
-        (items) => {
-          if (!active) return;
-          setSavedContracts([...items].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')));
-        },
-        onSubError
-      ),
-      subscribeWorkspaceCollection<ContractAttachment>(
-        'contractAttachments',
-        wsId,
-        (items) => {
-          if (!active) return;
-          setContractAttachments([...items].sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || '')));
-        },
-        onSubError
-      ),
-      subscribeWorkspaceCollection<DailyGoal>('dailyGoals', wsId, (items) => active && setDailyGoals(items), onSubError),
-      subscribeWorkspaceCollection<SavedQuotation>(
-        'quotations',
-        wsId,
-        (items) => {
-          if (!active) return;
-          setQuotations([...items].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')));
-        },
-        onSubError
-      ),
-      subscribeWorkspaceCollection<ContractWizardTemplate>('wizardTemplates', wsId, (items) => active && setWizardTemplates(items), onSubError),
-    ];
-
-    return () => {
-      active = false;
-      unsubscribers.forEach((unsub) => unsub());
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canSyncCloud, profile?.workspaceId, profile?.uid]);
-
-  // Auto-flush any locally queued Firestore writes on sign-in, queue update, or reconnect
-  useEffect(() => {
-    if (!canSyncCloud || !profile?.uid) {
-      setPendingWritesCount(0);
-      return;
-    }
-    const uid = profile.uid;
-    void refreshPendingWritesCount(uid);
-    void retryPendingFirestoreWrites(uid)
-      .then((res) => {
-        setPendingWritesCount(res.remaining);
-      })
-      .catch(() => {});
-
-    const onPendingChanged = () => {
-      void refreshPendingWritesCount(uid);
-    };
-    const onOnline = () => {
-      void retryPendingFirestoreWrites(uid)
-        .then((res) => {
-          setPendingWritesCount(res.remaining);
-          if (res.remaining === 0) setCloudSyncError(null);
-        })
-        .catch(() => {});
-    };
-
-    window.addEventListener(PENDING_FIRESTORE_WRITES_EVENT, onPendingChanged);
-    window.addEventListener('online', onOnline);
-    return () => {
-      window.removeEventListener(PENDING_FIRESTORE_WRITES_EVENT, onPendingChanged);
-      window.removeEventListener('online', onOnline);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canSyncCloud, profile?.uid]);
-
-  // Silent Zero-PII Public Website Projection Sync (any admin dashboard edit auto-updates public site)
-  useEffect(() => {
-    if (!isAuthorizedMember || !canSyncCloud || isCloudHydrating) return;
-    if (profile?.workspaceId !== SHARED_WORKSPACE_ID) return;
+    if (!isAuthorizedTeamMember || !canEditRecords) return;
     if (products.length === 0 && solarSystems.length === 0 && projects.length === 0) return;
 
     const timer = window.setTimeout(() => {
       const snapshot = buildPublicShowcaseSnapshot({
-        workspaceId: SHARED_WORKSPACE_ID,
+        workspaceId: WORKSPACE_ID,
         settings,
         products,
         solarSystems,
@@ -1063,16 +973,7 @@ function AppContent() {
     }, 900);
 
     return () => window.clearTimeout(timer);
-  }, [
-    isAuthorizedMember,
-    canSyncCloud,
-    isCloudHydrating,
-    profile?.workspaceId,
-    settings,
-    products,
-    solarSystems,
-    projects,
-  ]);
+  }, [isAuthorizedTeamMember, canEditRecords, settings, products, solarSystems, projects]);
 
   // Helper: Deduct project BOM materials from warehouse stock & post COGS journal entry
   const applyProjectStockDeduction = (
@@ -1136,12 +1037,10 @@ function AppContent() {
         newProj.startDate
       );
       if (changedProducts.length > 0) {
-        setProducts(nextProducts);
-        changedProducts.forEach((p) => syncUpsert('products', p));
+        updateProducts(nextProducts);
       }
       if (cogsJournal) {
-        setJournalEntries((prev) => [cogsJournal, ...prev]);
-        syncUpsert('journalEntries', cogsJournal);
+        updateJournalEntries((prev) => [cogsJournal, ...prev]);
       }
       finalProj = {
         ...newProj,
@@ -1150,8 +1049,7 @@ function AppContent() {
       };
     }
 
-    setProjects((prev) => [finalProj, ...prev]);
-    syncUpsert('projects', finalProj);
+    updateProjects((prev) => [finalProj, ...prev]);
   };
 
   const handleUpdateProjectStatus = (projId: string, status: ProjectStatus) => {
@@ -1168,12 +1066,10 @@ function AppContent() {
         todayIso
       );
       if (changedProducts.length > 0) {
-        setProducts(nextProducts);
-        changedProducts.forEach((p) => syncUpsert('products', p));
+        updateProducts(nextProducts);
       }
       if (cogsJournal) {
-        setJournalEntries((prev) => [cogsJournal, ...prev]);
-        syncUpsert('journalEntries', cogsJournal);
+        updateJournalEntries((prev) => [cogsJournal, ...prev]);
       }
       updatedProj = {
         ...updatedProj,
@@ -1182,18 +1078,15 @@ function AppContent() {
       };
     }
 
-    setProjects((prev) => prev.map((p) => (p.id === projId ? updatedProj : p)));
-    syncUpsert('projects', updatedProj);
+    updateProjects((prev) => prev.map((p) => (p.id === projId ? updatedProj : p)));
   };
 
   const handleUpdateProject = (updatedProj: Project) => {
-    setProjects((prev) => prev.map((p) => (p.id === updatedProj.id ? updatedProj : p)));
-    syncUpsert('projects', updatedProj);
+    updateProjects((prev) => prev.map((p) => (p.id === updatedProj.id ? updatedProj : p)));
   };
 
   const handleDeleteProject = (projId: string) => {
-    setProjects((prev) => prev.filter((p) => p.id !== projId));
-    syncDelete('projects', projId);
+    updateProjects((prev) => prev.filter((p) => p.id !== projId));
   };
 
   const handleToggleMilestoneStatus = (projId: string, milestoneId: string) => {
@@ -1206,8 +1099,7 @@ function AppContent() {
       ...proj,
       milestones: proj.milestones.map((m) => (m.id === milestoneId ? { ...m, status: nextStatus } : m)),
     };
-    setProjects((prev) => prev.map((p) => (p.id === projId ? updatedProj : p)));
-    syncUpsert('projects', updatedProj);
+    updateProjects((prev) => prev.map((p) => (p.id === projId ? updatedProj : p)));
 
     const matchedClient = findMatchingClient(clients, proj.clientId, proj.clientName);
     if (matchedClient) {
@@ -1216,8 +1108,7 @@ function AppContent() {
         ...matchedClient,
         balance: Number((matchedClient.balance + delta).toFixed(2)),
       };
-      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-      syncUpsert('clients', updatedClient);
+      updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
     }
 
     const accountLabel =
@@ -1239,8 +1130,7 @@ function AppContent() {
       creditAccount: nextStatus === 'paid' ? 'حساب العملاء - ذمم مدينة (1210)' : accountLabel,
       amount: ms.amount,
     };
-    setJournalEntries((prev) => [je, ...prev]);
-    syncUpsert('journalEntries', je);
+    updateJournalEntries((prev) => [je, ...prev]);
   };
 
   const handleAddProduct = (newProd: Product) => {
@@ -1248,73 +1138,57 @@ function AppContent() {
       ...newProd,
       imageUrl: newProd.imageUrl || getCategoryFallbackImage(newProd.category, newProd.brand || newProd.name),
     };
-    setProducts((prev) => [withImage, ...prev]);
-    syncUpsert('products', withImage);
+    updateProducts((prev) => [withImage, ...prev]);
   };
 
   const handleUpdateProduct = (updatedProd: Product) => {
-    setProducts((prev) => prev.map((p) => (p.id === updatedProd.id ? updatedProd : p)));
-    syncUpsert('products', updatedProd);
+    updateProducts((prev) => prev.map((p) => (p.id === updatedProd.id ? updatedProd : p)));
   };
 
   const handleDeleteProduct = (productId: string) => {
-    setProducts((prev) => prev.filter((p) => p.id !== productId));
-    syncDelete('products', productId);
+    updateProducts((prev) => prev.filter((p) => p.id !== productId));
   };
 
   const handleUpdateStock = (productId: string, newQty: number) => {
     const target = products.find((p) => p.id === productId);
     if (!target) return;
     const updated = { ...target, stockQty: newQty };
-    setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
-    syncUpsert('products', updated);
+    updateProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
   };
 
   const handleUpdateSerials = (productId: string, serialNumbers: string[]) => {
     const target = products.find((p) => p.id === productId);
     if (!target) return;
     const updated = { ...target, serialNumbers };
-    setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
-    syncUpsert('products', updated);
+    updateProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
   };
 
   const handleReseedMissingProducts = (): number => {
     const existingIds = new Set(products.map((p) => p.id));
     const missing = initialProducts.filter((p) => !existingIds.has(p.id));
     const migrated = migrateInitialProducts(products);
-    setProducts(migrated);
-    const prevImgById = new Map(products.map((p) => [p.id, p.imageUrl]));
-    migrated.forEach((p) => {
-      if (!existingIds.has(p.id) || prevImgById.get(p.id) !== p.imageUrl) {
-        syncUpsert('products', p);
-      }
-    });
+    updateProducts(migrated);
     return missing.length;
   };
 
   const handleAddSolarSystem = (sys: SolarSystemPackage) => {
-    setSolarSystems((prev) => [...prev, sys]);
-    syncUpsert('solarSystems', sys);
+    updateSolarSystems((prev) => [...prev, sys]);
   };
 
   const handleUpdateSolarSystem = (sys: SolarSystemPackage) => {
-    setSolarSystems((prev) => prev.map((s) => (s.id === sys.id ? sys : s)));
-    syncUpsert('solarSystems', sys);
+    updateSolarSystems((prev) => prev.map((s) => (s.id === sys.id ? sys : s)));
   };
 
   const handleDeleteSolarSystem = (sysId: string) => {
-    setSolarSystems((prev) => prev.filter((s) => s.id !== sysId));
-    syncDelete('solarSystems', sysId);
+    updateSolarSystems((prev) => prev.filter((s) => s.id !== sysId));
   };
 
   const handleAddCurrency = (cur: Currency) => {
-    setCurrencies((prev) => [...prev, cur]);
-    syncUpsert('currencies', { ...cur, id: cur.code });
+    updateCurrencies((prev) => [...prev, cur]);
   };
 
   const handleUpdateCurrency = (cur: Currency) => {
-    setCurrencies((prev) => prev.map((c) => (c.code === cur.code ? cur : c)));
-    syncUpsert('currencies', { ...cur, id: cur.code });
+    updateCurrencies((prev) => prev.map((c) => (c.code === cur.code ? cur : c)));
   };
 
   const handleSyncCurrencyRates = (ilsPerUsd: number, ilsPerJod: number) => {
@@ -1324,26 +1198,19 @@ function AppContent() {
       if (c.code === 'JOD') return { ...c, rateToUSD: jodPerUsd };
       return c;
     });
-    setCurrencies(next);
-    next.forEach((c) => {
-      if (c.code === 'ILS' || c.code === 'JOD') {
-        syncUpsert('currencies', { ...c, id: c.code });
-      }
-    });
+    updateCurrencies(next);
   };
 
   const handleAddPartner = (partner: Partner) => {
-    setPartners((prev) => [...prev, partner]);
-    syncUpsert('partners', partner);
+    updatePartners((prev) => [...prev, partner]);
   };
 
   const handleUpdatePartner = (partner: Partner) => {
     const prevMatch = partners.find((p) => p.id === partner.id);
     const partnerIndex = partners.findIndex((p) => p.id === partner.id);
-    setPartners((prev) => prev.map((p) => (p.id === partner.id ? partner : p)));
-    syncUpsert('partners', partner);
+    updatePartners((prev) => prev.map((p) => (p.id === partner.id ? partner : p)));
 
-    if (prevMatch && settings.managers.length > 0) {
+    if (canAccessSettings && prevMatch && settings.managers.length > 0) {
       const mIdx = settings.managers.findIndex(
         (m, idx) =>
           m.name === prevMatch.name ||
@@ -1377,18 +1244,15 @@ function AppContent() {
       name: updatedManager.name,
       phone: updatedManager.phone,
     };
-    setPartners((prev) => prev.map((p, idx) => (idx === pIdx ? updatedPartner : p)));
-    syncUpsert('partners', updatedPartner);
+    updatePartners((prev) => prev.map((p, idx) => (idx === pIdx ? updatedPartner : p)));
   };
 
   const handleDeletePartner = (partnerId: string) => {
-    setPartners((prev) => prev.filter((p) => p.id !== partnerId));
-    syncDelete('partners', partnerId);
+    updatePartners((prev) => prev.filter((p) => p.id !== partnerId));
   };
 
   const handleAddPartnerMovement = (mov: PartnerMovement) => {
-    setPartnerMovements((prev) => [mov, ...prev]);
-    syncUpsert('partnerMovements', mov);
+    updatePartnerMovements((prev) => [mov, ...prev]);
 
     const accountLabel =
       mov.fundAccount === 'cashbox'
@@ -1419,13 +1283,11 @@ function AppContent() {
       creditAccount,
       amount: mov.amount,
     };
-    setJournalEntries((prev) => [je, ...prev]);
-    syncUpsert('journalEntries', je);
+    updateJournalEntries((prev) => [je, ...prev]);
   };
 
   const handleDeletePartnerMovement = (movId: string) => {
-    setPartnerMovements((prev) => prev.filter((m) => m.id !== movId));
-    syncDelete('partnerMovements', movId);
+    updatePartnerMovements((prev) => prev.filter((m) => m.id !== movId));
   };
 
   const handleAddCheck = (chk: CheckRecord) => {
@@ -1440,8 +1302,7 @@ function AppContent() {
       ...(matchedSupplier ? { supplierId: matchedSupplier.id } : {}),
     };
 
-    setChecks((prev) => [enrichedChk, ...prev]);
-    syncUpsert('checks', enrichedChk);
+    updateChecks((prev) => [enrichedChk, ...prev]);
   };
 
   const handleUpdateCheckStatus = (id: string, status: CheckRecord['status']) => {
@@ -1477,16 +1338,14 @@ function AppContent() {
               amount: chk.amount,
             };
 
-      setJournalEntries((prev) => [je, ...prev]);
-      syncUpsert('journalEntries', je);
+      updateJournalEntries((prev) => [je, ...prev]);
 
       if (chk.type === 'incoming' && matchedClient) {
         const updatedClient: Client = {
           ...matchedClient,
           balance: Number((matchedClient.balance - chk.amount).toFixed(2)),
         };
-        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-        syncUpsert('clients', updatedClient);
+        updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
       }
 
       if (chk.type === 'outgoing' && matchedSupplier) {
@@ -1504,8 +1363,7 @@ function AppContent() {
           balance: Number((matchedSupplier.balance - chk.amount).toFixed(2)),
           transactions: [...(matchedSupplier.transactions || []), tx],
         };
-        setSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
-        syncUpsert('suppliers', updatedSupplier);
+        updateSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
       }
 
       updatedChk = { ...updatedChk, settledJournalId: jeId };
@@ -1525,16 +1383,14 @@ function AppContent() {
               : 'أوراق الدفع - الموردين (2110)',
           amount: chk.amount,
         };
-        setJournalEntries((prev) => [revJe, ...prev]);
-        syncUpsert('journalEntries', revJe);
+        updateJournalEntries((prev) => [revJe, ...prev]);
 
         if (chk.type === 'incoming' && matchedClient) {
           const updatedClient: Client = {
             ...matchedClient,
             balance: Number((matchedClient.balance + chk.amount).toFixed(2)),
           };
-          setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-          syncUpsert('clients', updatedClient);
+          updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
         }
 
         if (chk.type === 'outgoing' && matchedSupplier) {
@@ -1542,8 +1398,7 @@ function AppContent() {
             ...matchedSupplier,
             balance: Number((matchedSupplier.balance + chk.amount).toFixed(2)),
           };
-          setSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
-          syncUpsert('suppliers', updatedSupplier);
+          updateSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
         }
       } else {
         const bounceJe: JournalEntry = {
@@ -1560,8 +1415,7 @@ function AppContent() {
               : 'ذمم الموردين - شيكات مرتجعة (2120)',
           amount: chk.amount,
         };
-        setJournalEntries((prev) => [bounceJe, ...prev]);
-        syncUpsert('journalEntries', bounceJe);
+        updateJournalEntries((prev) => [bounceJe, ...prev]);
       }
 
       updatedChk = { ...updatedChk, settledJournalId: undefined };
@@ -1580,48 +1434,41 @@ function AppContent() {
             : 'أوراق الدفع - الموردين (2110)',
         amount: chk.amount,
       };
-      setJournalEntries((prev) => [revJe, ...prev]);
-      syncUpsert('journalEntries', revJe);
+      updateJournalEntries((prev) => [revJe, ...prev]);
 
       if (chk.type === 'incoming' && matchedClient) {
         const updatedClient: Client = {
           ...matchedClient,
           balance: Number((matchedClient.balance + chk.amount).toFixed(2)),
         };
-        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-        syncUpsert('clients', updatedClient);
+        updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
       }
       if (chk.type === 'outgoing' && matchedSupplier) {
         const updatedSupplier: Supplier = {
           ...matchedSupplier,
           balance: Number((matchedSupplier.balance + chk.amount).toFixed(2)),
         };
-        setSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
-        syncUpsert('suppliers', updatedSupplier);
+        updateSuppliers((prev) => prev.map((s) => (s.id === updatedSupplier.id ? updatedSupplier : s)));
       }
       updatedChk = { ...updatedChk, settledJournalId: undefined };
     }
 
-    setChecks((prev) => prev.map((c) => (c.id === id ? updatedChk : c)));
-    syncUpsert('checks', updatedChk);
+    updateChecks((prev) => prev.map((c) => (c.id === id ? updatedChk : c)));
   };
 
   const handleAddTicket = (tkt: MaintenanceTicket) => {
-    setTickets((prev) => [tkt, ...prev]);
-    syncUpsert('tickets', tkt);
+    updateTickets((prev) => [tkt, ...prev]);
   };
 
   const handleUpdateTicketStatus = (ticketId: string, status: MaintenanceTicket['status']) => {
     const target = tickets.find((t) => t.id === ticketId);
     if (!target) return;
     const updated = { ...target, status };
-    setTickets((prev) => prev.map((t) => (t.id === ticketId ? updated : t)));
-    syncUpsert('tickets', updated);
+    updateTickets((prev) => prev.map((t) => (t.id === ticketId ? updated : t)));
   };
 
   const handleAddPayroll = (pay: TechnicianPayroll) => {
-    setPayrolls((prev) => [pay, ...prev]);
-    syncUpsert('payrolls', pay);
+    updatePayrolls((prev) => [pay, ...prev]);
   };
 
   const handleTogglePayrollStatus = (id: string) => {
@@ -1631,36 +1478,26 @@ function AppContent() {
       ...target,
       status: target.status === 'paid' ? 'pending' : 'paid',
     };
-    setPayrolls((prev) => prev.map((p) => (p.id === id ? updated : p)));
-    syncUpsert('payrolls', updated);
+    updatePayrolls((prev) => prev.map((p) => (p.id === id ? updated : p)));
   };
 
   const handleAddSupplier = (newSup: Supplier) => {
-    setSuppliers((prev) => [...prev, newSup]);
-    syncUpsert('suppliers', newSup);
+    updateSuppliers((prev) => [...prev, newSup]);
   };
 
   const handleUpdateSupplier = (updatedSup: Supplier) => {
-    setSuppliers((prev) => prev.map((s) => (s.id === updatedSup.id ? updatedSup : s)));
-    syncUpsert('suppliers', updatedSup);
+    updateSuppliers((prev) => prev.map((s) => (s.id === updatedSup.id ? updatedSup : s)));
   };
 
   const handleDeleteSupplier = (supplierId: string) => {
-    setSuppliers((prev) => prev.filter((s) => s.id !== supplierId));
-    syncDelete('suppliers', supplierId);
+    updateSuppliers((prev) => prev.filter((s) => s.id !== supplierId));
     setSuppliersDirectory((prev) => prev.filter((d) => d.id !== supplierId));
-    setContractCatalog((prev) => {
-      const next = prev.map((eq) => ({
+    updateContractCatalog((prev) =>
+      prev.map((eq) => ({
         ...eq,
         suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId),
-      }));
-      next.forEach((eq, idx) => {
-        if (eq.suppliers.length !== prev[idx]?.suppliers.length) {
-          syncUpsert('contractCatalog', eq);
-        }
-      });
-      return next;
-    });
+      }))
+    );
   };
 
   const handleAddSupplierWithDirectory = (newSup: Supplier, dirItem: ContractSupplierDirectoryItem) => {
@@ -1693,11 +1530,11 @@ function AppContent() {
     const supName = dirSup?.companyName || dirSup?.name || erpSup?.companyName || erpSup?.name || 'مورد';
 
     if (params.existingEqId) {
-      setContractCatalog((prev) =>
+      updateContractCatalog((prev) =>
         prev.map((eq) => {
           if (eq.id !== params.existingEqId) return eq;
           const exists = eq.suppliers.some((sp) => sp.supplierId === params.supplierId);
-          const updatedEq = exists
+          return exists
             ? {
                 ...eq,
                 suppliers: eq.suppliers.map((sp) =>
@@ -1719,8 +1556,6 @@ function AppContent() {
                   },
                 ],
               };
-          syncUpsert('contractCatalog', updatedEq);
-          return updatedEq;
         })
       );
       return;
@@ -1743,8 +1578,7 @@ function AppContent() {
         },
       ],
     };
-    setContractCatalog((prev) => [newItem, ...prev]);
-    syncUpsert('contractCatalog', newItem);
+    updateContractCatalog((prev) => [newItem, ...prev]);
   };
 
   const handleUpdateGoodSupplierTerms = (
@@ -1754,31 +1588,27 @@ function AppContent() {
     term: PaymentTermType,
     days: number
   ) => {
-    setContractCatalog((prev) =>
+    updateContractCatalog((prev) =>
       prev.map((eq) => {
         if (eq.id !== eqId) return eq;
-        const updated = {
+        return {
           ...eq,
           suppliers: eq.suppliers.map((sp) =>
             sp.supplierId === supplierId ? { ...sp, cost, term, days } : sp
           ),
         };
-        syncUpsert('contractCatalog', updated);
-        return updated;
       })
     );
   };
 
   const handleRemoveGoodFromSupplier = (eqId: string, supplierId: string) => {
-    setContractCatalog((prev) =>
+    updateContractCatalog((prev) =>
       prev.map((eq) => {
         if (eq.id !== eqId) return eq;
-        const updated = {
+        return {
           ...eq,
           suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId),
         };
-        syncUpsert('contractCatalog', updated);
-        return updated;
       })
     );
   };
@@ -1792,8 +1622,7 @@ function AppContent() {
       balance: Number(newBalance.toFixed(2)),
       transactions: [...(sup.transactions || []), tx],
     };
-    setSuppliers((prev) => prev.map((s) => (s.id === supplierId ? updatedSup : s)));
-    syncUpsert('suppliers', updatedSup);
+    updateSuppliers((prev) => prev.map((s) => (s.id === supplierId ? updatedSup : s)));
   };
 
   const handleSupplierOperation = (op: SupplierOperationPayload) => {
@@ -1818,12 +1647,6 @@ function AppContent() {
       stockUpdated: Boolean(op.updateWarehouseStock && op.items && op.items.length > 0),
     };
 
-    // Balance effect:
-    // - purchase (cash/bank_transfer): settled immediately -> balance delta = 0
-    // - purchase (credit/cheque): creates payable on supplier -> balance + amount (cheque deducts when cleared)
-    // - payment (cash/bank_transfer/credit): reduces payable -> balance - amount
-    // - payment (cheque): pending check issued -> balance deducts when check clears
-    // - return: reduces payable -> balance - amount
     let balanceDelta = 0;
     if (op.type === 'purchase') {
       if (op.paymentMethod === 'credit' || op.paymentMethod === 'cheque') {
@@ -1842,10 +1665,8 @@ function AppContent() {
       balance: Number((sup.balance + balanceDelta).toFixed(2)),
       transactions: [...(sup.transactions || []), tx],
     };
-    setSuppliers((prev) => prev.map((s) => (s.id === sup.id ? updatedSup : s)));
-    syncUpsert('suppliers', updatedSup);
+    updateSuppliers((prev) => prev.map((s) => (s.id === sup.id ? updatedSup : s)));
 
-    // Update warehouse stock if requested and items exist
     if (op.updateWarehouseStock && op.items && op.items.length > 0 && (op.type === 'purchase' || op.type === 'return')) {
       const changedProducts: Product[] = [];
       const nextProducts = products.map((prod) => {
@@ -1870,12 +1691,10 @@ function AppContent() {
         return updatedProd;
       });
       if (changedProducts.length > 0) {
-        setProducts(nextProducts);
-        changedProducts.forEach((p) => syncUpsert('products', p));
+        updateProducts(nextProducts);
       }
     }
 
-    // Create outgoing pending CheckRecord if paymentMethod is cheque
     if (op.paymentMethod === 'cheque' && (op.type === 'purchase' || op.type === 'payment')) {
       const chk: CheckRecord = {
         id: `chk-sup-${Date.now()}`,
@@ -1889,11 +1708,9 @@ function AppContent() {
         status: 'pending',
         notes: `${op.type === 'purchase' ? 'شيك مشتريات' : 'دفعة شيك'} للمورد (${op.referenceNumber})`,
       };
-      setChecks((prev) => [chk, ...prev]);
-      syncUpsert('checks', chk);
+      updateChecks((prev) => [chk, ...prev]);
     }
 
-    // Double-entry Journal Entry
     const cashOrBankCredit =
       op.paymentMethod === 'bank_transfer'
         ? 'الحساب البنكي - بنك فلسطين (1120)'
@@ -1926,18 +1743,15 @@ function AppContent() {
       creditAccount,
       amount: op.amountIls,
     };
-    setJournalEntries((prev) => [je, ...prev]);
-    syncUpsert('journalEntries', je);
+    updateJournalEntries((prev) => [je, ...prev]);
   };
 
   const handleAddClient = (newCli: Client) => {
-    setClients((prev) => [...prev, newCli]);
-    syncUpsert('clients', newCli);
+    updateClients((prev) => [...prev, newCli]);
   };
 
   const handleUpdateClient = (updatedCli: Client) => {
-    setClients((prev) => prev.map((c) => (c.id === updatedCli.id ? updatedCli : c)));
-    syncUpsert('clients', updatedCli);
+    updateClients((prev) => prev.map((c) => (c.id === updatedCli.id ? updatedCli : c)));
   };
 
   const handleAddDailySale = (newSale: DailySale) => {
@@ -1946,8 +1760,7 @@ function AppContent() {
       ...newSale,
       ...(matchedClient ? { clientId: matchedClient.id } : {}),
     };
-    setDailySales((prev) => [enrichedSale, ...prev]);
-    syncUpsert('dailySales', enrichedSale);
+    updateDailySales((prev) => [enrichedSale, ...prev]);
 
     if (
       enrichedSale.status !== 'canceled' &&
@@ -1958,8 +1771,7 @@ function AppContent() {
         ...matchedClient,
         balance: Number((matchedClient.balance + enrichedSale.amount).toFixed(2)),
       };
-      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-      syncUpsert('clients', updatedClient);
+      updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
     }
 
     const je: JournalEntry = {
@@ -1975,8 +1787,7 @@ function AppContent() {
       creditAccount: 'إيرادات عقود التركيب والبيع (4110)',
       amount: enrichedSale.amount,
     };
-    setJournalEntries((prev) => [je, ...prev]);
-    syncUpsert('journalEntries', je);
+    updateJournalEntries((prev) => [je, ...prev]);
   };
 
   const handleUpdateDailySale = (updatedSale: DailySale) => {
@@ -1987,8 +1798,7 @@ function AppContent() {
       ...updatedSale,
       editedAt: new Date().toISOString(),
     };
-    setDailySales((prev) => prev.map((s) => (s.id === finalSale.id ? finalSale : s)));
-    syncUpsert('dailySales', finalSale);
+    updateDailySales((prev) => prev.map((s) => (s.id === finalSale.id ? finalSale : s)));
 
     const oldReceivable =
       oldSale.paymentMethod === 'credit' || oldSale.status === 'unpaid'
@@ -2006,8 +1816,7 @@ function AppContent() {
         ...matchedClient,
         balance: Number((matchedClient.balance + delta).toFixed(2)),
       };
-      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-      syncUpsert('clients', updatedClient);
+      updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
     }
 
     if (oldSale.amount !== finalSale.amount) {
@@ -2021,8 +1830,7 @@ function AppContent() {
         creditAccount: diff >= 0 ? 'إيرادات عقود التركيب والبيع (4110)' : 'حساب العملاء / التسويات (1210)',
         amount: Math.abs(diff),
       };
-      setJournalEntries((prev) => [je, ...prev]);
-      syncUpsert('journalEntries', je);
+      updateJournalEntries((prev) => [je, ...prev]);
     }
   };
 
@@ -2038,8 +1846,7 @@ function AppContent() {
       cancelReason: reason.trim() || 'تم إلغاء عملية البيع / مرتجع بيع',
       canceledAt: nowIso,
     };
-    setDailySales((prev) => prev.map((s) => (s.id === saleId ? canceledSale : s)));
-    syncUpsert('dailySales', canceledSale);
+    updateDailySales((prev) => prev.map((s) => (s.id === saleId ? canceledSale : s)));
 
     const matchedClient = findMatchingClient(clients, oldSale.clientId, oldSale.clientName);
     const wasCredit = oldSale.paymentMethod === 'credit' || oldSale.status === 'unpaid';
@@ -2048,8 +1855,7 @@ function AppContent() {
         ...matchedClient,
         balance: Number((matchedClient.balance - oldSale.amount).toFixed(2)),
       };
-      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-      syncUpsert('clients', updatedClient);
+      updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
     }
 
     const revJe: JournalEntry = {
@@ -2066,13 +1872,11 @@ function AppContent() {
             : 'الصندوق الرئيسي (1110)',
       amount: oldSale.amount,
     };
-    setJournalEntries((prev) => [revJe, ...prev]);
-    syncUpsert('journalEntries', revJe);
+    updateJournalEntries((prev) => [revJe, ...prev]);
   };
 
   const handleAddExpense = (newExp: ExpenseRecord) => {
-    setExpenses((prev) => [newExp, ...prev]);
-    syncUpsert('expenses', newExp);
+    updateExpenses((prev) => [newExp, ...prev]);
 
     const paidByPartner =
       newExp.paidSource === 'partner' && newExp.paidByPartnerId
@@ -2095,8 +1899,7 @@ function AppContent() {
       creditAccount,
       amount: newExp.amount,
     };
-    setJournalEntries((prev) => [newJe, ...prev]);
-    syncUpsert('journalEntries', newJe);
+    updateJournalEntries((prev) => [newJe, ...prev]);
 
     if (newExp.paidSource === 'partner' && newExp.paidByPartnerId) {
       const mov: PartnerMovement = {
@@ -2111,8 +1914,7 @@ function AppContent() {
         relatedExpenseId: newExp.id,
         recordedBy: newExp.recordedBy,
       };
-      setPartnerMovements((prev) => [mov, ...prev]);
-      syncUpsert('partnerMovements', mov);
+      updatePartnerMovements((prev) => [mov, ...prev]);
     }
   };
 
@@ -2129,16 +1931,14 @@ function AppContent() {
       ? { ...enrichedInv, paidJournalId: enrichedInv.paidJournalId || jeId }
       : enrichedInv;
 
-    setInvoices((prev) => [storedInv, ...prev]);
-    syncUpsert('invoices', storedInv);
+    updateInvoices((prev) => [storedInv, ...prev]);
 
     if (!isImmediatePaid && storedInv.status !== 'canceled' && matchedClient) {
       const updatedClient: Client = {
         ...matchedClient,
         balance: Number((matchedClient.balance + storedInv.totalAmount).toFixed(2)),
       };
-      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-      syncUpsert('clients', updatedClient);
+      updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
     }
 
     const je: JournalEntry = {
@@ -2149,8 +1949,7 @@ function AppContent() {
       creditAccount: 'إيرادات عقود التركيب والبيع (4110)',
       amount: storedInv.totalAmount,
     };
-    setJournalEntries((prev) => [je, ...prev]);
-    syncUpsert('journalEntries', je);
+    updateJournalEntries((prev) => [je, ...prev]);
   };
 
   const handleUpdateInvoiceStatus = (invoiceId: string, status: Invoice['status']) => {
@@ -2176,16 +1975,14 @@ function AppContent() {
         creditAccount: 'حساب العملاء - ذمم مدينة (1210)',
         amount: inv.totalAmount,
       };
-      setJournalEntries((prev) => [je, ...prev]);
-      syncUpsert('journalEntries', je);
+      updateJournalEntries((prev) => [je, ...prev]);
 
       if (matchedClient) {
         const updatedClient: Client = {
           ...matchedClient,
           balance: Number((matchedClient.balance - inv.totalAmount).toFixed(2)),
         };
-        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-        syncUpsert('clients', updatedClient);
+        updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
       }
 
       updatedInv = { ...updatedInv, paidJournalId: payJeId };
@@ -2198,23 +1995,20 @@ function AppContent() {
         creditAccount: 'الحساب البنكي (1120)',
         amount: inv.totalAmount,
       };
-      setJournalEntries((prev) => [revJe, ...prev]);
-      syncUpsert('journalEntries', revJe);
+      updateJournalEntries((prev) => [revJe, ...prev]);
 
       if (matchedClient) {
         const updatedClient: Client = {
           ...matchedClient,
           balance: Number((matchedClient.balance + inv.totalAmount).toFixed(2)),
         };
-        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-        syncUpsert('clients', updatedClient);
+        updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
       }
 
       updatedInv = { ...updatedInv, paidJournalId: undefined };
     }
 
-    setInvoices((prev) => prev.map((item) => (item.id === invoiceId ? updatedInv : item)));
-    syncUpsert('invoices', updatedInv);
+    updateInvoices((prev) => prev.map((item) => (item.id === invoiceId ? updatedInv : item)));
   };
 
   const handleUpdateInvoice = (updatedInv: Invoice) => {
@@ -2225,8 +2019,7 @@ function AppContent() {
       ...updatedInv,
       editedAt: new Date().toISOString(),
     };
-    setInvoices((prev) => prev.map((i) => (i.id === finalInv.id ? finalInv : i)));
-    syncUpsert('invoices', finalInv);
+    updateInvoices((prev) => prev.map((i) => (i.id === finalInv.id ? finalInv : i)));
 
     const oldOutstanding = oldInv.status === 'paid' ? 0 : oldInv.totalAmount;
     const newOutstanding = finalInv.status === 'paid' || finalInv.status === 'canceled' ? 0 : finalInv.totalAmount;
@@ -2238,8 +2031,7 @@ function AppContent() {
         ...matchedClient,
         balance: Number((matchedClient.balance + balanceDelta).toFixed(2)),
       };
-      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-      syncUpsert('clients', updatedClient);
+      updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
     }
 
     if (oldInv.totalAmount !== finalInv.totalAmount) {
@@ -2253,8 +2045,7 @@ function AppContent() {
         creditAccount: diff >= 0 ? 'إيرادات عقود التركيب والبيع (4110)' : 'حساب العملاء - ذمم مدينة (1210)',
         amount: Math.abs(diff),
       };
-      setJournalEntries((prev) => [je, ...prev]);
-      syncUpsert('journalEntries', je);
+      updateJournalEntries((prev) => [je, ...prev]);
     }
   };
 
@@ -2271,8 +2062,7 @@ function AppContent() {
       canceledAt: nowIso,
     };
 
-    setInvoices((prev) => prev.map((i) => (i.id === invoiceId ? canceledInv : i)));
-    syncUpsert('invoices', canceledInv);
+    updateInvoices((prev) => prev.map((i) => (i.id === invoiceId ? canceledInv : i)));
 
     const matchedClient = findMatchingClient(clients, oldInv.clientId, oldInv.clientName);
     const wasPaid = oldInv.status === 'paid';
@@ -2282,8 +2072,7 @@ function AppContent() {
         ...matchedClient,
         balance: Number((matchedClient.balance - oldInv.totalAmount).toFixed(2)),
       };
-      setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-      syncUpsert('clients', updatedClient);
+      updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
     }
 
     const revJe: JournalEntry = {
@@ -2294,8 +2083,7 @@ function AppContent() {
       creditAccount: wasPaid ? 'الحساب البنكي (1120)' : 'حساب العملاء - ذمم مدينة (1210)',
       amount: oldInv.totalAmount,
     };
-    setJournalEntries((prev) => [revJe, ...prev]);
-    syncUpsert('journalEntries', revJe);
+    updateJournalEntries((prev) => [revJe, ...prev]);
 
     if (oldInv.contractId) {
       const pendingLinkedChecks = checks.filter(
@@ -2306,18 +2094,15 @@ function AppContent() {
         const nextChecks = checks.map((c) =>
           canceledSet.has(c.id) ? { ...c, status: 'canceled' as const } : c
         );
-        setChecks(nextChecks);
-        nextChecks.filter((c) => canceledSet.has(c.id)).forEach((c) => syncUpsert('checks', c));
+        updateChecks(nextChecks);
       }
     }
   };
 
   const handleAddJournalEntry = (entry: JournalEntry) => {
-    setJournalEntries((prev) => [entry, ...prev]);
-    syncUpsert('journalEntries', entry);
+    updateJournalEntries((prev) => [entry, ...prev]);
   };
 
-  // Phase 3: End-to-End Contract Conversion Pipeline (Client + Project + Stock/COGS + VAT Invoice + Installment Checks)
   const handleConvertContractToPipeline = (payload: ContractPipelinePayload) => {
     const existingClient = findMatchingClient(
       clients,
@@ -2343,11 +2128,10 @@ function AppContent() {
         };
 
     if (existingClient) {
-      setClients((prev) => prev.map((c) => (c.id === targetClient.id ? targetClient : c)));
+      updateClients((prev) => prev.map((c) => (c.id === targetClient.id ? targetClient : c)));
     } else {
-      setClients((prev) => [...prev, targetClient]);
+      updateClients((prev) => [...prev, targetClient]);
     }
-    syncUpsert('clients', targetClient);
 
     let finalProj: Project = {
       ...payload.project,
@@ -2364,8 +2148,7 @@ function AppContent() {
         finalProj.startDate
       );
       if (changedProducts.length > 0) {
-        setProducts(nextProducts);
-        changedProducts.forEach((p) => syncUpsert('products', p));
+        updateProducts(nextProducts);
       }
       if (cogsJournal) {
         createdJournals.push(cogsJournal);
@@ -2379,16 +2162,14 @@ function AppContent() {
       }
     }
 
-    setProjects((prev) => [finalProj, ...prev]);
-    syncUpsert('projects', finalProj);
+    updateProjects((prev) => [finalProj, ...prev]);
 
     const finalInvoice: Invoice = {
       ...payload.invoice,
       clientId: targetClient.id,
       ...(payload.contractId ? { contractId: payload.contractId } : {}),
     };
-    setInvoices((prev) => [finalInvoice, ...prev]);
-    syncUpsert('invoices', finalInvoice);
+    updateInvoices((prev) => [finalInvoice, ...prev]);
 
     const arJe: JournalEntry = {
       id: `je-ct-ar-${uidSuffix()}`,
@@ -2400,8 +2181,7 @@ function AppContent() {
     };
     createdJournals.unshift(arJe);
 
-    setJournalEntries((prev) => [...createdJournals, ...prev]);
-    createdJournals.forEach((je) => syncUpsert('journalEntries', je));
+    updateJournalEntries((prev) => [...createdJournals, ...prev]);
 
     if (payload.checks.length > 0) {
       const finalChecks = payload.checks.map((chk) => ({
@@ -2409,8 +2189,7 @@ function AppContent() {
         clientId: targetClient.id,
         ...(payload.contractId ? { contractId: payload.contractId } : {}),
       }));
-      setChecks((prev) => [...finalChecks, ...prev]);
-      finalChecks.forEach((chk) => syncUpsert('checks', chk));
+      updateChecks((prev) => [...finalChecks, ...prev]);
     }
   };
 
@@ -2431,12 +2210,10 @@ function AppContent() {
         contractStatus: 'canceled',
       },
     };
-    setSavedContracts((prev) => prev.map((c) => (c.id === contractId ? updatedContract : c)));
-    syncUpsert('savedContracts', updatedContract);
+    updateSavedContracts((prev) => prev.map((c) => (c.id === contractId ? updatedContract : c)));
 
     const newJournals: JournalEntry[] = [];
 
-    // 1. Reverse linked project & return deducted stock
     const linkedProject = projects.find(
       (p) =>
         p.status !== 'canceled' &&
@@ -2459,8 +2236,7 @@ function AppContent() {
           return up;
         });
         if (changedProducts.length > 0) {
-          setProducts(nextProducts);
-          changedProducts.forEach((p) => syncUpsert('products', p));
+          updateProducts(nextProducts);
         }
         if (returnedCost > 0) {
           newJournals.push({
@@ -2479,11 +2255,9 @@ function AppContent() {
         stockDeducted: false,
         notes: `${linkedProject.notes ? `${linkedProject.notes}\n` : ''}[ملغى]: ${cleanReason}`,
       };
-      setProjects((prev) => prev.map((p) => (p.id === canceledProj.id ? canceledProj : p)));
-      syncUpsert('projects', canceledProj);
+      updateProjects((prev) => prev.map((p) => (p.id === canceledProj.id ? canceledProj : p)));
     }
 
-    // 2. Cancel linked invoice & adjust client balance
     const linkedInv = invoices.find(
       (inv) =>
         inv.status !== 'canceled' &&
@@ -2496,8 +2270,7 @@ function AppContent() {
         cancelReason: cleanReason,
         canceledAt: nowIso,
       };
-      setInvoices((prev) => prev.map((i) => (i.id === canceledInv.id ? canceledInv : i)));
-      syncUpsert('invoices', canceledInv);
+      updateInvoices((prev) => prev.map((i) => (i.id === canceledInv.id ? canceledInv : i)));
 
       const matchedClient = findMatchingClient(clients, linkedInv.clientId, linkedInv.clientName);
       const wasPaid = linkedInv.status === 'paid';
@@ -2506,8 +2279,7 @@ function AppContent() {
           ...matchedClient,
           balance: Number((matchedClient.balance - linkedInv.totalAmount).toFixed(2)),
         };
-        setClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
-        syncUpsert('clients', updatedClient);
+        updateClients((prev) => prev.map((c) => (c.id === updatedClient.id ? updatedClient : c)));
       }
 
       newJournals.push({
@@ -2521,11 +2293,9 @@ function AppContent() {
     }
 
     if (newJournals.length > 0) {
-      setJournalEntries((prev) => [...newJournals, ...prev]);
-      newJournals.forEach((je) => syncUpsert('journalEntries', je));
+      updateJournalEntries((prev) => [...newJournals, ...prev]);
     }
 
-    // 3. Cancel pending incoming checks linked to this contract
     const linkedPendingChecks = checks.filter(
       (chk) =>
         chk.type === 'incoming' &&
@@ -2537,30 +2307,30 @@ function AppContent() {
       const updatedChecks = checks.map((c) =>
         idsToCancel.has(c.id) ? { ...c, status: 'canceled' as const } : c
       );
-      setChecks(updatedChecks);
-      updatedChecks.filter((c) => idsToCancel.has(c.id)).forEach((c) => syncUpsert('checks', c));
+      updateChecks(updatedChecks);
     }
   };
 
   const handleResetOperationalData = async (): Promise<void> => {
-    const oldProjects = [...projects];
-    const oldClients = [...clients];
-    const oldInvoices = [...invoices];
-    const oldDailySales = [...dailySales];
-    const oldExpenses = [...expenses];
-    const oldChecks = [...checks];
-    const oldPayrolls = [...payrolls];
-    const oldTickets = [...tickets];
-    const oldPartnerMovements = [...partnerMovements];
-    const oldJournals = [...journalEntries];
-    const oldContracts = [...savedContracts];
-    const oldAttachments = [...contractAttachments];
-    const oldGoals = [...dailyGoals];
-    const oldQuotations = [...quotations];
-    const oldTemplates = [...wizardTemplates];
-
+    if (!canDeleteRecords) return;
     const zeroSuppliers = suppliers.map((s) => ({ ...s, balance: 0, transactions: [] }));
     const zeroPartners = partners.map((p) => ({ ...p, investedCapital: 0 }));
+
+    projectsRef.current = [];
+    clientsRef.current = [];
+    invoicesRef.current = [];
+    dailySalesRef.current = [];
+    expensesRef.current = [];
+    checksRef.current = [];
+    payrollsRef.current = [];
+    ticketsRef.current = [];
+    partnerMovementsRef.current = [];
+    journalEntriesRef.current = [];
+    savedContractsRef.current = [];
+    contractAttachmentsRef.current = [];
+    dailyGoalsRef.current = [];
+    quotationsRef.current = [];
+    wizardTemplatesRef.current = [];
 
     setProjects([]);
     setClients([]);
@@ -2577,36 +2347,27 @@ function AppContent() {
     setDailyGoals([]);
     setQuotations([]);
     setWizardTemplates([]);
-    setSuppliers(zeroSuppliers);
-    setPartners(zeroPartners);
 
-    clearLegacyBrowserStorage();
+    await Promise.all([
+      clearErpCollection(ERP_COLLECTIONS.projects),
+      clearErpCollection(ERP_COLLECTIONS.clients),
+      clearErpCollection(ERP_COLLECTIONS.invoices),
+      clearErpCollection(ERP_COLLECTIONS.dailySales),
+      clearErpCollection(ERP_COLLECTIONS.expenses),
+      clearErpCollection(ERP_COLLECTIONS.checks),
+      clearErpCollection(ERP_COLLECTIONS.payrolls),
+      clearErpCollection(ERP_COLLECTIONS.tickets),
+      clearErpCollection(ERP_COLLECTIONS.partnerMovements),
+      clearErpCollection(ERP_COLLECTIONS.journalEntries),
+      clearErpCollection(ERP_COLLECTIONS.savedContracts),
+      clearErpCollection(ERP_COLLECTIONS.contractAttachments),
+      clearErpCollection(ERP_COLLECTIONS.dailyGoals),
+      clearErpCollection(ERP_COLLECTIONS.quotations),
+      clearErpCollection(ERP_COLLECTIONS.wizardTemplates),
+    ]);
 
-    if (canSyncCloud && profile?.workspaceId) {
-      const wsId = profile.workspaceId;
-      const deleteAll = async (col: ErpCollectionName, list: Array<{ id: string }>) => {
-        for (const item of list) {
-          await deleteErpDoc(col, item.id);
-        }
-      };
-      await deleteAll('projects', oldProjects);
-      await deleteAll('clients', oldClients);
-      await deleteAll('invoices', oldInvoices);
-      await deleteAll('dailySales', oldDailySales);
-      await deleteAll('expenses', oldExpenses);
-      await deleteAll('checks', oldChecks);
-      await deleteAll('payrolls', oldPayrolls);
-      await deleteAll('tickets', oldTickets);
-      await deleteAll('partnerMovements', oldPartnerMovements);
-      await deleteAll('journalEntries', oldJournals);
-      await deleteAll('savedContracts', oldContracts);
-      await deleteAll('contractAttachments', oldAttachments);
-      await deleteAll('dailyGoals', oldGoals);
-      await deleteAll('quotations', oldQuotations);
-      await deleteAll('wizardTemplates', oldTemplates);
-      await pushCollectionDataset('suppliers', wsId, zeroSuppliers);
-      await pushCollectionDataset('partners', wsId, zeroPartners);
-    }
+    updateSuppliers(zeroSuppliers);
+    updatePartners(zeroPartners);
   };
 
   const handleAddDailyGoal = (goal: Omit<DailyGoal, 'id'>) => {
@@ -2614,8 +2375,7 @@ function AppContent() {
       ...goal,
       id: `goal-${Date.now()}`,
     };
-    setDailyGoals((prev) => [created, ...prev]);
-    syncUpsert('dailyGoals', created);
+    updateDailyGoals((prev) => [created, ...prev]);
   };
 
   const handleToggleDailyGoalStatus = (goalId: string) => {
@@ -2631,13 +2391,11 @@ function AppContent() {
     if (nextStatus !== 'achieved') {
       delete updated.achievedAt;
     }
-    setDailyGoals((prev) => prev.map((g) => (g.id === goalId ? updated : g)));
-    syncUpsert('dailyGoals', updated);
+    updateDailyGoals((prev) => prev.map((g) => (g.id === goalId ? updated : g)));
   };
 
   const handleDeleteDailyGoal = (goalId: string) => {
-    setDailyGoals((prev) => prev.filter((g) => g.id !== goalId));
-    syncDelete('dailyGoals', goalId);
+    updateDailyGoals((prev) => prev.filter((g) => g.id !== goalId));
   };
 
   const lowStockCount = products.filter((p) => p.stockQty <= p.minLimit).length;
@@ -2650,8 +2408,8 @@ function AppContent() {
     [savedContracts]
   );
 
-  const cloudBackupSnapshot: ErpBackupSnapshot = {
-    version: '3.0-cloud',
+  const erpBackupSnapshot: ErpBackupSnapshot = {
+    version: '3.0',
     exportedAt: new Date().toISOString(),
     companyName: settings.companyNameAr,
     settings,
@@ -2679,32 +2437,145 @@ function AppContent() {
     suppliersDirectory,
   };
 
+  // 1. Auth settling state
   if (!authReady) {
     return (
       <div
         dir="rtl"
-        className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 gap-4"
+        className="min-h-screen bg-[#06294e] text-white flex flex-col items-center justify-center p-6 gap-4"
       >
         <RawafidLogo variant="full" width={128} height={88} customSrc={settings.logoDataUrl || undefined} />
-        <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
-        <p className="text-sm font-bold text-slate-200">
-          جاري الاتصال بقاعدة البيانات السحابية ومزامنة الجلسة...
-        </p>
+        <Loader2 className="w-8 h-8 text-[#f37021] animate-spin" />
+        <p className="text-sm font-bold text-slate-200">جاري التحقق من الجلسة وتهيئة بيئة العمل...</p>
       </div>
     );
   }
 
-  if (!isAuthorizedMember) {
+  // 2. Protected /admin/* route guard for unauthenticated or unauthorized users
+  if (parsedRoute.isAdminRoute && !isAuthorizedTeamMember) {
+    const isDeniedAuthenticated = isAuthenticated && profile;
     return (
-      <PublicShowcaseLanding
-        unauthorizedUserEmail={
-          isCloudActive && profile ? profile.email || user?.email || null : null
-        }
-      />
+      <div
+        dir="rtl"
+        className="min-h-screen bg-[#f8fafc] flex items-center justify-center p-4 sm:p-6"
+      >
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xl space-y-5 text-center">
+          <div className="flex justify-center">
+            <RawafidLogo variant="full" width={120} height={78} customSrc={settings.logoDataUrl || undefined} />
+          </div>
+
+          {isDeniedAuthenticated ? (
+            <>
+              <div className="w-12 h-12 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center mx-auto">
+                <ShieldAlert className="w-6 h-6 text-red-600" />
+              </div>
+              <div className="space-y-2">
+                <h1 className="text-xl font-black text-[#06294e]">
+                  غير مصرح لك بالوصول للنظام الإداري
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {profile.status === 'disabled'
+                    ? `تم تعطيل صلاحية الدخول للحساب (${profile.email}). يرجى مراجعة مدير النظام الرئيسي.`
+                    : `الحساب (${profile.email}) مسجل كمستخدم عام ولا يملك صلاحية الوصول إلى صفحات الإدارة.`}
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => pushPath('/')}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-[#06294e] hover:bg-[#0a3666] text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                  <span>العودة للموقع العام</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await logout();
+                    pushPath('/');
+                  }}
+                  className="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>تسجيل الخروج</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="w-12 h-12 rounded-2xl bg-[#06294e]/8 border border-[#06294e]/15 flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6 text-[#06294e]" />
+              </div>
+              <div className="space-y-2">
+                <h1 className="text-xl font-black text-[#06294e]">
+                  بوابة الإدارة المحمية (Google Sign-In)
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  هذه الصفحة مخصصة للموظفين والإدارة المخوّلين فقط. يرجى تسجيل الدخول بحساب Google المعتمد للمتابعة.
+                </p>
+              </div>
+
+              {authError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold text-right flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="flex-1">{authError}</span>
+                  <button
+                    type="button"
+                    onClick={clearAuthError}
+                    className="text-red-500 hover:text-red-800"
+                    aria-label="إغلاق"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void signInWithGoogle()}
+                  className="w-full py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white font-black text-sm flex items-center justify-center gap-2 transition"
+                >
+                  {isSigningIn ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <LogIn className="w-4 h-4" />
+                  )}
+                  <span>تسجيل الدخول عبر Google</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => pushPath('/')}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                  <span>العودة إلى الموقع العام</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
     );
   }
 
-  const activeSyncError = cloudSyncError || settingsSyncError;
+  // 3. Public route (/) — always renders the public showcase (with shortcut CTA to /admin if authorized)
+  if (!parsedRoute.isAdminRoute) {
+    return <PublicShowcaseLanding onEnterAdminPortal={() => pushPath('/admin')} />;
+  }
+
+  // 4. Route-level RBAC check for restricted admin sections
+  const routeBlockedReason: string | null =
+    activeTab === 'users' && !canManageUsers
+      ? 'صفحة إدارة المستخدمين مخصصة فقط لمدير النظام الرئيسي (Super Admin) والمدراء (Admin).'
+      : activeTab === 'settings' && !canAccessSettings
+        ? 'صفحة إعدادات النظام والعملة الحرجة مخصصة فقط لمدير النظام الرئيسي (Super Admin).'
+        : activeTab === 'reports' && !canAccessReports
+          ? 'صفحة التقارير المالية والشركاء مخصصة فقط لمدير النظام الرئيسي والمدراء.'
+          : null;
+
+  const activeSyncError = erpSyncError || settingsSyncError;
 
   return (
     <div
@@ -2726,7 +2597,8 @@ function AppContent() {
         tickets={tickets}
         checks={checks}
         onNavigateTab={navigateToTab}
-        backupSnapshot={cloudBackupSnapshot}
+        onExitToPublicSite={() => pushPath('/')}
+        backupSnapshot={erpBackupSnapshot}
         onRestoreBackupSnapshot={handleRestoreBackupSnapshot}
       />
 
@@ -2737,6 +2609,7 @@ function AppContent() {
           activeTab={activeTab}
           setActiveTab={navigateToTab}
           lowStockCount={lowStockCount}
+          userRole={profile?.role}
         />
 
         {/* Content Area */}
@@ -2745,56 +2618,32 @@ function AppContent() {
             settings.displayDensity === 'compact' ? 'p-3 md:p-5 pb-24 md:pb-16' : 'p-4 md:p-7 pb-24 md:pb-16'
           } overflow-y-auto print:p-0 print:bg-none print:bg-white print:overflow-visible`}
         >
+          {profile?.role === 'viewer' && (
+            <div className="no-print max-w-[1440px] mx-auto mb-4 p-3 rounded-xl bg-sky-500/15 border border-sky-500/35 text-sky-300 text-xs font-bold flex items-center gap-2">
+              <Eye className="w-4 h-4 shrink-0" />
+              <span>وضع المشاهدة فقط (Viewer) — يمكنك استعراض البيانات والتقارير دون إجراء تعديلات.</span>
+            </div>
+          )}
+
           {activeSyncError && (
             <div className="no-print max-w-[1440px] mx-auto mb-4 p-3.5 rounded-xl bg-red-500/15 border border-red-500/40 text-red-200 text-xs flex items-start justify-between gap-3">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                 <div>
-                  <strong>خطأ في المزامنة السحابية: </strong>
+                  <strong>تنبيه المزامنة: </strong>
                   {activeSyncError}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  setCloudSyncError(null);
+                  setErpSyncError(null);
                   clearSettingsSyncError();
                 }}
                 className="text-red-300 hover:text-white shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
-            </div>
-          )}
-
-          {pendingWritesCount > 0 && (
-            <div className="no-print max-w-[1440px] mx-auto mb-4 p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>
-                  توجد <strong className="font-mono">{pendingWritesCount}</strong> عملية محفوظة محلياً بانتظار المزامنة السحابية الآمنة (لن تُفقد عند تحديث التطبيق).
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={isRetryingPendingWrites}
-                onClick={() => void handleRetryPendingWrites()}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold flex items-center gap-1.5 transition shrink-0"
-              >
-                {isRetryingPendingWrites ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-3.5 h-3.5" />
-                )}
-                مزامنة العمليات المعلقة الآن
-              </button>
-            </div>
-          )}
-
-          {isCloudHydrating && (
-            <div className="no-print max-w-[1440px] mx-auto mb-4 px-3.5 py-2 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-300 text-xs flex items-center gap-2">
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>جاري مزامنة بيانات مساحة العمل السحابية...</span>
             </div>
           )}
 
@@ -2808,229 +2657,248 @@ function AppContent() {
                 transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                 className="max-w-[1440px] mx-auto print:max-w-none print:m-0 print:!transform-none print:!opacity-100"
               >
-            {activeTab === 'dashboard' && (
-              <DashboardView
-                projects={projects}
-                products={products}
-                invoices={invoices}
-                clients={clients}
-                suppliers={suppliers}
-                checks={checks}
-                tickets={tickets}
-                payrolls={payrolls}
-                partners={partners}
-                partnerMovements={partnerMovements}
-                expenses={expenses}
-                dailySales={dailySales}
-                savedContracts={savedContracts}
-                catalog={contractCatalog}
-                expiringBatteryWarranties={expiringBatteryWarranties}
-                expiringContracts={expiringContractsWithin30Days}
-                dailyGoals={dailyGoals}
-                onAddDailyGoal={handleAddDailyGoal}
-                onToggleDailyGoalStatus={handleToggleDailyGoalStatus}
-                onDeleteDailyGoal={handleDeleteDailyGoal}
-                onNavigateTab={navigateToTab}
-              />
-            )}
-            {activeTab === 'contracts' && (
-              <ContractsView
-                clients={clients}
-                products={products}
-                catalog={contractCatalog}
-                onCatalogChange={setContractCatalog}
-                suppliersDirectory={suppliersDirectory}
-                initialSubTab={contractsSubTab}
-                navNonce={navNonce}
-                savedContracts={savedContracts}
-                onSaveContract={handleSaveContract}
-                onDeleteSavedContract={handleDeleteSavedContract}
-                onCancelContractWithReversal={handleCancelContractWithReversal}
-                contractAttachments={contractAttachments}
-                projects={projects}
-                onAddContractAttachment={handleAddContractAttachment}
-                onDeleteContractAttachment={handleDeleteContractAttachment}
-                savedQuotations={quotations}
-                onSaveQuotation={handleSaveQuotation}
-                onDeleteQuotation={handleDeleteQuotation}
-                wizardTemplates={wizardTemplates}
-                onSaveWizardTemplate={handleSaveWizardTemplate}
-                onDeleteWizardTemplate={handleDeleteWizardTemplate}
-                onRegisterProjectFromContract={(newProj) => {
-                  handleAddProject(newProj);
-                }}
-                onConvertContractToPipeline={handleConvertContractToPipeline}
-                onAddSupplierWithDirectory={handleAddSupplierWithDirectory}
-              />
-            )}
-            {activeTab === 'suppliers' && (
-              <UnifiedSuppliersView
-                suppliers={suppliers}
-                products={products}
-                catalog={contractCatalog}
-                suppliersDirectory={suppliersDirectory}
-                currency={settings.officialCurrency}
-                onAddSupplier={handleAddSupplierWithDirectory}
-                onUpdateSupplier={handleUpdateSupplierWithDirectory}
-                onDeleteSupplier={handleDeleteSupplier}
-                onAddTransaction={handleAddSupplierTransaction}
-                onSupplierOperation={handleSupplierOperation}
-                onAddOrLinkGoodToSupplier={handleAddOrLinkGoodToSupplier}
-                onUpdateGoodSupplierTerms={handleUpdateGoodSupplierTerms}
-                onRemoveGoodFromSupplier={handleRemoveGoodFromSupplier}
-              />
-            )}
-            {activeTab === 'projects' && (
-              <ProjectsView
-                projects={projects}
-                products={products}
-                clients={clients}
-                onAddProject={handleAddProject}
-                onUpdateProjectStatus={handleUpdateProjectStatus}
-                onToggleMilestoneStatus={handleToggleMilestoneStatus}
-              />
-            )}
-            {activeTab === 'inventory' && (
-              <InventoryView
-                products={products}
-                suppliers={suppliers}
-                projects={projects}
-                tickets={tickets}
-                onAddProduct={handleAddProduct}
-                onUpdateProduct={handleUpdateProduct}
-                onDeleteProduct={handleDeleteProduct}
-                onUpdateStock={handleUpdateStock}
-                onUpdateSerials={handleUpdateSerials}
-                initialOnlyLowStock={inventoryOnlyLowStock}
-                navNonce={navNonce}
-              />
-            )}
-            {activeTab === 'clients' && (
-              <ClientsView
-                clients={clients}
-                invoices={invoices}
-                dailySales={dailySales}
-                onAddClient={handleAddClient}
-                onUpdateClient={handleUpdateClient}
-              />
-            )}
-            {activeTab === 'sales' && (
-              <SalesHubView
-                dailySales={dailySales}
-                invoices={invoices}
-                checks={checks}
-                clients={clients}
-                suppliers={suppliers}
-                currencies={currencies}
-                onAddDailySale={handleAddDailySale}
-                onUpdateDailySale={handleUpdateDailySale}
-                onCancelDailySale={handleCancelDailySale}
-                onAddInvoice={handleAddInvoice}
-                onUpdateInvoice={handleUpdateInvoice}
-                onCancelInvoice={handleCancelInvoice}
-                onAddCheck={handleAddCheck}
-                onUpdateCheckStatus={handleUpdateCheckStatus}
-                onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
-                initialSubTab={salesSubTab}
-                navNonce={navNonce}
-              />
-            )}
-            {activeTab === 'financials' && (
-              <AccountingHubView
-                journalEntries={journalEntries}
-                expenses={expenses}
-                payrolls={payrolls}
-                currencies={currencies}
-                partners={partners}
-                clients={clients}
-                suppliers={suppliers}
-                products={products}
-                dailySales={dailySales}
-                invoices={invoices}
-                checks={checks}
-                partnerMovements={partnerMovements}
-                onAddJournalEntry={handleAddJournalEntry}
-                onAddExpense={handleAddExpense}
-                onAddPayroll={handleAddPayroll}
-                onTogglePayrollStatus={handleTogglePayrollStatus}
-                onAddCurrency={handleAddCurrency}
-                onUpdateCurrency={handleUpdateCurrency}
-                initialSubTab={accountingSubTab}
-                navNonce={navNonce}
-              />
-            )}
-            {activeTab === 'solar-systems' && (
-              <SolarHubView
-                systems={solarSystems}
-                products={products}
-                onAddSystem={handleAddSolarSystem}
-                onUpdateSystem={handleUpdateSolarSystem}
-                onUpdateProduct={handleUpdateProduct}
-                onAddProject={handleAddProject}
-                initialSubTab={solarSubTab}
-                navNonce={navNonce}
-              />
-            )}
-            {activeTab === 'maintenance' && (
-              <MaintenanceView
-                tickets={tickets}
-                projects={projects}
-                products={products}
-                onAddTicket={handleAddTicket}
-                onUpdateStatus={handleUpdateTicketStatus}
-              />
-            )}
-            {activeTab === 'reports' && (
-              <ReportsPartnersHubView
-                invoices={invoices}
-                expenses={expenses}
-                dailySales={dailySales}
-                payrolls={payrolls}
-                partners={partners}
-                partnerMovements={partnerMovements}
-                journalEntries={journalEntries}
-                currencies={currencies}
-                onAddPartner={handleAddPartner}
-                onUpdatePartner={handleUpdatePartner}
-                onDeletePartner={handleDeletePartner}
-                onAddPartnerMovement={handleAddPartnerMovement}
-                onDeletePartnerMovement={handleDeletePartnerMovement}
-                initialSubTab={reportsSubTab}
-                navNonce={navNonce}
-              />
-            )}
-            {activeTab === 'public-site' && (
-              <PublicSiteAdminView
-                products={products}
-                solarSystems={solarSystems}
-                projects={projects}
-                onAddProduct={handleAddProduct}
-                onUpdateProduct={handleUpdateProduct}
-                onDeleteProduct={handleDeleteProduct}
-                onAddSolarSystem={handleAddSolarSystem}
-                onUpdateSolarSystem={handleUpdateSolarSystem}
-                onDeleteSolarSystem={handleDeleteSolarSystem}
-                onAddProject={handleAddProject}
-                onUpdateProject={handleUpdateProject}
-                onDeleteProject={handleDeleteProject}
-              />
-            )}
-            {activeTab === 'settings' && (
-              <SettingsView
-                currentTheme={currentTheme}
-                onThemeChange={handleThemeChange}
-                onSyncCurrencyRates={handleSyncCurrencyRates}
-                onSyncPartnerFromManager={handleSyncPartnerFromManager}
-                onReseedMissingProducts={handleReseedMissingProducts}
-                onMigrateLocalToCloud={() => migrateLegacyLocalStorageToCloud(false)}
-                onResetOperationalData={handleResetOperationalData}
-                backupSnapshot={cloudBackupSnapshot}
-                onRestoreBackupSnapshot={handleRestoreBackupSnapshot}
-                pendingWritesCount={pendingWritesCount}
-                isRetryingPendingWrites={isRetryingPendingWrites}
-                onRetryPendingWrites={handleRetryPendingWrites}
-              />
-            )}
+                {routeBlockedReason ? (
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center max-w-lg mx-auto space-y-4">
+                    <div className="w-12 h-12 rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center mx-auto">
+                      <ShieldAlert className="w-6 h-6 text-red-400" />
+                    </div>
+                    <h2 className="text-lg font-bold text-white">صلاحية غير كافية لهذه الصفحة</h2>
+                    <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                      {routeBlockedReason}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => navigateToTab('dashboard')}
+                      className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5"
+                    >
+                      <ArrowRight className="w-4 h-4" />
+                      <span>العودة للوحة القيادة الرئيسية</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {activeTab === 'dashboard' && (
+                      <DashboardView
+                        projects={projects}
+                        products={products}
+                        invoices={invoices}
+                        clients={clients}
+                        suppliers={suppliers}
+                        checks={checks}
+                        tickets={tickets}
+                        payrolls={payrolls}
+                        partners={partners}
+                        partnerMovements={partnerMovements}
+                        expenses={expenses}
+                        dailySales={dailySales}
+                        savedContracts={savedContracts}
+                        catalog={contractCatalog}
+                        expiringBatteryWarranties={expiringBatteryWarranties}
+                        expiringContracts={expiringContractsWithin30Days}
+                        dailyGoals={dailyGoals}
+                        onAddDailyGoal={handleAddDailyGoal}
+                        onToggleDailyGoalStatus={handleToggleDailyGoalStatus}
+                        onDeleteDailyGoal={handleDeleteDailyGoal}
+                        onNavigateTab={navigateToTab}
+                      />
+                    )}
+                    {activeTab === 'contracts' && (
+                      <ContractsView
+                        clients={clients}
+                        products={products}
+                        catalog={contractCatalog}
+                        onCatalogChange={updateContractCatalog}
+                        suppliersDirectory={suppliersDirectory}
+                        initialSubTab={contractsSubTab}
+                        navNonce={navNonce}
+                        savedContracts={savedContracts}
+                        onSaveContract={handleSaveContract}
+                        onDeleteSavedContract={handleDeleteSavedContract}
+                        onCancelContractWithReversal={handleCancelContractWithReversal}
+                        contractAttachments={contractAttachments}
+                        projects={projects}
+                        onAddContractAttachment={handleAddContractAttachment}
+                        onDeleteContractAttachment={handleDeleteContractAttachment}
+                        savedQuotations={quotations}
+                        onSaveQuotation={handleSaveQuotation}
+                        onDeleteQuotation={handleDeleteQuotation}
+                        wizardTemplates={wizardTemplates}
+                        onSaveWizardTemplate={handleSaveWizardTemplate}
+                        onDeleteWizardTemplate={handleDeleteWizardTemplate}
+                        onRegisterProjectFromContract={(newProj) => {
+                          handleAddProject(newProj);
+                        }}
+                        onConvertContractToPipeline={handleConvertContractToPipeline}
+                        onAddSupplierWithDirectory={handleAddSupplierWithDirectory}
+                      />
+                    )}
+                    {activeTab === 'suppliers' && (
+                      <UnifiedSuppliersView
+                        suppliers={suppliers}
+                        products={products}
+                        catalog={contractCatalog}
+                        suppliersDirectory={suppliersDirectory}
+                        currency={settings.officialCurrency}
+                        onAddSupplier={handleAddSupplierWithDirectory}
+                        onUpdateSupplier={handleUpdateSupplierWithDirectory}
+                        onDeleteSupplier={handleDeleteSupplier}
+                        onAddTransaction={handleAddSupplierTransaction}
+                        onSupplierOperation={handleSupplierOperation}
+                        onAddOrLinkGoodToSupplier={handleAddOrLinkGoodToSupplier}
+                        onUpdateGoodSupplierTerms={handleUpdateGoodSupplierTerms}
+                        onRemoveGoodFromSupplier={handleRemoveGoodFromSupplier}
+                      />
+                    )}
+                    {activeTab === 'projects' && (
+                      <ProjectsView
+                        projects={projects}
+                        products={products}
+                        clients={clients}
+                        onAddProject={handleAddProject}
+                        onUpdateProjectStatus={handleUpdateProjectStatus}
+                        onToggleMilestoneStatus={handleToggleMilestoneStatus}
+                      />
+                    )}
+                    {activeTab === 'inventory' && (
+                      <InventoryView
+                        products={products}
+                        suppliers={suppliers}
+                        projects={projects}
+                        tickets={tickets}
+                        onAddProduct={handleAddProduct}
+                        onUpdateProduct={handleUpdateProduct}
+                        onDeleteProduct={handleDeleteProduct}
+                        onUpdateStock={handleUpdateStock}
+                        onUpdateSerials={handleUpdateSerials}
+                        initialOnlyLowStock={inventoryOnlyLowStock}
+                        navNonce={navNonce}
+                      />
+                    )}
+                    {activeTab === 'clients' && (
+                      <ClientsView
+                        clients={clients}
+                        invoices={invoices}
+                        dailySales={dailySales}
+                        onAddClient={handleAddClient}
+                        onUpdateClient={handleUpdateClient}
+                      />
+                    )}
+                    {activeTab === 'sales' && (
+                      <SalesHubView
+                        dailySales={dailySales}
+                        invoices={invoices}
+                        checks={checks}
+                        clients={clients}
+                        suppliers={suppliers}
+                        currencies={currencies}
+                        onAddDailySale={handleAddDailySale}
+                        onUpdateDailySale={handleUpdateDailySale}
+                        onCancelDailySale={handleCancelDailySale}
+                        onAddInvoice={handleAddInvoice}
+                        onUpdateInvoice={handleUpdateInvoice}
+                        onCancelInvoice={handleCancelInvoice}
+                        onAddCheck={handleAddCheck}
+                        onUpdateCheckStatus={handleUpdateCheckStatus}
+                        onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
+                        initialSubTab={salesSubTab}
+                        navNonce={navNonce}
+                      />
+                    )}
+                    {activeTab === 'financials' && (
+                      <AccountingHubView
+                        journalEntries={journalEntries}
+                        expenses={expenses}
+                        payrolls={payrolls}
+                        currencies={currencies}
+                        partners={partners}
+                        clients={clients}
+                        suppliers={suppliers}
+                        products={products}
+                        dailySales={dailySales}
+                        invoices={invoices}
+                        checks={checks}
+                        partnerMovements={partnerMovements}
+                        onAddJournalEntry={handleAddJournalEntry}
+                        onAddExpense={handleAddExpense}
+                        onAddPayroll={handleAddPayroll}
+                        onTogglePayrollStatus={handleTogglePayrollStatus}
+                        onAddCurrency={handleAddCurrency}
+                        onUpdateCurrency={handleUpdateCurrency}
+                        initialSubTab={accountingSubTab}
+                        navNonce={navNonce}
+                      />
+                    )}
+                    {activeTab === 'solar-systems' && (
+                      <SolarHubView
+                        systems={solarSystems}
+                        products={products}
+                        onAddSystem={handleAddSolarSystem}
+                        onUpdateSystem={handleUpdateSolarSystem}
+                        onUpdateProduct={handleUpdateProduct}
+                        onAddProject={handleAddProject}
+                        initialSubTab={solarSubTab}
+                        navNonce={navNonce}
+                      />
+                    )}
+                    {activeTab === 'maintenance' && (
+                      <MaintenanceView
+                        tickets={tickets}
+                        projects={projects}
+                        products={products}
+                        onAddTicket={handleAddTicket}
+                        onUpdateStatus={handleUpdateTicketStatus}
+                      />
+                    )}
+                    {activeTab === 'reports' && (
+                      <ReportsPartnersHubView
+                        invoices={invoices}
+                        expenses={expenses}
+                        dailySales={dailySales}
+                        payrolls={payrolls}
+                        partners={partners}
+                        partnerMovements={partnerMovements}
+                        journalEntries={journalEntries}
+                        currencies={currencies}
+                        onAddPartner={handleAddPartner}
+                        onUpdatePartner={handleUpdatePartner}
+                        onDeletePartner={handleDeletePartner}
+                        onAddPartnerMovement={handleAddPartnerMovement}
+                        onDeletePartnerMovement={handleDeletePartnerMovement}
+                        initialSubTab={reportsSubTab}
+                        navNonce={navNonce}
+                      />
+                    )}
+                    {activeTab === 'public-site' && (
+                      <PublicSiteAdminView
+                        products={products}
+                        solarSystems={solarSystems}
+                        projects={projects}
+                        onAddProduct={handleAddProduct}
+                        onUpdateProduct={handleUpdateProduct}
+                        onDeleteProduct={handleDeleteProduct}
+                        onAddSolarSystem={handleAddSolarSystem}
+                        onUpdateSolarSystem={handleUpdateSolarSystem}
+                        onDeleteSolarSystem={handleDeleteSolarSystem}
+                        onAddProject={handleAddProject}
+                        onUpdateProject={handleUpdateProject}
+                        onDeleteProject={handleDeleteProject}
+                      />
+                    )}
+                    {activeTab === 'users' && <UserManagementView />}
+                    {activeTab === 'settings' && (
+                      <SettingsView
+                        currentTheme={currentTheme}
+                        onThemeChange={handleThemeChange}
+                        onSyncCurrencyRates={handleSyncCurrencyRates}
+                        onSyncPartnerFromManager={handleSyncPartnerFromManager}
+                        onReseedMissingProducts={handleReseedMissingProducts}
+                        onResetOperationalData={canDeleteRecords ? handleResetOperationalData : undefined}
+                        backupSnapshot={erpBackupSnapshot}
+                        onRestoreBackupSnapshot={handleRestoreBackupSnapshot}
+                      />
+                    )}
+                  </>
+                )}
               </motion.div>
             </AnimatePresence>
           </MotionConfig>
@@ -3038,19 +2906,21 @@ function AppContent() {
       </div>
 
       {/* Floating Quick Actions Menu */}
-      <QuickActionsMenu
-        products={products}
-        clients={clients}
-        partners={partners}
-        dailySales={dailySales}
-        invoices={invoices}
-        onAddDailySale={handleAddDailySale}
-        onAddExpense={handleAddExpense}
-        onAddProject={handleAddProject}
-        onAddJournalEntry={handleAddJournalEntry}
-        onAddPartnerMovement={handleAddPartnerMovement}
-        onNavigateTab={navigateToTab}
-      />
+      {canEditRecords && (
+        <QuickActionsMenu
+          products={products}
+          clients={clients}
+          partners={partners}
+          dailySales={dailySales}
+          invoices={invoices}
+          onAddDailySale={handleAddDailySale}
+          onAddExpense={handleAddExpense}
+          onAddProject={handleAddProject}
+          onAddJournalEntry={handleAddJournalEntry}
+          onAddPartnerMovement={handleAddPartnerMovement}
+          onNavigateTab={navigateToTab}
+        />
+      )}
     </div>
   );
 }

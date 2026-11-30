@@ -6,7 +6,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import { handleEnergyConsultantRequest } from './server/energyConsultant';
-import { MembershipRecoveryError, repairBootstrapMembership } from './server/firebaseAdmin';
 import { buildRagConsultation } from './src/utils/solarKnowledgeEngine';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -22,16 +21,7 @@ const imageRateMap = new Map<string, { day: string; count: number; lastAt: numbe
 const DAILY_CONSULTANT_LIMIT = 60;
 const consultantRateMap = new Map<string, { day: string; count: number; lastAt: number }>();
 
-const DEFAULT_INQUIRY_RECIPIENTS = [
-  'eng.izzbadarin@gmail.com',
-  'p8440@ppu.edu.ps',
-];
-
-const BOOTSTRAP_ADMIN_EMAILS = new Set([
-  'eng.izzbadarin@gmail.com',
-  'hraibat.malek@gmail.com',
-  'emoalb96@gmail.com',
-]);
+const DEFAULT_INQUIRY_RECIPIENTS: string[] = [];
 
 const PUBLIC_OFFICE_DEPT_LABELS = [
   'قسم المشاريع والخدمة الهندسية',
@@ -388,85 +378,6 @@ async function fetchPollinationsImage(promptText: string): Promise<{ dataUrl: st
   const error: any = new Error(lastReason || 'تعذر توليد صورة المنتج حالياً.');
   error.statusCode = lastStatus || 502;
   throw error;
-}
-
-interface FirebaseAppletConfig {
-  apiKey?: string;
-  projectId?: string;
-  firestoreDatabaseId?: string;
-}
-
-function loadFirebaseAppletConfig(): FirebaseAppletConfig {
-  try {
-    const raw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
-    return JSON.parse(raw) as FirebaseAppletConfig;
-  } catch {
-    return {};
-  }
-}
-
-async function verifyFirebaseIdToken(
-  idToken: string
-): Promise<{ uid: string; email: string; emailVerified: boolean } | null> {
-  const cfg = loadFirebaseAppletConfig();
-  if (!cfg.apiKey || !idToken || idToken.length > 4096) return null;
-  try {
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      }
-    );
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
-    };
-    const u = data.users?.[0];
-    if (!u?.localId || !u.email || !u.emailVerified) return null;
-    return { uid: u.localId, email: u.email.toLowerCase(), emailVerified: true };
-  } catch {
-    return null;
-  }
-}
-
-async function verifyAuthorizedMember(
-  idToken: string
-): Promise<{ uid: string; email: string; role: string } | null> {
-  const verified = await verifyFirebaseIdToken(idToken);
-  if (!verified) return null;
-  if (BOOTSTRAP_ADMIN_EMAILS.has(verified.email)) {
-    return { uid: verified.uid, email: verified.email, role: 'admin' };
-  }
-
-  const cfg = loadFirebaseAppletConfig();
-  if (!cfg.projectId) return null;
-  const dbId = cfg.firestoreDatabaseId || '(default)';
-  try {
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(verified.uid)}`;
-    const resp = await fetch(url, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    });
-    if (!resp.ok) return null;
-    const docData = (await resp.json()) as {
-      fields?: {
-        role?: { stringValue?: string };
-        workspaceId?: { stringValue?: string };
-      };
-    };
-    const role = docData.fields?.role?.stringValue || '';
-    const workspaceId = docData.fields?.workspaceId?.stringValue || '';
-    if (
-      workspaceId === 'rawafid-main' &&
-      ['admin', 'partner', 'engineer', 'accountant'].includes(role)
-    ) {
-      return { uid: verified.uid, email: verified.email, role };
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 const CACHE_DIR = path.resolve(__dirname, '.cache');
@@ -849,7 +760,7 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
   }
 
   return {
-    workspaceId: String(raw.workspaceId || 'rawafid-main').slice(0, 80),
+    workspaceId: String(raw.workspaceId || 'default').slice(0, 80),
     company,
     ...(siteConfig ? { siteConfig } : {}),
     products,
@@ -879,34 +790,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/repair-membership', async (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token) {
-      res.status(401).json({ error: 'مطلوب تسجيل دخول Firebase صالح.', code: 'missing-id-token' });
-      return;
-    }
-
-    try {
-      res.json(await repairBootstrapMembership(token));
-    } catch (error) {
-      if (error instanceof MembershipRecoveryError) {
-        res.status(error.statusCode).json({ error: error.message, code: error.code });
-        return;
-      }
-      console.error('Bootstrap membership recovery failed:', error instanceof Error ? error.name : 'unknown-error');
-      res.status(500).json({ error: 'تعذر إتمام إصلاح العضوية عبر خدمة الخادم.', code: 'membership-recovery-failed' });
-    }
-  });
-
-  app.get('/api/email-status', async (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const member = await verifyAuthorizedMember(token);
-    if (!member) {
-      res.status(401).json({ error: 'مطلوب تسجيل دخول إداري مخوّل.' });
-      return;
-    }
+  app.get('/api/email-status', (_req: Request, res: Response) => {
     res.json(getEmailDeliveryStatus());
   });
 
@@ -916,16 +800,8 @@ async function startServer() {
     res.json({ snapshot });
   });
 
-  app.post('/api/public-showcase', async (req: Request, res: Response) => {
+  app.post('/api/public-showcase', (req: Request, res: Response) => {
     try {
-      const authHeader = req.headers.authorization || '';
-      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const member = await verifyAuthorizedMember(token);
-      if (!member) {
-        res.status(401).json({ error: 'مطلوب مصادقة Firebase صالحة لتحديث الواجهة العامة.' });
-        return;
-      }
-
       const sanitized = sanitizePublicPayloadServer(req.body);
       if (!sanitized) {
         res.status(400).json({ error: 'صيغة بيانات الكتالوج العام غير صالحة.' });
@@ -946,15 +822,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/public-inquiries', async (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const member = await verifyAuthorizedMember(token);
-    if (!member) {
-      res.status(401).json({ error: 'مطلوب تسجيل دخول إداري مخوّل لعرض رسائل العملاء.' });
-      return;
-    }
-
+  app.get('/api/public-inquiries', (_req: Request, res: Response) => {
     const inquiries = readPersistedInquiries();
     const mail = getEmailDeliveryStatus();
     res.setHeader('Cache-Control', 'no-store');
@@ -1029,14 +897,7 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/public-inquiries/:id', async (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const member = await verifyAuthorizedMember(token);
-    if (!member) {
-      res.status(401).json({ error: 'مطلوب تسجيل دخول إداري مخوّل.' });
-      return;
-    }
+  app.patch('/api/public-inquiries/:id', (req: Request, res: Response) => {
     const targetId = String(req.params.id || '').slice(0, 80);
     const status = String(req.body?.status || '').trim();
     if (!['new', 'contacted', 'quoted', 'closed'].includes(status)) {
@@ -1047,6 +908,15 @@ async function startServer() {
     const updated = list.map((item) => (item.id === targetId ? { ...item, status } : item));
     ensureCacheDir();
     fs.writeFileSync(PUBLIC_INQUIRIES_FILE, JSON.stringify(updated), 'utf8');
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/public-inquiries/:id', (req: Request, res: Response) => {
+    const targetId = String(req.params.id || '').slice(0, 80);
+    const list = readPersistedInquiries();
+    const filtered = list.filter((item) => item.id !== targetId);
+    ensureCacheDir();
+    fs.writeFileSync(PUBLIC_INQUIRIES_FILE, JSON.stringify(filtered), 'utf8');
     res.json({ ok: true });
   });
 
@@ -1321,11 +1191,7 @@ async function startServer() {
 
   if (!isProduction) {
     app.use((req: Request, res: Response, next) => {
-      if (
-        req.path === '/' ||
-        req.path.endsWith('.html') ||
-        req.path.includes('firebase-applet-config.json')
-      ) {
+      if (req.path === '/' || req.path.endsWith('.html')) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       }
       next();

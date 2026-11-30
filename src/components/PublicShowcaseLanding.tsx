@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -9,20 +9,19 @@ import {
   Bot,
   Building2,
   Calculator,
-  Check,
   CheckCircle2,
   ChevronDown,
   ClipboardCheck,
   Clock,
+  Cloud,
   Compass,
-  Copy,
+  Cpu,
   Edit3,
-  ExternalLink,
+  Factory,
   FolderKanban,
   Headphones,
   HeartHandshake,
   HelpCircle,
-  Home,
   Layers,
   Leaf,
   Lock,
@@ -35,16 +34,20 @@ import {
   Moon,
   Package,
   Quote,
+  RefreshCw,
   ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Sparkles,
+  Sprout,
   Sun,
   Target,
+  UserCheck,
   Wind,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
-import firebaseConfig from '../../firebase-applet-config.json';
 import heroSolarImg from '../assets/images/rawafid_solar_hero_1795963600124.jpg';
 import hybridStorageImg from '../assets/images/rawafid_hybrid_storage_1795963600759.jpg';
 import windCommercialImg from '../assets/images/rawafid_wind_commercial_1795963600837.jpg';
@@ -96,18 +99,22 @@ export type PublicSectionId =
   | 'calculator'
   | 'contact';
 
-const SECTION_TABS: Array<{
-  id: PublicSectionId;
-  label: string;
-  icon: React.FC<{ className?: string }>;
-}> = [
-  { id: 'home', label: 'الرئيسية', icon: Home },
-  { id: 'services', label: 'الخدمات', icon: Sparkles },
-  { id: 'systems', label: 'المنظومات', icon: Layers },
-  { id: 'products', label: 'المنتجات', icon: Package },
-  { id: 'projects', label: 'المشاريع', icon: FolderKanban },
-  { id: 'calculator', label: 'الحاسبة', icon: Calculator },
-  { id: 'contact', label: 'تواصل معنا', icon: MessageCircle },
+const HEADER_NAV_LINKS: Array<{ id: PublicSectionId; label: string }> = [
+  { id: 'services', label: 'الخدمات' },
+  { id: 'systems', label: 'المنظومات' },
+  { id: 'products', label: 'المنتجات' },
+  { id: 'projects', label: 'المشاريع' },
+  { id: 'contact', label: 'تواصل معنا' },
+];
+
+const ALL_SECTION_IDS: PublicSectionId[] = [
+  'home',
+  'services',
+  'systems',
+  'products',
+  'projects',
+  'calculator',
+  'contact',
 ];
 
 const PROJECT_STATUS_LABELS: Record<PublicProjectShowcaseItem['status'], string> = {
@@ -117,6 +124,78 @@ const PROJECT_STATUS_LABELS: Record<PublicProjectShowcaseItem['status'], string>
   installed: 'منفّذ ومشغّل بالكامل',
   warranty: 'تحت الكفالة والمتابعة',
 };
+
+const SERVICE_CAPABILITIES = [
+  {
+    index: '01',
+    icon: Sun,
+    title: 'أنظمة الطاقة الشمسية للمنازل',
+    desc: 'تصميم وتركيب أنظمة هجينة ومتصلة بالشبكة بتغطية كاملة للأحمال اليومية.',
+  },
+  {
+    index: '02',
+    icon: BatteryCharging,
+    title: 'حلول تخزين الليثيوم الذكية',
+    desc: 'بطاريات LiFePO4 بعمر يتجاوز 6000 دورة شحن لضمان استمرارية الكهرباء.',
+  },
+  {
+    index: '03',
+    icon: Factory,
+    title: 'المحطات التجارية والصناعية',
+    desc: 'حلول ثلاثية الطور عالية الكفاءة لتقليص التكلفة التشغيلية للمصانع والمنشآت.',
+  },
+  {
+    index: '04',
+    icon: Sprout,
+    title: 'القطاع الزراعي وضخ الآبار',
+    desc: 'عواكس ضخ VFD وتشغيل مستقر للمزارع والمناطق المفتوحة بدون انقطاع.',
+  },
+  {
+    index: '05',
+    icon: Cpu,
+    title: 'الاستشارات والقياس الهندسي',
+    desc: 'حساب دقيق لاستهلاك الموقع ومحاكاة الإنتاجية قبل التنفيذ الميداني.',
+  },
+  {
+    index: '06',
+    icon: Wrench,
+    title: 'الصيانة الدورية والضمان الموثق',
+    desc: 'متابعة ميدانية، فحص دوري، وكفالات مصنعية رسمية ممتدة حتى 25 سنة.',
+  },
+];
+
+const PLATFORM_FEATURES = [
+  {
+    icon: RefreshCw,
+    title: 'مزامنة لحظية بين الأجهزة',
+    desc: 'تحديث فوري للمنتجات والباقات والطلبات عبر السحابة دون تأخير.',
+  },
+  {
+    icon: ShieldCheck,
+    title: 'مصادقة آمنة عبر Google',
+    desc: 'حماية كاملة لبوابة الإدارة والتحقق الصارم من هوية الفريق المخوّل.',
+  },
+  {
+    icon: Cloud,
+    title: 'تخزين سحابي موثوق',
+    desc: 'حفظ تلقائي ومستمر لكافة العقود والبيانات مع نسخ احتياطي آمن.',
+  },
+  {
+    icon: UserCheck,
+    title: 'إدارة صلاحيات مرنة',
+    desc: 'تقسيم دقيق للأدوار بين المدير العام والمشرفين والمحررين والمشاهدين.',
+  },
+  {
+    icon: Zap,
+    title: 'أداء فائق وسرعة استجابة',
+    desc: 'واجهة حديثة خفيفة تضمن استعراض المواصفات والطلبات بسلاسة تامة.',
+  },
+  {
+    icon: Smartphone,
+    title: 'متوافق مع جميع الشاشات',
+    desc: 'تجربة واضحة ومنظمة على الهواتف الذكية والأجهزة اللوحية والحاسوب.',
+  },
+];
 
 const VALUE_ICONS = [Award, ShieldCheck, CheckCircle2, Sparkles, Leaf, Headphones];
 
@@ -135,7 +214,7 @@ function resolveInitialPublicTheme(): 'dark' | 'light' {
 function resolveInitialSectionFromHash(): PublicSectionId {
   if (typeof window === 'undefined') return 'home';
   const raw = window.location.hash.replace('#', '').trim() as PublicSectionId;
-  return SECTION_TABS.some((t) => t.id === raw) ? raw : 'home';
+  return ALL_SECTION_IDS.includes(raw) ? raw : 'home';
 }
 
 function getSystemFallbackImage(targetAudience: PublicSolarSystemItem['targetAudience']): string {
@@ -171,24 +250,88 @@ function getProjectFallbackImage(projectName: string, idx: number): string {
   return projVillaImg;
 }
 
+// Smooth numeric counter for animated stats band
+const AnimatedStatValue: React.FC<{ rawValue: string }> = ({ rawValue }) => {
+  const match = /^([^0-9]*)(\d+(?:\.\d+)?)(.*)$/.exec(String(rawValue || '').trim());
+  const containerRef = useRef<HTMLSpanElement>(null);
+  const [displayText, setDisplayText] = useState(rawValue);
+  const animatedOnceRef = useRef(false);
+
+  useEffect(() => {
+    setDisplayText(rawValue);
+    animatedOnceRef.current = false;
+  }, [rawValue]);
+
+  useEffect(() => {
+    if (!match) return;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+
+    const prefix = match[1];
+    const targetNum = Number(match[2]);
+    const suffix = match[3];
+    const decimals = match[2].includes('.') ? match[2].split('.')[1].length : 0;
+
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0]?.isIntersecting || animatedOnceRef.current) return;
+        animatedOnceRef.current = true;
+        const duration = 900;
+        const start = performance.now();
+
+        const step = (now: number) => {
+          const t = Math.min(1, (now - start) / duration);
+          const eased = 1 - Math.pow(1 - t, 3);
+          const current = (targetNum * eased).toFixed(decimals);
+          setDisplayText(`${prefix}${current}${suffix}`);
+          if (t < 1) {
+            requestAnimationFrame(step);
+          } else {
+            setDisplayText(rawValue);
+          }
+        };
+        requestAnimationFrame(step);
+      },
+      { threshold: 0.25 }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [rawValue, match]);
+
+  return (
+    <span ref={containerRef} className="font-mono tabular-nums">
+      {displayText}
+    </span>
+  );
+};
+
 interface PublicShowcaseLandingProps {
-  unauthorizedUserEmail?: string | null;
   previewMode?: boolean;
   previewSnapshot?: PublicShowcaseSnapshot;
   initialSection?: PublicSectionId;
   onExitPreview?: () => void;
   onEditSection?: (section: PublicSectionId) => void;
+  onEnterAdminPortal?: () => void;
 }
 
 export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
-  unauthorizedUserEmail,
   previewMode = false,
   previewSnapshot,
   initialSection,
   onExitPreview,
   onEditSection,
+  onEnterAdminPortal,
 }) => {
   const {
+    profile,
+    isAuthenticated,
+    isAuthorizedTeamMember,
     isSigningIn,
     authError,
     signInWithGoogle,
@@ -204,14 +347,14 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     () => initialSection || resolveInitialSectionFromHash()
   );
   const [loginModalOpen, setLoginModalOpen] = useState(
-    Boolean(!previewMode && (unauthorizedUserEmail || authError))
+    Boolean(!previewMode && authError)
   );
   const [audienceFilter, setAudienceFilter] = useState<'all' | 'سكني' | 'تجاري' | 'زراعي'>('all');
 
   const [inquiryItems, setInquiryItems] = useState<PublicInquiryItem[]>([]);
   const [inquiryDrawerOpen, setInquiryDrawerOpen] = useState(false);
 
-  // Unified Smart Energy Center state (shared across Hero, Home inline workspace, Calculator tab, and Floating Drawer)
+  // Unified Smart Energy Center state (public site only)
   const [smartCenterOpen, setSmartCenterOpen] = useState(false);
   const [smartCenterTab, setSmartCenterTab] = useState<SmartCenterPanelTab>('calculator');
   const [smartCalcState, setSmartCalcState] = useState<SmartCalculatorState>(
@@ -224,7 +367,6 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [storageImgFailed, setStorageImgFailed] = useState(false);
   const [windImgFailed, setWindImgFailed] = useState(false);
-  const [copiedHost, setCopiedHost] = useState(false);
   const [openFaqId, setOpenFaqId] = useState<string | null>('faq-1');
 
   // Contact / Site Visit Form State
@@ -237,7 +379,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     null
   );
 
-  // Sync Tailwind .dark class & CSS data-theme for root & persist choice cleanly
+  // Sync Tailwind .dark class & CSS data-theme
   useEffect(() => {
     try {
       window.localStorage.setItem(PUBLIC_THEME_STORAGE_KEY, publicTheme);
@@ -271,7 +413,6 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     [snapshot.siteConfig]
   );
 
-  // Reset image error flags if admin updates image URLs
   useEffect(() => {
     setHeroImgFailed(false);
   }, [siteConfig.heroImageUrl]);
@@ -281,7 +422,6 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
     setWindImgFailed(false);
   }, [siteConfig.servicesCards]);
 
-  // Keep SEO Title & Canonical URL synced with company info
   useEffect(() => {
     if (previewMode) return;
     const companyName = company.companyNameAr || COMPANY_INFO.nameAr;
@@ -463,8 +603,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
       setVisitFeedback({
         type: 'ok',
         text: res.emailDelivered
-          ? 'تم استلام طلبك بنجاح وإرساله للفريق الهندسي عبر البريد والسجل — سنتواصل معك في أقرب وقت.'
-          : 'تم حفظ طلبك بنجاح في سجل الفريق الهندسي (إشعارات البريد الإلكتروني غير مفعّلة حالياً، ويمكنك أيضاً إرسال نسخة عبر زر واتساب لمتابعة فورية).',
+          ? 'تم استلام طلبك بنجاح وإرساله للفريق الهندسي — سنتواصل معك في أقرب وقت.'
+          : 'تم حفظ طلبك بنجاح في سجل الفريق الهندسي، ويمكنك أيضاً إرسال نسخة عبر زر واتساب لمتابعة فورية.',
       });
       setVisitName('');
       setVisitCompany('');
@@ -476,6 +616,14 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
         text: res.error || 'تعذر حفظ الطلب حالياً — يمكنك التواصل معنا مباشرة عبر واتساب.',
       });
     }
+  };
+
+  const handlePrimaryAuthCta = () => {
+    if (isAuthorizedTeamMember && onEnterAdminPortal) {
+      onEnterAdminPortal();
+      return;
+    }
+    setLoginModalOpen(true);
   };
 
   const serviceCards =
@@ -511,27 +659,24 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   const resolvedHeroImage = siteConfig.heroImageUrl || heroSolarImg;
   const resolvedSvc1Image = svc1?.imageUrl || hybridStorageImg;
   const resolvedSvc2Image = svc2?.imageUrl || windCommercialImg;
-  const eyebrowText =
-    siteConfig.heroEyebrow ||
-    `${company.locationAr || 'الخليل - فلسطين'} · ${company.agentsAr || COMPANY_INFO.agentsAr}`;
 
   return (
     <div dir="rtl" className={publicTheme === 'dark' ? 'dark' : ''}>
-      <div className="min-h-screen bg-[#f4f6f9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
-        {/* Editable Announcement / Promo Banner */}
+      <div className="min-h-screen bg-white dark:bg-slate-950 text-[#06294e] dark:text-slate-100 flex flex-col transition-colors duration-200">
+        {/* Optional Promo Bar */}
         {siteConfig.promoEnabled && siteConfig.promoText && (
-          <div className="bg-[#06294e] dark:bg-slate-900 text-white border-b border-[#041d38] dark:border-slate-800 px-4 py-2 text-xs sm:text-sm font-bold">
+          <div className="bg-[#06294e] dark:bg-slate-900 text-white px-4 py-2 text-xs font-bold border-b border-[#0b396b] dark:border-slate-800">
             <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-3 text-center">
-              <span className="inline-flex items-center gap-1.5 font-black text-[#ffb07a]">
-                <Megaphone className="w-4 h-4 shrink-0 text-[#f37021]" />
-                <span>{siteConfig.promoBadge || 'معاينة هندسية مجانية'}:</span>
+              <span className="inline-flex items-center gap-1.5 text-[#ffb07a]">
+                <Megaphone className="w-3.5 h-3.5 shrink-0 text-[#f37021]" />
+                <span>{siteConfig.promoBadge || 'معاينة هندسية مجانية'}</span>
               </span>
-              <span className="text-slate-100">{siteConfig.promoText}</span>
+              <span className="text-slate-200">{siteConfig.promoText}</span>
               {siteConfig.promoCtaLabel && (
                 <button
                   type="button"
                   onClick={() => switchSection('contact')}
-                  className="px-3.5 py-1 rounded-lg bg-[#f37021] text-white text-xs font-black hover:bg-[#d95d14] transition whitespace-nowrap shadow-sm"
+                  className="px-3 py-1 rounded-md bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-bold transition whitespace-nowrap"
                 >
                   {siteConfig.promoCtaLabel}
                 </button>
@@ -540,306 +685,386 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           </div>
         )}
 
-        {/* Strict 3-Zone Sticky Header */}
-        <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/92 backdrop-blur-md border-b border-[#cbd5e1] dark:border-slate-800/80 border-t-[3px] border-t-[#06294e] dark:border-t-[#f37021] shadow-[0_2px_16px_-6px_rgba(6,41,78,0.1)] dark:shadow-none">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[76px] flex items-center justify-between gap-3">
-            {/* Zone 1: Prominent Brand Logo & Title */}
+        {/* Strict 3-Zone Top Navigation Bar */}
+        <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-8">
+            {/* Zone 1: Clean single-line Brand Wordmark */}
             <button
               type="button"
               onClick={() => switchSection('home')}
-              className="flex items-center gap-3.5 text-sm sm:text-base font-extrabold text-[#06294e] dark:text-white whitespace-nowrap shrink-0 text-right group"
+              className="flex items-center gap-2.5 text-base sm:text-lg font-black text-[#06294e] dark:text-white whitespace-nowrap shrink-0"
             >
               <RawafidLogo
                 variant="icon"
-                width={70}
-                height={46}
+                width={54}
+                height={36}
                 customSrc={company.logoDataUrl || undefined}
               />
-              <div className="flex flex-col leading-tight">
-                <span className="font-black text-[#06294e] dark:text-white group-hover:text-[#f37021] transition-colors">
-                  {company.companyNameAr || COMPANY_INFO.nameAr}
-                </span>
-                <span className="hidden sm:block text-[10px] font-bold text-slate-600 dark:text-slate-400 tracking-wide">
-                  {company.companyNameEn || COMPANY_INFO.nameEn}
-                </span>
-              </div>
+              <span>{company.companyNameAr || COMPANY_INFO.nameAr}</span>
             </button>
 
-            {/* Zone 2: Clean Section Tab Navigation */}
+            {/* Zone 2: 5 Clean Single-Line Nav Links */}
             <nav
-              aria-label="أقسام الموقع"
-              className="hidden lg:flex items-center gap-1 bg-[#f4f7fb] dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-1"
+              aria-label="التنقل الرئيسي"
+              className="hidden lg:flex items-center gap-7 text-sm font-semibold text-slate-600 dark:text-slate-300"
             >
-              {SECTION_TABS.map((tab) => {
-                const Icon = tab.icon;
-                const isActive = activeSection === tab.id;
+              {HEADER_NAV_LINKS.map((link) => {
+                const isActive = activeSection === link.id;
                 return (
                   <button
-                    key={tab.id}
+                    key={link.id}
                     type="button"
-                    onClick={() => switchSection(tab.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
+                    onClick={() => switchSection(link.id)}
+                    className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                       isActive
-                        ? 'bg-[#06294e] text-white dark:bg-[#f37021] dark:text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white hover:bg-white dark:hover:bg-slate-800/70'
+                        ? 'text-[#06294e] dark:text-white border-[#f37021] font-bold'
+                        : 'border-transparent hover:text-[#06294e] dark:hover:text-white'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{tab.label}</span>
+                    {link.label}
                   </button>
                 );
               })}
             </nav>
 
-            {/* Zone 3: Theme Switcher + Primary Action */}
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setPublicTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                title={publicTheme === 'dark' ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
-                aria-label={publicTheme === 'dark' ? 'تفعيل الوضع النهاري' : 'تفعيل الوضع الليلي'}
-                className="px-2.5 sm:px-3 py-2 rounded-xl bg-[#f4f7fb] dark:bg-slate-900 hover:bg-[#e8eff7] dark:hover:bg-slate-800 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-amber-300 text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
-              >
-                {publicTheme === 'dark' ? (
-                  <>
-                    <Sun className="w-4 h-4 shrink-0 text-amber-400" />
-                    <span className="hidden sm:inline">نهاري</span>
-                  </>
-                ) : (
-                  <>
-                    <Moon className="w-4 h-4 shrink-0 text-[#06294e]" />
-                    <span className="hidden sm:inline">ليلي</span>
-                  </>
-                )}
-              </button>
-
+            {/* Zone 3: Single Primary Action */}
+            <div className="flex items-center shrink-0">
               {previewMode ? (
-                <>
-                  {onEditSection && (
-                    <button
-                      type="button"
-                      onClick={() => onEditSection(activeSection)}
-                      className="px-3.5 py-2 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#06294e]/25 dark:border-[#f37021]/40 text-[#06294e] dark:text-[#ff944d] text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden sm:inline">تعديل هذا القسم</span>
-                    </button>
-                  )}
-                  {onExitPreview && (
-                    <button
-                      type="button"
-                      onClick={onExitPreview}
-                      className="px-3.5 py-2 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                      <span>عودة للوحة الإدارة</span>
-                    </button>
-                  )}
-                </>
+                <button
+                  type="button"
+                  onClick={() => (onExitPreview ? onExitPreview() : onEditSection?.(activeSection))}
+                  className="px-4 py-2 rounded-lg bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>عودة للوحة الإدارة</span>
+                </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => setLoginModalOpen(true)}
-                  className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs sm:text-sm font-black flex items-center gap-2 transition whitespace-nowrap shrink-0 shadow-sm"
+                  onClick={handlePrimaryAuthCta}
+                  className="px-4 py-2 rounded-lg bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0"
                 >
                   <LogIn className="w-4 h-4 shrink-0" />
-                  <span>{unauthorizedUserEmail ? 'حالة الدخول' : 'تسجيل الدخول'}</span>
+                  <span>
+                    {isAuthorizedTeamMember
+                      ? 'لوحة الإدارة'
+                      : isAuthenticated
+                        ? 'حسابي'
+                        : 'دخول الإدارة'}
+                  </span>
                 </button>
               )}
             </div>
           </div>
 
-          {/* Mobile / Tablet Single-Tap Horizontal Section Switcher */}
-          <div className="lg:hidden border-t border-[#d5e0ec] dark:border-slate-800/80 bg-white/95 dark:bg-slate-950/95 px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
-            {SECTION_TABS.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeSection === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => switchSection(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
-                      : 'bg-[#f4f7fb] dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-[#d5e0ec] dark:border-slate-800'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+          {/* Mobile compact nav strip */}
+          <div className="lg:hidden border-t border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center gap-2 overflow-x-auto bg-[#f8fafc] dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => switchSection('home')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold whitespace-nowrap shrink-0 ${
+                activeSection === 'home'
+                  ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              الرئيسية
+            </button>
+            {HEADER_NAV_LINKS.map((link) => (
+              <button
+                key={link.id}
+                type="button"
+                onClick={() => switchSection(link.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold whitespace-nowrap shrink-0 ${
+                  activeSection === link.id
+                    ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
+                    : 'text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {link.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => switchSection('calculator')}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold whitespace-nowrap shrink-0 ${
+                activeSection === 'calculator'
+                  ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              الحاسبة
+            </button>
           </div>
         </header>
 
-        {/* Main Active Section Viewport */}
+        {/* Main Viewport */}
         <main className="flex-1">
-          {/* SECTION 1: HOME */}
+          {/* SECTION 1: MODERN REDESIGNED HOMEPAGE */}
           {activeSection === 'home' && (
-            <section className="py-10 lg:py-14">
-              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
-                {/* Hero Row */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
-                  <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
-                    {/* Prominent Official Brand Identity Card */}
-                    <div className="inline-flex items-center gap-4 self-start bg-white dark:bg-slate-900/85 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl px-4 py-3 shadow-[0_6px_22px_-8px_rgba(6,41,78,0.12)] dark:shadow-none">
-                      <RawafidLogo
-                        variant="hero"
-                        width={104}
-                        height={68}
-                        customSrc={company.logoDataUrl || undefined}
-                      />
-                      <div className="space-y-0.5 text-right">
-                        <div className="text-sm sm:text-base font-black text-[#06294e] dark:text-white">
-                          {company.companyNameAr || COMPANY_INFO.nameAr}
-                        </div>
-                        <div className="text-[11px] font-bold text-[#d95d14] dark:text-[#ff944d]">
-                          {company.companyNameEn || COMPANY_INFO.nameEn}
-                        </div>
+            <>
+              {/* 1. Modern Split Hero Section (White + Dark Navy) */}
+              <section className="bg-white dark:bg-slate-950 py-12 lg:py-20 border-b border-slate-200 dark:border-slate-800">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+                    <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+                      <div className="flex items-center gap-2 text-xs font-bold text-[#f37021]">
+                        <span>{company.locationAr || 'الخليل - فلسطين'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-slate-600 dark:text-slate-400">
+                          {company.agentsAr || COMPANY_INFO.agentsAr}
+                        </span>
+                      </div>
+
+                      <h1 className="text-3xl sm:text-4xl lg:text-[2.85rem] font-black text-[#06294e] dark:text-white leading-[1.2] text-balance max-w-2xl">
+                        {siteConfig.heroTitle}
+                      </h1>
+
+                      <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+                        {siteConfig.heroSubtitle}
+                      </p>
+
+                      {/* Single Primary CTA + Clean Secondary Controls */}
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => switchSection('contact')}
+                          className="px-6 py-3 rounded-lg bg-[#f37021] hover:bg-[#d95d14] text-white text-sm font-black flex items-center gap-2 transition whitespace-nowrap"
+                        >
+                          <MessageCircle className="w-4 h-4 shrink-0" />
+                          <span>{siteConfig.heroPrimaryCta || 'اطلب معاينة وعرض سعر'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSmartCenterTab('calculator');
+                            setSmartCenterOpen(true);
+                          }}
+                          className="px-5 py-3 rounded-lg bg-[#06294e] hover:bg-[#0b396b] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-bold flex items-center gap-2 transition whitespace-nowrap"
+                        >
+                          <Bot className="w-4 h-4 shrink-0 text-[#f37021]" />
+                          <span>مركز الطاقة الذكي</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => switchSection('products')}
+                          className="px-5 py-3 rounded-lg bg-[#f8fafc] dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap"
+                        >
+                          <span>تصفح المنتجات</span>
+                          <ArrowUpLeft className="w-4 h-4 shrink-0" />
+                        </button>
                       </div>
                     </div>
 
-                    <div className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-[#ff944d]">
-                      {eyebrowText}
-                    </div>
-
-                    <h1 className="text-3xl sm:text-4xl lg:text-[2.65rem] font-black text-[#06294e] dark:text-white leading-[1.22] text-balance">
-                      {siteConfig.heroTitle}
-                    </h1>
-
-                    <p className="text-sm sm:text-base text-slate-700 dark:text-slate-300 leading-relaxed max-w-2xl">
-                      {siteConfig.heroSubtitle}
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => switchSection('contact')}
-                        className="px-6 py-3 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
-                      >
-                        <MessageCircle className="w-4 h-4 shrink-0" />
-                        <span>{siteConfig.heroPrimaryCta || 'اطلب معاينة وعرض سعر'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSmartCenterTab('calculator');
-                          setSmartCenterOpen(true);
-                        }}
-                        className="px-5 py-3 rounded-xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
-                      >
-                        <Bot className="w-4 h-4 shrink-0 text-[#ff944d]" />
-                        <span>مركز الطاقة الذكي</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => switchSection('products')}
-                        className="px-5 py-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#f7f9fc] dark:hover:bg-slate-800 border border-[#cbd5e1] dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shadow-xs"
-                      >
-                        <span>{siteConfig.heroSecondaryCta || 'تصفح المنتجات والمخزون'}</span>
-                        <ArrowUpLeft className="w-4 h-4 shrink-0" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openWhatsAppInquiry(
-                            `السلام عليكم، أود الاستفسار عن أنظمة الطاقة الشمسية لدى ${company.companyNameAr}`
-                          )
-                        }
-                        className="px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-black flex items-center gap-2 transition whitespace-nowrap shadow-sm"
-                      >
-                        <MessageCircle className="w-4 h-4 shrink-0" />
-                        <span>تواصل عبر واتساب</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="lg:col-span-6">
-                    <div className="relative rounded-2xl overflow-hidden border border-[#d5e0ec] dark:border-slate-800 bg-[#06294e] aspect-[16/9] lg:h-full lg:aspect-auto min-h-[270px] shadow-lg shadow-[#06294e]/10 dark:shadow-none">
-                      {!heroImgFailed ? (
-                        <img
-                          src={resolvedHeroImage}
-                          alt={siteConfig.heroTitle || 'تركيب ألواح طاقة شمسية حديثة'}
-                          loading="eager"
-                          fetchPriority="high"
-                          referrerPolicy="no-referrer"
-                          onError={() => setHeroImgFailed(true)}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#06294e] via-slate-950 to-[#06294e] p-8 text-center gap-3">
-                          <Sun className="w-14 h-14 text-[#f37021]" />
-                          <span className="text-sm font-bold text-slate-200">
-                            {company.companyNameAr || COMPANY_INFO.nameAr}
-                          </span>
+                    <div className="lg:col-span-6">
+                      <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#06294e] aspect-[16/9] lg:h-full lg:aspect-auto min-h-[290px]">
+                        {!heroImgFailed ? (
+                          <img
+                            src={resolvedHeroImage}
+                            alt={siteConfig.heroTitle || 'تركيب منظومة طاقة شمسية متكاملة'}
+                            loading="eager"
+                            fetchPriority="high"
+                            referrerPolicy="no-referrer"
+                            onError={() => setHeroImgFailed(true)}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center bg-[#06294e] p-8 text-center gap-3">
+                            <Sun className="w-12 h-12 text-[#f37021]" />
+                            <span className="text-sm font-bold text-slate-200">
+                              {company.companyNameAr || COMPANY_INFO.nameAr}
+                            </span>
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#06294e]/90 via-[#06294e]/25 to-transparent pointer-events-none" />
+                        <div className="absolute bottom-4 right-5 left-5 flex items-center justify-between gap-2 text-xs text-white">
+                          <span className="font-bold">{siteConfig.heroImageCaption}</span>
+                          <span className="text-slate-300 font-semibold">Deye · Jinko · LiFePO4</span>
                         </div>
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#06294e]/90 via-slate-950/20 to-transparent pointer-events-none" />
-                      <div className="absolute bottom-4 right-4 left-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-100">
-                        <span className="font-bold">{siteConfig.heroImageCaption}</span>
-                        <span className="text-[#ff944d] font-semibold">Solar · Hybrid · Storage</span>
                       </div>
                     </div>
                   </div>
-                </div>
 
-                {/* Live 4-Metric Trust Strip */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-6 border-t border-[#d5e0ec] dark:border-slate-800/80">
-                  <button
-                    type="button"
-                    onClick={() => switchSection('products')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-[#06294e]/40 dark:hover:border-[#f37021]/50 border border-[#d5e0ec] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                  >
-                    <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white font-mono tabular-nums">
-                      {availableProductsCount}+
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      صنف ومعدّة متوفرة بالمستودع
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchSection('systems')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-[#f37021]/50 border border-[#d5e0ec] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                  >
-                    <div className="text-2xl sm:text-3xl font-black text-[#d95d14] dark:text-[#ff944d] font-mono tabular-nums">
-                      {visibleSystems.length}
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      باقات ومنظومات طاقة معتمدة
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchSection('projects')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-[#06294e]/40 dark:hover:border-[#f37021]/50 border border-[#d5e0ec] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                  >
-                    <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white font-mono tabular-nums">
-                      {visibleProjects.length > 0 ? visibleProjects.length : '100%'}
-                    </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      {visibleProjects.length > 0
-                        ? 'مشاريع منشورة في السجل الحي'
-                        : 'إشراف هندسي وعقود موثّقة'}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchSection('services')}
-                    className="text-right bg-white dark:bg-slate-900/70 hover:border-emerald-500/50 border border-[#cbd5e1] dark:border-slate-800/90 rounded-2xl p-4 sm:p-5 transition shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                  >
-                    <div className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
-                      {siteConfig.heroMetric4Value || '25 سنة'}
-                    </div>
-                    <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                      {siteConfig.heroMetric4Label || 'ضمان إنتاج الألواح الشمسية'}
-                    </div>
-                  </button>
+                  {/* Full-width 4-Metric Proof Row */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-8 border-t border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => switchSection('products')}
+                      className="text-right bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#06294e] dark:hover:border-[#f37021] rounded-xl p-5 transition"
+                    >
+                      <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white font-mono tabular-nums">
+                        {availableProductsCount}+
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                        صنف ومعدّة جاهزة بالمستودع
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchSection('systems')}
+                      className="text-right bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#f37021] rounded-xl p-5 transition"
+                    >
+                      <div className="text-2xl sm:text-3xl font-black text-[#f37021] font-mono tabular-nums">
+                        {visibleSystems.length}
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                        منظومات طاقة معتمدة ومتكاملة
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchSection('projects')}
+                      className="text-right bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#06294e] dark:hover:border-[#f37021] rounded-xl p-5 transition"
+                    >
+                      <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white font-mono tabular-nums">
+                        {visibleProjects.length > 0 ? visibleProjects.length : '100%'}
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                        {visibleProjects.length > 0
+                          ? 'مشاريع منشورة في السجل الحي'
+                          : 'إشراف هندسي وعقود موثقة'}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchSection('services')}
+                      className="text-right bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-600 rounded-xl p-5 transition"
+                    >
+                      <div className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
+                        {siteConfig.heroMetric4Value || '25 سنة'}
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                        {siteConfig.heroMetric4Label || 'ضمان إنتاج الألواح الشمسية'}
+                      </div>
+                    </button>
+                  </div>
                 </div>
+              </section>
 
-                {/* Unified Smart Energy Center (Smart Calculator + AI Energy Consultant + Quote & Export) */}
-                <div id="ai-energy-consultant" className="scroll-mt-24">
+              {/* 2. Services Grid (6 Modern Cards with Icons) */}
+              <section className="bg-[#f8fafc] dark:bg-slate-900/50 py-14 lg:py-20 border-b border-slate-200 dark:border-slate-800">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                    <div className="space-y-2 max-w-2xl">
+                      <div className="text-xs font-bold text-[#f37021]">
+                        {siteConfig.servicesSectionTag || 'الخدمات والحلول الهندسية'}
+                      </div>
+                      <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
+                        حلول متكاملة للطاقة البديلة والتخزين
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => switchSection('services')}
+                      className="text-sm font-bold text-[#06294e] dark:text-[#ffb07a] hover:text-[#f37021] flex items-center gap-1.5 whitespace-nowrap self-start sm:self-auto"
+                    >
+                      <span>تفاصيل كافة الخدمات</span>
+                      <ArrowUpLeft className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {SERVICE_CAPABILITIES.map((srv) => {
+                      const Icon = srv.icon;
+                      return (
+                        <article
+                          key={srv.index}
+                          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3"
+                        >
+                          <div className="flex items-center justify-between">
+                            <div className="w-10 h-10 rounded-xl bg-[#06294e]/8 dark:bg-[#f37021]/15 flex items-center justify-center">
+                              <Icon className="w-5 h-5 text-[#06294e] dark:text-[#f37021]" />
+                            </div>
+                            <span className="text-xs font-mono font-bold text-slate-400 tabular-nums">
+                              {srv.index}.
+                            </span>
+                          </div>
+                          <h3 className="text-base sm:text-lg font-black text-[#06294e] dark:text-white">
+                            {srv.title}
+                          </h3>
+                          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {srv.desc}
+                          </p>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+
+              {/* 3. Animated Statistics Band (Dark Navy High Contrast) */}
+              <section className="bg-[#06294e] dark:bg-slate-900 py-14 text-white border-b border-[#0b396b] dark:border-slate-800">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+                  <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                    <div className="space-y-1">
+                      <span className="text-xs font-bold text-[#ffb07a]">أرقام وإنجازات موثوقة</span>
+                      <h2 className="text-2xl sm:text-3xl font-black text-white">
+                        أداء هندسي مثبت في المشاريع الميدانية
+                      </h2>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-6">
+                    {statsList.map((stat, idx) => (
+                      <div
+                        key={stat.id || idx}
+                        className="bg-[#0b1c33]/70 dark:bg-slate-950/60 border border-white/10 rounded-2xl p-5 sm:p-6 space-y-1.5"
+                      >
+                        <div className="text-2xl sm:text-4xl font-black text-[#f37021]">
+                          <AnimatedStatValue rawValue={stat.value} />
+                        </div>
+                        <div className="text-sm font-bold text-white">{stat.label}</div>
+                        {stat.note && (
+                          <div className="text-xs text-slate-300">{stat.note}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              {/* 4. Platform & Technical Architecture Features (6 Cards) */}
+              <section className="bg-white dark:bg-slate-950 py-14 lg:py-20 border-b border-slate-200 dark:border-slate-800">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
+                  <div className="space-y-2 max-w-2xl">
+                    <div className="text-xs font-bold text-[#f37021]">بنية تقنية متطورة</div>
+                    <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
+                      لماذا تعتمد مؤسستك على منصة الروافد؟
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {PLATFORM_FEATURES.map((feat) => {
+                      const Icon = feat.icon;
+                      return (
+                        <article
+                          key={feat.title}
+                          className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-2.5"
+                        >
+                          <div className="w-9 h-9 rounded-lg bg-[#f37021]/12 flex items-center justify-center">
+                            <Icon className="w-4 h-4 text-[#f37021]" />
+                          </div>
+                          <h3 className="text-base font-black text-[#06294e] dark:text-white">
+                            {feat.title}
+                          </h3>
+                          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {feat.desc}
+                          </p>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+
+              {/* 5. Smart Energy Center (Strictly Public Website Only) */}
+              <section
+                id="ai-energy-consultant"
+                className="bg-[#f8fafc] dark:bg-slate-900/50 py-14 border-b border-slate-200 dark:border-slate-800 scroll-mt-24"
+              >
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                   <SmartEnergyWorkspace
                     snapshot={snapshot}
                     calcState={smartCalcState}
@@ -860,26 +1085,24 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     sectionSubtitle={siteConfig.aiConsultantSubtitle}
                   />
                 </div>
+              </section>
 
-                {/* Editorial Block: من نحن */}
-                <div className="bg-white dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <div className="lg:col-span-5 space-y-2.5">
-                      <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
+              {/* 6. About, Values, Certifications, Testimonials & FAQs */}
+              <section className="bg-white dark:bg-slate-950 py-14 lg:py-20">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-14">
+                  {/* About + Vision / Mission */}
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                    <div className="lg:col-span-5 space-y-3">
+                      <div className="text-xs font-bold text-[#f37021]">
                         {siteConfig.aboutTag || 'من نحن'}
                       </div>
-                      <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white leading-snug">
+                      <h2 className="text-2xl font-black text-[#06294e] dark:text-white leading-snug">
                         {siteConfig.aboutTitle}
                       </h2>
-                      <div className="flex flex-wrap gap-2 pt-2">
-                        <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#06294e] dark:text-slate-300 bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-lg px-3 py-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                          <span>{company.locationAr || 'الخليل - فلسطين'}</span>
-                        </div>
-                        <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#06294e] dark:text-slate-300 bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-lg px-3 py-1.5">
-                          <BadgeCheck className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                          <span>{company.agentsAr || COMPANY_INFO.agentsAr}</span>
-                        </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-600 dark:text-slate-400 pt-1">
+                        <span>{company.locationAr || 'الخليل - فلسطين'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{company.agentsAr || COMPANY_INFO.agentsAr}</span>
                       </div>
                     </div>
                     <div className="lg:col-span-7 space-y-3 text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -891,323 +1114,206 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       )}
                     </div>
                   </div>
-                </div>
 
-                {/* Vision & Mission 2-Column Block */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <article className="bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-3 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-10 h-10 rounded-xl bg-[#06294e]/8 dark:bg-[#f37021]/15 border border-[#06294e]/15 dark:border-[#f37021]/30 flex items-center justify-center shrink-0">
-                        <Compass className="w-5 h-5 text-[#06294e] dark:text-[#ff944d]" />
+                  {/* Vision & Mission */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <article className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-2.5">
+                      <div className="flex items-center gap-2.5">
+                        <Compass className="w-5 h-5 text-[#f37021]" />
+                        <h3 className="text-lg font-black text-[#06294e] dark:text-white">
+                          {siteConfig.visionTitle || 'رؤيتنا'}
+                        </h3>
                       </div>
-                      <h2 className="text-lg sm:text-xl font-black text-[#06294e] dark:text-white">
-                        {siteConfig.visionTitle || 'رؤيتنا'}
-                      </h2>
-                    </div>
-                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {siteConfig.visionText}
-                    </p>
-                  </article>
-
-                  <article className="bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-3 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-10 h-10 rounded-xl bg-emerald-500/12 border border-emerald-500/30 flex items-center justify-center shrink-0">
-                        <Target className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {siteConfig.visionText}
+                      </p>
+                    </article>
+                    <article className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-2.5">
+                      <div className="flex items-center gap-2.5">
+                        <Target className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                        <h3 className="text-lg font-black text-[#06294e] dark:text-white">
+                          {siteConfig.missionTitle || 'رسالتنا'}
+                        </h3>
                       </div>
-                      <h2 className="text-lg sm:text-xl font-black text-[#06294e] dark:text-white">
-                        {siteConfig.missionTitle || 'رسالتنا'}
-                      </h2>
-                    </div>
-                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {siteConfig.missionText}
-                    </p>
-                  </article>
-                </div>
-
-                {/* Core Values (قيمنا - 6 Cards) */}
-                <div className="space-y-5">
-                  <div className="space-y-1">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
-                      {siteConfig.valuesTag || 'مبادئنا الراسخة'}
-                    </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
-                      {siteConfig.valuesTitle || 'قيمنا'}
-                    </h2>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {siteConfig.missionText}
+                      </p>
+                    </article>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {valuesList.map((val, idx) => {
-                      const ValIcon = VALUE_ICONS[idx % VALUE_ICONS.length];
-                      return (
-                        <article
-                          key={val.id || idx}
-                          className="bg-white dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-5 space-y-2.5 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <div className="w-9 h-9 rounded-xl bg-[#f37021]/10 border border-[#f37021]/25 flex items-center justify-center shrink-0">
-                              <ValIcon className="w-4 h-4 text-[#d95d14] dark:text-[#ff944d]" />
+                  {/* Core Values */}
+                  <div className="space-y-5">
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-[#f37021]">
+                        {siteConfig.valuesTag || 'مبادئنا الراسخة'}
+                      </div>
+                      <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
+                        {siteConfig.valuesTitle || 'قيمنا'}
+                      </h2>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {valuesList.map((val, idx) => {
+                        const ValIcon = VALUE_ICONS[idx % VALUE_ICONS.length];
+                        return (
+                          <article
+                            key={val.id || idx}
+                            className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2"
+                          >
+                            <div className="flex items-center gap-2">
+                              <ValIcon className="w-4 h-4 text-[#f37021] shrink-0" />
+                              <h3 className="text-base font-black text-[#06294e] dark:text-white">
+                                {val.title}
+                              </h3>
                             </div>
-                            <h3 className="text-base font-black text-[#06294e] dark:text-white">
-                              {val.title}
-                            </h3>
+                            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                              {val.description}
+                            </p>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Certifications */}
+                  <div className="space-y-5">
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-[#f37021] flex items-center gap-1.5">
+                        <BadgeCheck className="w-4 h-4" />
+                        <span>معايير الاعتماد والسلامة</span>
+                      </div>
+                      <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
+                        {siteConfig.certificationsTitle || 'الاعتمادات ومعايير الجودة الهندسية'}
+                      </h2>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {certificationsList.map((cert, idx) => (
+                        <article
+                          key={cert.id || idx}
+                          className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2"
+                        >
+                          <div className="text-xs font-mono font-black text-[#f37021]">
+                            {cert.code}
                           </div>
-                          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                            {val.description}
+                          <h3 className="text-sm sm:text-base font-black text-[#06294e] dark:text-white">
+                            {cert.title}
+                          </h3>
+                          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {cert.issuer}
                           </p>
                         </article>
-                      );
-                    })}
+                      ))}
+                    </div>
                   </div>
-                </div>
 
-                {/* Company Track Record Stats Strip (Editable via Admin) */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  {statsList.map((stat, idx) => (
-                    <div
-                      key={stat.id || idx}
-                      className="bg-white dark:bg-slate-900/70 border border-[#d5e0ec] dark:border-slate-800 border-t-[3px] border-t-[#f37021] rounded-2xl p-4 sm:p-5 space-y-1 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                    >
-                      <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-[#ff944d] font-mono tabular-nums">
-                        {stat.value}
+                  {/* Testimonials */}
+                  <div className="space-y-5">
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-[#f37021] flex items-center gap-1.5">
+                        <Quote className="w-4 h-4" />
+                        <span>تجارب حقيقية في الميدان</span>
                       </div>
-                      <div className="text-xs sm:text-sm font-black text-[#06294e] dark:text-white">
-                        {stat.label}
-                      </div>
-                      {stat.note && (
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {stat.note}
-                        </div>
-                      )}
+                      <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
+                        {siteConfig.testimonialsTitle || 'آراء وثقة عملائنا في القطاعات كافة'}
+                      </h2>
                     </div>
-                  ))}
-                </div>
-
-                {/* Certifications & Engineering Standards */}
-                <div className="space-y-5">
-                  <div className="space-y-1">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
-                      <BadgeCheck className="w-4 h-4" />
-                      <span>معايير الاعتماد والسلامة</span>
-                    </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
-                      {siteConfig.certificationsTitle || 'الاعتمادات ومعايير الجودة الهندسية'}
-                    </h2>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {certificationsList.map((cert, idx) => (
-                      <article
-                        key={cert.id || idx}
-                        className="bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-5 space-y-2 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                      >
-                        <div className="inline-block px-2.5 py-1 rounded-lg bg-[#06294e] dark:bg-[#f37021]/15 border border-[#06294e] dark:border-[#f37021]/30 text-[11px] font-mono font-black text-white dark:text-[#ff944d]">
-                          {cert.code}
-                        </div>
-                        <h3 className="text-sm sm:text-base font-black text-[#06294e] dark:text-white">
-                          {cert.title}
-                        </h3>
-                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                          {cert.issuer}
-                        </p>
-                      </article>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Client Testimonials */}
-                <div className="space-y-5">
-                  <div className="space-y-1">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
-                      <Quote className="w-4 h-4" />
-                      <span>تجارب حقيقية في الميدان</span>
-                    </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
-                      {siteConfig.testimonialsTitle || 'آراء وثقة عملائنا في القطاعات كافة'}
-                    </h2>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                    {testimonialsList.map((t, idx) => (
-                      <article
-                        key={t.id || idx}
-                        className="bg-white dark:bg-slate-900/85 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-4 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                      >
-                        <div className="space-y-3">
-                          <Quote className="w-6 h-6 text-[#f37021]/75" />
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                      {testimonialsList.map((t, idx) => (
+                        <article
+                          key={t.id || idx}
+                          className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 flex flex-col justify-between gap-4"
+                        >
                           <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                             «{t.quote}»
                           </p>
-                        </div>
-                        <div className="pt-3 border-t border-[#d5e0ec] dark:border-slate-800 space-y-0.5">
-                          <div className="text-xs sm:text-sm font-black text-[#06294e] dark:text-white">
-                            {t.author || t.clientLabel}
+                          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                            <span className="font-black text-[#06294e] dark:text-white">
+                              {t.author || t.clientLabel}
+                            </span>
+                            <span className="font-semibold text-[#f37021]">{t.sector}</span>
                           </div>
-                          <div className="text-[11px] font-semibold text-[#d95d14] dark:text-[#ff944d]">
-                            {t.sector}
-                          </div>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Interactive FAQ Accordion */}
-                <div className="bg-white dark:bg-slate-900/80 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
-                  <div className="space-y-1">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
-                      <HelpCircle className="w-4 h-4" />
-                      <span>إجابات هندسية واضحة</span>
+                        </article>
+                      ))}
                     </div>
-                    <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
-                      {siteConfig.faqTitle || 'الأسئلة الشائعة حول الأنظمة الشمسية والتخزين'}
-                    </h2>
                   </div>
 
-                  <div className="divide-y divide-[#e2eaf3] dark:divide-slate-800">
-                    {faqsList.map((faq, idx) => {
-                      const faqKey = faq.id || `faq-${idx}`;
-                      const isOpen = openFaqId === faqKey;
-                      return (
-                        <div key={faqKey} className="py-3 first:pt-0 last:pb-0">
-                          <button
-                            type="button"
-                            onClick={() => setOpenFaqId(isOpen ? null : faqKey)}
-                            aria-expanded={isOpen}
-                            className="w-full flex items-center justify-between gap-4 py-2 text-right font-black text-sm sm:text-base text-[#06294e] dark:text-white hover:text-[#f37021] dark:hover:text-[#ff944d] transition"
-                          >
-                            <span>{faq.question}</span>
-                            <ChevronDown
-                              className={`w-4 h-4 shrink-0 text-[#f37021] transition-transform duration-200 ${
-                                isOpen ? 'rotate-180' : ''
-                              }`}
-                            />
-                          </button>
-                          {isOpen && (
-                            <p className="pt-1 pb-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                              {faq.answer}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Our Promise Highlight Callout */}
-                <div className="bg-gradient-to-l from-[#06294e] via-[#0a3666] to-[#06294e] dark:from-[#f37021]/15 dark:via-slate-900 dark:to-slate-900 border border-[#06294e] dark:border-[#f37021]/35 rounded-2xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 text-white">
-                  <div className="space-y-2 max-w-3xl">
-                    <div className="inline-flex items-center gap-2 text-xs font-black text-[#ffb07a] dark:text-[#ff944d]">
-                      <HeartHandshake className="w-4 h-4 text-[#f37021]" />
-                      <span>{siteConfig.promiseTitle || 'وعدنا لعملائنا'}</span>
+                  {/* Interactive FAQ Accordion */}
+                  <div className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5">
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-[#f37021] flex items-center gap-1.5">
+                        <HelpCircle className="w-4 h-4" />
+                        <span>إجابات هندسية واضحة</span>
+                      </div>
+                      <h2 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
+                        {siteConfig.faqTitle || 'الأسئلة الشائعة حول الأنظمة الشمسية والتخزين'}
+                      </h2>
                     </div>
-                    <p className="text-sm sm:text-base font-bold text-slate-100 leading-relaxed">
-                      {siteConfig.promiseText}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => switchSection('contact')}
-                      className="px-5 py-2.5 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs sm:text-sm font-black transition whitespace-nowrap shadow-sm"
-                    >
-                      احجز معاينة ميدانية
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openWhatsAppInquiry(
-                          `السلام عليكم، أود حجز معاينة ميدانية مع ${company.companyNameAr}`
-                        )
-                      }
-                      className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black flex items-center gap-1.5 transition whitespace-nowrap"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span>تواصل عبر واتساب</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => switchSection('calculator')}
-                      className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
-                    >
-                      احسب منظومتك
-                    </button>
-                  </div>
-                </div>
 
-                {/* Quick Section Directory */}
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-lg sm:text-xl font-black text-[#06294e] dark:text-white">
-                      تصفح أقسام الشركة
-                    </h2>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">
-                      اختر القسم المطلوب للانتقال المباشر
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {[
-                      {
-                        id: 'services' as PublicSectionId,
-                        icon: Sparkles,
-                        title: 'الخدمات والوكالات المعتمدة',
-                        desc: 'الأنظمة الهجينة، تخزين الليثيوم، القطاع التجاري والزراعي، والإدارة الذكية.',
-                      },
-                      {
-                        id: 'systems' as PublicSectionId,
-                        icon: Layers,
-                        title: 'المنظومات والباقات الجاهزة',
-                        desc: `${visibleSystems.length} باقات سكنية وتجارية وزراعية مع المواصفات بدون أسعار معلنة.`,
-                      },
-                      {
-                        id: 'products' as PublicSectionId,
-                        icon: Package,
-                        title: 'معرض المنتجات والمستودع',
-                        desc: `${visibleProducts.length} منتج ومعدّة بصور وتصنيفات وبحث فوري وقائمة استفسار.`,
-                      },
-                      {
-                        id: 'projects' as PublicSectionId,
-                        icon: FolderKanban,
-                        title: 'المشاريع المنفّذة والمزايا',
-                        desc: 'نماذج من أعمال الروافد الهندسية ونقاط القوة التنافسية.',
-                      },
-                      {
-                        id: 'calculator' as PublicSectionId,
-                        icon: Calculator,
-                        title: 'الحاسبة الهندسية للمنظومات',
-                        desc: 'احسب عدد الألواح وحجم العاكس والبطاريات وأرسلها فوراً للفريق الهندسي.',
-                      },
-                      {
-                        id: 'contact' as PublicSectionId,
-                        icon: MessageCircle,
-                        title: 'التواصل وطلب المعاينة',
-                        desc: 'راسل فريقنا الهندسي مباشرة عبر واتساب أو أرسل طلب معاينة هندسية لموقعك.',
-                      },
-                    ].map((card) => {
-                      const Icon = card.icon;
-                      return (
-                        <button
-                          key={card.id}
-                          type="button"
-                          onClick={() => switchSection(card.id)}
-                          className="text-right bg-white dark:bg-slate-900/80 hover:bg-[#f4f7fb] dark:hover:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 hover:border-[#f37021]/60 rounded-2xl p-5 space-y-2 transition group shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
-                        >
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2 text-[#06294e] dark:text-[#ff944d] font-bold text-sm">
-                              <Icon className="w-4 h-4 shrink-0 text-[#f37021]" />
-                              <span>{card.title}</span>
-                            </div>
-                            <ArrowUpLeft className="w-4 h-4 text-slate-400 dark:text-slate-500 group-hover:text-[#f37021] transition" />
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {faqsList.map((faq, idx) => {
+                        const faqKey = faq.id || `faq-${idx}`;
+                        const isOpen = openFaqId === faqKey;
+                        return (
+                          <div key={faqKey} className="py-3 first:pt-0 last:pb-0">
+                            <button
+                              type="button"
+                              onClick={() => setOpenFaqId(isOpen ? null : faqKey)}
+                              aria-expanded={isOpen}
+                              className="w-full flex items-center justify-between gap-4 py-2 text-right font-black text-sm sm:text-base text-[#06294e] dark:text-white hover:text-[#f37021] transition"
+                            >
+                              <span>{faq.question}</span>
+                              <ChevronDown
+                                className={`w-4 h-4 shrink-0 text-[#f37021] transition-transform duration-200 ${
+                                  isOpen ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+                            {isOpen && (
+                              <p className="pt-1 pb-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                                {faq.answer}
+                              </p>
+                            )}
                           </div>
-                          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                            {card.desc}
-                          </p>
-                        </button>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* CTA Promise Banner */}
+                  <div className="bg-[#06294e] dark:bg-slate-900 border border-[#06294e] dark:border-slate-800 rounded-2xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 text-white">
+                    <div className="space-y-2 max-w-3xl">
+                      <div className="inline-flex items-center gap-2 text-xs font-black text-[#ffb07a]">
+                        <HeartHandshake className="w-4 h-4 text-[#f37021]" />
+                        <span>{siteConfig.promiseTitle || 'وعدنا لعملائنا'}</span>
+                      </div>
+                      <p className="text-sm sm:text-base font-bold text-slate-100 leading-relaxed">
+                        {siteConfig.promiseText}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => switchSection('contact')}
+                        className="px-5 py-2.5 rounded-lg bg-[#f37021] hover:bg-[#d95d14] text-white text-xs sm:text-sm font-black transition whitespace-nowrap"
+                      >
+                        احجز معاينة ميدانية
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openWhatsAppInquiry(
+                            `السلام عليكم، أود حجز معاينة ميدانية مع ${company.companyNameAr}`
+                          )
+                        }
+                        className="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black flex items-center gap-1.5 transition whitespace-nowrap"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>تواصل عبر واتساب</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </section>
+              </section>
+            </>
           )}
 
           {/* SECTION 2: SERVICES & AGENCIES */}
@@ -1216,7 +1322,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
                 <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
                   <div className="space-y-2 max-w-2xl">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
+                    <div className="text-xs font-bold text-[#f37021]">
                       {siteConfig.servicesSectionTag}
                     </div>
                     <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
@@ -1233,7 +1339,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         `السلام عليكم، أود حجز استشارة هندسية مع ${company.companyNameAr}`
                       )
                     }
-                    className="self-start md:self-auto px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0 shadow-sm"
+                    className="self-start md:self-auto px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0"
                   >
                     <MessageCircle className="w-4 h-4 shrink-0" />
                     <span>استشارة هندسية عبر واتساب</span>
@@ -1243,7 +1349,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 {/* Top 2 Featured Photo Services */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
                   {svc1 && (
-                    <article className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
+                    <article className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between">
                       <div className="aspect-[16/9] bg-[#06294e] overflow-hidden">
                         {!storageImgFailed ? (
                           <img
@@ -1263,9 +1369,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         )}
                       </div>
                       <div className="p-6 space-y-2">
-                        <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
-                          {svc1.tag}
-                        </div>
+                        <div className="text-xs font-bold text-[#f37021]">{svc1.tag}</div>
                         <h3 className="text-xl font-black text-[#06294e] dark:text-white">
                           {svc1.title}
                         </h3>
@@ -1277,7 +1381,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   )}
 
                   {svc2 && (
-                    <article className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
+                    <article className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between">
                       <div className="aspect-[16/9] bg-[#06294e] overflow-hidden">
                         {!windImgFailed ? (
                           <img
@@ -1297,9 +1401,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         )}
                       </div>
                       <div className="p-6 space-y-2">
-                        <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
-                          {svc2.tag}
-                        </div>
+                        <div className="text-xs font-bold text-[#f37021]">{svc2.tag}</div>
                         <h3 className="text-xl font-black text-[#06294e] dark:text-white">
                           {svc2.title}
                         </h3>
@@ -1311,19 +1413,16 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   )}
                 </div>
 
-                {/* Remaining Services Grid (All 7 services covered) */}
                 {restServices.length > 0 && (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                     {restServices.map((card) => (
                       <article
                         key={card.id}
-                        className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 space-y-2.5 flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
+                        className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-2.5 flex flex-col justify-between"
                       >
                         <div className="space-y-2">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
-                              {card.tag}
-                            </span>
+                            <span className="text-xs font-bold text-[#f37021]">{card.tag}</span>
                             <Zap className="w-4 h-4 text-[#f37021] shrink-0" />
                           </div>
                           <h3 className="text-base sm:text-lg font-black text-[#06294e] dark:text-white leading-snug">
@@ -1338,12 +1437,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   </div>
                 )}
 
-                {/* Authorized Agencies Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
                   {agenciesList.map((brand, idx) => (
                     <div
                       key={`${brand.name}-${idx}`}
-                      className="bg-white dark:bg-slate-900/70 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-4 py-4 text-center shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
+                      className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-4 text-center"
                     >
                       <div className="text-base sm:text-lg font-black text-[#06294e] dark:text-white">
                         {brand.name}
@@ -1358,13 +1456,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
             </section>
           )}
 
-          {/* SECTION 3: SOLAR SYSTEMS & PACKAGES (WITH PHOTOS, ZERO PRICES) */}
+          {/* SECTION 3: SOLAR SYSTEMS */}
           {activeSection === 'systems' && (
             <section className="py-10 lg:py-14">
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
                 <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
                   <div className="space-y-2 max-w-2xl">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
+                    <div className="text-xs font-bold text-[#f37021]">
                       {siteConfig.systemsSectionTag}
                     </div>
                     <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
@@ -1375,7 +1473,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-xl self-start md:self-auto shadow-xs dark:shadow-none">
+                  <div className="flex items-center gap-1 p-1 bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl self-start md:self-auto">
                     {(['all', 'سكني', 'تجاري', 'زراعي'] as const).map((aud) => (
                       <button
                         key={aud}
@@ -1394,7 +1492,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {filteredSystems.length === 0 ? (
-                  <div className="bg-white dark:bg-slate-900/70 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                  <div className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                     لا توجد باقات مصنّفة تحت هذا التبويب حالياً — تواصل معنا لتفصيل منظومة خاصة لاحتياجك.
                   </div>
                 ) : (
@@ -1406,9 +1504,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       return (
                         <article
                           key={sys.id}
-                          className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#f37021]/60 transition-colors shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
+                          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between hover:border-[#f37021] transition-colors"
                         >
-                          <div className="aspect-[16/9] bg-[#06294e] border-b border-[#d5e0ec] dark:border-slate-800 overflow-hidden relative">
+                          <div className="aspect-[16/9] bg-[#06294e] border-b border-slate-200 dark:border-slate-800 overflow-hidden relative">
                             <img
                               src={cardPhoto}
                               alt={sys.name}
@@ -1422,11 +1520,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               className="w-full h-full object-cover"
                             />
                             <div className="absolute inset-0 bg-gradient-to-t from-[#06294e]/85 via-transparent to-transparent pointer-events-none" />
-                            <div className="absolute bottom-3 right-3 left-3 flex items-center justify-between gap-2 text-xs">
-                              <span className="px-2.5 py-1 rounded-lg bg-[#f37021] text-white font-black">
+                            <div className="absolute bottom-3 right-3 left-3 flex items-center justify-between gap-2 text-xs text-white font-bold">
+                              <span>
                                 {sys.targetAudience} · {sys.capacityKW} kW
                               </span>
-                              <span className="px-2.5 py-1 rounded-lg bg-[#06294e]/85 text-emerald-300 font-bold flex items-center gap-1">
+                              <span className="flex items-center gap-1 text-emerald-300">
                                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                                 <span>ضمان {sys.warrantyYears} سنة</span>
                               </span>
@@ -1443,7 +1541,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               </p>
 
                               {sys.components.length > 0 && (
-                                <ul className="pt-3 border-t border-[#d5e0ec] dark:border-slate-800/80 space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                                <ul className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
                                   {sys.components.map((comp, idx) => (
                                     <li key={`${sys.id}-c-${idx}`} className="flex items-start gap-2">
                                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
@@ -1454,12 +1552,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               )}
                             </div>
 
-                            <div className="pt-4 border-t border-[#d5e0ec] dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                               <div>
                                 <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
                                   التسعير والاعتماد
                                 </span>
-                                <span className="text-sm font-bold text-[#06294e] dark:text-[#ff944d]">
+                                <span className="text-sm font-bold text-[#06294e] dark:text-[#ffb07a]">
                                   عرض سعر هندسي حسب المعاينة
                                 </span>
                               </div>
@@ -1468,7 +1566,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => addSystemToInquiry(sys)}
-                                  className="px-3.5 py-2.5 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-white text-xs font-bold transition whitespace-nowrap"
+                                  className="px-3.5 py-2.5 rounded-lg bg-[#f8fafc] dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[#06294e] dark:text-white text-xs font-bold transition whitespace-nowrap"
                                 >
                                   أضف للاستفسار
                                 </button>
@@ -1479,7 +1577,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                                       `السلام عليكم، أود الاستفسار وطلب عرض سعر للباقة: ${sys.name} (${sys.capacityKW} kW)`
                                     )
                                   }
-                                  className="px-4 py-2.5 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
+                                  className="px-4 py-2.5 rounded-lg bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
                                 >
                                   <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                                   <span>اطلب عرض سعر</span>
@@ -1510,13 +1608,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
             />
           )}
 
-          {/* SECTION 5: PROJECTS (WITH PHOTOS, ZERO PERSONAL NAMES) & COMPETITIVE ADVANTAGES */}
+          {/* SECTION 5: PROJECTS & ADVANTAGES */}
           {activeSection === 'projects' && (
             <section className="py-10 lg:py-14">
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
                 <div className="space-y-8">
                   <div className="space-y-2 max-w-2xl">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
+                    <div className="text-xs font-bold text-[#f37021]">
                       {siteConfig.projectsSectionTag}
                     </div>
                     <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
@@ -1535,9 +1633,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         return (
                           <article
                             key={proj.id}
-                            className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
+                            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between"
                           >
-                            <div className="aspect-[16/9] bg-[#06294e] border-b border-[#d5e0ec] dark:border-slate-800 overflow-hidden">
+                            <div className="aspect-[16/9] bg-[#06294e] border-b border-slate-200 dark:border-slate-800 overflow-hidden">
                               <img
                                 src={coverPhoto}
                                 alt={proj.projectName}
@@ -1554,7 +1652,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
                             <div className="p-5 sm:p-6 space-y-3 flex-1 flex flex-col justify-between">
                               <div className="space-y-2">
-                                <div className="text-xs font-semibold text-[#d95d14] dark:text-[#ff944d]">
+                                <div className="text-xs font-semibold text-[#f37021]">
                                   {PROJECT_STATUS_LABELS[proj.status]}
                                   {proj.startDate ? ` · ${proj.startDate}` : ''}
                                 </div>
@@ -1568,7 +1666,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                                 )}
                               </div>
 
-                              <div className="pt-3 border-t border-[#d5e0ec] dark:border-slate-800/80 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs text-slate-600 dark:text-slate-300">
                                 {proj.equipmentHighlights.length > 0 && (
                                   <div className="leading-relaxed">
                                     <span className="text-slate-500 dark:text-slate-400">المكونات: </span>
@@ -1614,9 +1712,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         return (
                           <article
                             key={item.sector}
-                            className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
+                            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col justify-between"
                           >
-                            <div className="aspect-[16/9] bg-[#06294e] border-b border-[#d5e0ec] dark:border-slate-800 overflow-hidden">
+                            <div className="aspect-[16/9] bg-[#06294e] border-b border-slate-200 dark:border-slate-800 overflow-hidden">
                               <img
                                 src={item.photo}
                                 alt={item.title}
@@ -1626,7 +1724,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               />
                             </div>
                             <div className="p-6 space-y-2.5">
-                              <div className="flex items-center gap-2 text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
+                              <div className="flex items-center gap-2 text-xs font-bold text-[#f37021]">
                                 <Icon className="w-4 h-4 shrink-0" />
                                 <span>{item.sector}</span>
                               </div>
@@ -1645,11 +1743,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {/* Competitive Advantages Grid */}
-                <div className="pt-8 border-t border-[#d5e0ec] dark:border-slate-800/80 space-y-6">
+                <div className="pt-8 border-t border-slate-200 dark:border-slate-800 space-y-6">
                   <div className="space-y-1">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
-                      لماذا يختارنا العملاء
-                    </div>
+                    <div className="text-xs font-bold text-[#f37021]">لماذا يختارنا العملاء</div>
                     <h3 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white">
                       {siteConfig.advantagesTitle}
                     </h3>
@@ -1659,7 +1755,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     {advantagesList.map((adv, idx) => (
                       <div
                         key={`${adv.index}-${idx}`}
-                        className="bg-white dark:bg-slate-900/70 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-5 space-y-2.5 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none"
+                        className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5"
                       >
                         <div className="text-xs font-mono font-black text-[#f37021]">
                           {adv.index}.
@@ -1678,7 +1774,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
             </section>
           )}
 
-          {/* SECTION 6: UNIFIED SMART ENERGY CENTER (CALCULATOR + AI CONSULTANT) */}
+          {/* SECTION 6: CALCULATOR & SMART ENERGY CENTER (PUBLIC ONLY) */}
           {activeSection === 'calculator' && (
             <section id="calculator" className="py-10 lg:py-14">
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -1705,13 +1801,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
             </section>
           )}
 
-          {/* SECTION 7: CONTACT, TWO OFFICES (AL-SAMOU & DURA) & SITE VISIT REQUEST */}
+          {/* SECTION 7: CONTACT, TWO OFFICES & SITE VISIT FORM */}
           {activeSection === 'contact' && (
             <section className="py-10 lg:py-14">
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
                 <div className="lg:col-span-6 space-y-6">
                   <div className="space-y-3">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
+                    <div className="text-xs font-bold text-[#f37021]">
                       {siteConfig.contactTag}
                     </div>
                     <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
@@ -1722,7 +1818,6 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </p>
                   </div>
 
-                  {/* Two Company Offices (مكتب السموع & مكتب دورا - exclusively in Contact) */}
                   <div className="space-y-3">
                     <div className="text-xs font-black text-[#06294e] dark:text-slate-300">
                       {siteConfig.officesTitle || 'مكاتبنا ومراكز الخدمة'}
@@ -1731,15 +1826,13 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       {officesList.map((office) => (
                         <div
                           key={office.id}
-                          className="bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-5 space-y-3 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none flex flex-col justify-between"
+                          className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 flex flex-col justify-between"
                         >
                           <div className="space-y-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
-                                <MapPin className="w-3.5 h-3.5 shrink-0" />
-                                <span>فرع معتمد</span>
-                              </span>
-                            </div>
+                            <span className="text-xs font-bold text-[#f37021] flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 shrink-0" />
+                              <span>فرع معتمد</span>
+                            </span>
                             <div className="font-black text-[#06294e] dark:text-white text-base">
                               {office.name}
                             </div>
@@ -1762,7 +1855,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               )}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap shadow-xs"
+                              className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap"
                             >
                               <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                               <span>تواصل عبر واتساب</span>
@@ -1775,9 +1868,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
 
                 {/* Contact Request Form */}
-                <div className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-5 shadow-[0_4px_18px_-6px_rgba(6,41,78,0.06)] dark:shadow-none">
+                <div className="lg:col-span-6 bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 space-y-5">
                   <div className="space-y-1">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d] flex items-center gap-1.5">
+                    <div className="text-xs font-bold text-[#f37021] flex items-center gap-1.5">
                       <ClipboardCheck className="w-4 h-4" />
                       <span>نموذج طلب معاينة أو عرض سعر رسمي</span>
                     </div>
@@ -1802,7 +1895,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           value={visitName}
                           onChange={(e) => setVisitName(e.target.value)}
                           placeholder="الاسم الكامل"
-                          className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
+                          className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                         />
                       </div>
                       <div>
@@ -1816,11 +1909,10 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                           id="visit-phone"
                           type="tel"
                           required
-                          dir="ltr"
                           value={visitPhone}
                           onChange={(e) => setVisitPhone(e.target.value)}
-                          placeholder="059xxxxxxx"
-                          className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
+                          placeholder="059XXXXXXX"
+                          className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2.5 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                         />
                       </div>
                     </div>
@@ -1830,15 +1922,15 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         htmlFor="visit-company"
                         className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1"
                       >
-                        اسم المنشأة أو الموقع (اختياري)
+                        المدينة / الموقع أو اسم المنشأة (اختياري)
                       </label>
                       <input
                         id="visit-company"
                         type="text"
                         value={visitCompany}
                         onChange={(e) => setVisitCompany(e.target.value)}
-                        placeholder="منزل سكني، مصنع، مزرعة — المدينة أو البلدة"
-                        className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
+                        placeholder="مثال: الخليل / السموع / دورا — منزل أو مصنع"
+                        className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                       />
                     </div>
 
@@ -1847,21 +1939,21 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                         htmlFor="visit-notes"
                         className="block text-xs text-slate-700 dark:text-slate-300 font-semibold mb-1"
                       >
-                        تفاصيل الطلب أو الأحمال المطلوبة
+                        تفاصيل الطلب أو قيمة الفاتورة الشهرية للكهرباء
                       </label>
                       <textarea
                         id="visit-notes"
                         rows={3}
                         value={visitNotes}
                         onChange={(e) => setVisitNotes(e.target.value)}
-                        placeholder="مثال: أرغب بمنظومة 12kW هجينة مع بطاريات لمنزل أو منشأة في محافظة الخليل..."
-                        className="w-full bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
+                        placeholder="اكتب نوع النظام المطلوب أو طبيعة الأحمال..."
+                        className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                       />
                     </div>
 
                     {visitFeedback && (
                       <div
-                        className={`p-3 rounded-xl text-xs font-bold flex items-start gap-2 ${
+                        className={`p-3 rounded-lg text-xs font-bold flex items-start gap-2 ${
                           visitFeedback.type === 'ok'
                             ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
                             : 'bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-200'
@@ -1878,7 +1970,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                       <button
                         type="submit"
                         disabled={visitSubmitting}
-                        className="flex-1 py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
+                        className="flex-1 py-3 px-4 rounded-lg bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
                       >
                         {visitSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
                         <span>إرسال الطلب للفريق الهندسي</span>
@@ -1898,7 +1990,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                               .join('\n')
                           )
                         }
-                        className="py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition whitespace-nowrap"
+                        className="py-3 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition whitespace-nowrap"
                       >
                         <MessageCircle className="w-4 h-4 shrink-0" />
                         <span>إرسال واتساب</span>
@@ -1911,14 +2003,14 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           )}
         </main>
 
-        {/* Branded Deep Navy Footer */}
-        <footer className="border-t border-[#06294e] dark:border-slate-900 bg-[#06294e] dark:bg-slate-950 py-7 text-slate-200">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-5 text-xs">
-            <div className="flex flex-col sm:flex-row items-center gap-3.5 text-center sm:text-right">
+        {/* Quiet Dark Navy Footer */}
+        <footer className="bg-[#06294e] dark:bg-slate-950 border-t border-[#0b396b] dark:border-slate-900 py-8 text-slate-200">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-6 text-xs">
+            <div className="flex items-center gap-3.5 text-right">
               <RawafidLogo
                 variant="header"
-                width={76}
-                height={50}
+                width={68}
+                height={44}
                 customSrc={company.logoDataUrl || undefined}
               />
               <div className="space-y-1">
@@ -1932,39 +2024,51 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-4">
-              {SECTION_TABS.filter((t) => t.id !== 'home').map((tab) => (
+              {HEADER_NAV_LINKS.map((link) => (
                 <button
-                  key={tab.id}
+                  key={link.id}
                   type="button"
-                  onClick={() => switchSection(tab.id)}
+                  onClick={() => switchSection(link.id)}
                   className={`transition ${
-                    activeSection === tab.id
+                    activeSection === link.id
                       ? 'text-[#ff944d] font-bold'
-                      : 'text-slate-300 hover:text-[#ff944d]'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  {tab.label}
+                  {link.label}
                 </button>
               ))}
               <button
                 type="button"
-                onClick={() =>
-                  openWhatsAppInquiry(
-                    `السلام عليكم، أود التواصل مع ${company.companyNameAr} للاستفسار عن أنظمة الطاقة الشمسية.`
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 transition"
+                onClick={() => switchSection('calculator')}
+                className="text-slate-300 hover:text-white transition"
               >
-                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>تواصل عبر واتساب</span>
+                الحاسبة الهندسية
+              </button>
+              <button
+                type="button"
+                onClick={() => setPublicTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 font-semibold flex items-center gap-1.5 transition"
+              >
+                {publicTheme === 'dark' ? (
+                  <>
+                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <span>الوضع النهاري</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>الوضع الليلي</span>
+                  </>
+                )}
               </button>
               {!previewMode && (
                 <button
                   type="button"
-                  onClick={() => setLoginModalOpen(true)}
-                  className="text-white hover:text-[#ff944d] transition font-bold"
+                  onClick={handlePrimaryAuthCta}
+                  className="text-white hover:text-[#ffb07a] transition font-bold"
                 >
-                  بوابة الإدارة وفريق العمل
+                  {isAuthorizedTeamMember ? 'دخول لوحة الإدارة' : 'بوابة الإدارة (Google)'}
                 </button>
               )}
             </div>
@@ -1976,11 +2080,11 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           <button
             type="button"
             onClick={() => setInquiryDrawerOpen(true)}
-            className="fixed bottom-4 left-4 z-40 px-4 py-3 rounded-2xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black shadow-2xl shadow-[#06294e]/30 flex items-center gap-2 transition"
+            className="fixed bottom-4 left-4 z-40 px-4 py-3 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black shadow-xl flex items-center gap-2 transition"
           >
             <ShoppingBag className="w-4 h-4 shrink-0" />
             <span>قائمة الاستفسار</span>
-            <span className="font-mono tabular-nums bg-[#06294e] text-white px-2 py-0.5 rounded-lg">
+            <span className="font-mono tabular-nums bg-[#06294e] text-white px-2 py-0.5 rounded">
               {totalInquiryQty}
             </span>
           </button>
@@ -1997,7 +2101,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           onSendWhatsApp={handleSendDrawerWhatsApp}
         />
 
-        {/* Always-Accessible Floating Smart Energy Center Launcher & Side Panel */}
+        {/* Floating Smart Energy Center Launcher & Panel (Public Only) */}
         <SmartEnergyCenter
           snapshot={snapshot}
           isOpen={smartCenterOpen}
@@ -2015,133 +2119,119 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           onJumpToCatalog={() => switchSection('products')}
         />
 
-        {/* Staff & Management Login Modal */}
+        {/* Staff & Management Google Authentication Modal */}
         {!previewMode && loginModalOpen && (
           <div
             className="fixed inset-0 z-50 bg-[#06294e]/75 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
-            aria-label="تسجيل دخول الإدارة وفريق العمل"
+            aria-label="تسجيل دخول الإدارة عبر Google"
           >
-            <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5 text-center relative">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5 text-center relative">
               <button
                 type="button"
                 onClick={() => setLoginModalOpen(false)}
-                className="absolute top-4 left-4 p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-[#06294e] dark:hover:text-white hover:bg-[#f4f7fb] dark:hover:bg-slate-800 transition"
+                className="absolute top-4 left-4 p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-[#06294e] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                 aria-label="إغلاق نافذة تسجيل الدخول"
               >
                 <X className="w-4 h-4" />
               </button>
 
               <div className="flex justify-center pt-1">
-                <div className="bg-white rounded-2xl p-2.5 border border-[#06294e]/20 shadow-md">
-                  <RawafidLogo
-                    variant="full"
-                    width={132}
-                    height={84}
-                    customSrc={company.logoDataUrl || undefined}
-                  />
-                </div>
+                <RawafidLogo
+                  variant="full"
+                  width={120}
+                  height={76}
+                  customSrc={company.logoDataUrl || undefined}
+                />
               </div>
 
-              <div className="space-y-1.5">
-                <h2 className="text-lg font-black text-[#06294e] dark:text-white flex items-center justify-center gap-2">
-                  <Lock className="w-4 h-4 text-[#f37021]" />
-                  <span>بوابة الإدارة وفريق العمل</span>
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  الدخول إلى لوحة التحكم ونظام المحاسبة والعقود والمخازن مقتصر على الإدارة والأعضاء المخوّلين فقط.
-                </p>
-              </div>
-
-              {authError && (
-                <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-red-700 dark:text-red-200 text-xs font-bold text-right space-y-2.5">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
-                    <div className="flex-1 leading-relaxed">{authError}</div>
-                    <button
-                      type="button"
-                      onClick={clearAuthError}
-                      className="text-red-600 dark:text-red-300 hover:text-red-900 dark:hover:text-white"
-                      aria-label="إخفاء الخطأ"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {authError.includes('Authorized domains') && typeof window !== 'undefined' && (
-                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-red-500/25">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(window.location.hostname);
-                          setCopiedHost(true);
-                          window.setTimeout(() => setCopiedHost(false), 2500);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#f4f7fb] dark:hover:bg-slate-800 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-[11px] font-bold flex items-center gap-1.5 transition"
-                      >
-                        {copiedHost ? (
-                          <Check className="w-3 h-3 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-3 h-3 text-[#f37021]" />
-                        )}
-                        <span>
-                          {copiedHost ? 'تم نسخ النطاق' : `نسخ النطاق (${window.location.hostname})`}
-                        </span>
-                      </button>
-                      {firebaseConfig.projectId && (
-                        <a
-                          href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1.5 rounded-lg bg-[#f37021]/15 hover:bg-[#f37021]/25 border border-[#f37021]/40 text-[#d95d14] dark:text-[#ff944d] text-[11px] font-bold flex items-center gap-1.5 transition"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          <span>فتح إعدادات Firebase Auth</span>
-                        </a>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {unauthorizedUserEmail ? (
+              {isAuthenticated && profile ? (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-xl bg-[#f37021]/10 border border-[#f37021]/35 text-right space-y-2">
-                    <div className="text-xs font-bold text-[#d95d14] dark:text-[#ff944d]">
-                      الحساب غير مخوّل للدخول إلى لوحة الإدارة
-                    </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      تم تسجيل الدخول بالحساب{' '}
-                      <span className="font-mono text-[#06294e] dark:text-white font-bold">
-                        {unauthorizedUserEmail}
-                      </span>
-                      ، لكنه لا يمتلك صلاحية معتمدة بعد. يرجى الطلب من الإدارة تفعيل حسابك من قسم الصلاحيات، أو تسجيل الخروج والدخول بحساب إداري معتمد.
+                  <div className="space-y-1">
+                    <h2 className="text-lg font-black text-[#06294e] dark:text-white">
+                      {profile.displayName}
+                    </h2>
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400" dir="ltr">
+                      {profile.email}
                     </p>
                   </div>
+
+                  {isAuthorizedTeamMember ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoginModalOpen(false);
+                        onEnterAdminPortal?.();
+                      }}
+                      className="w-full py-3 px-4 rounded-lg bg-[#06294e] hover:bg-[#0b396b] text-white font-black text-sm flex items-center justify-center gap-2 transition"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>الدخول إلى لوحة الإدارة</span>
+                    </button>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-semibold leading-relaxed">
+                      {profile.status === 'disabled'
+                        ? 'هذا الحساب معطّل حالياً من قبل الإدارة. يرجى التواصل مع مدير النظام الرئيسي.'
+                        : 'هذا الحساب غير مضاف إلى قائمة الموظفين المصرح لهم بالوصول إلى لوحة الإدارة.'}
+                    </div>
+                  )}
+
                   <button
                     type="button"
-                    onClick={() => void logout()}
-                    className="w-full py-3 px-4 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#d5e0ec] dark:border-slate-700 text-[#06294e] dark:text-white font-bold text-sm flex items-center justify-center gap-2 transition"
+                    onClick={async () => {
+                      await logout();
+                      setLoginModalOpen(false);
+                    }}
+                    className="w-full py-2.5 px-4 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 transition"
                   >
                     <LogOut className="w-4 h-4" />
-                    <span>تسجيل الخروج / التبديل لحساب آخر</span>
+                    <span>تسجيل الخروج</span>
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  disabled={isSigningIn}
-                  onClick={() => void signInWithGoogle()}
-                  className="w-full py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#f37021]/20 transition"
-                >
-                  {isSigningIn ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <LogIn className="w-4 h-4" />
+                <>
+                  <div className="space-y-1.5">
+                    <h2 className="text-lg font-black text-[#06294e] dark:text-white flex items-center justify-center gap-2">
+                      <Lock className="w-4 h-4 text-[#f37021]" />
+                      <span>بوابة الإدارة وفريق العمل</span>
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      يتم تسجيل الدخول حصرياً عبر حساب Google المعتمد للإدارة والأعضاء المخوّلين.
+                    </p>
+                  </div>
+
+                  {authError && (
+                    <div className="p-3 rounded-xl bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/40 text-red-700 dark:text-red-200 text-xs font-bold text-right">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
+                        <div className="flex-1 leading-relaxed">{authError}</div>
+                        <button
+                          type="button"
+                          onClick={clearAuthError}
+                          className="text-red-600 dark:text-red-300 hover:text-red-900 dark:hover:text-white"
+                          aria-label="إخفاء الخطأ"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   )}
-                  <span>تسجيل الدخول عبر Google</span>
-                </button>
+
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={() => void signInWithGoogle()}
+                    className="w-full py-3 px-4 rounded-lg bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white font-black text-sm flex items-center justify-center gap-2 transition"
+                  >
+                    {isSigningIn ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <LogIn className="w-4 h-4" />
+                    )}
+                    <span>تسجيل الدخول عبر Google</span>
+                  </button>
+                </>
               )}
             </div>
           </div>

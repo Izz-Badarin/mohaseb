@@ -1,15 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
-import { ErpBackupSnapshot, OfficialCurrencyCode, UserRole } from '../types';
+import { ErpBackupSnapshot, OfficialCurrencyCode } from '../types';
 import { useAppSettings } from '../contexts/SettingsContext';
-import {
-  BOOTSTRAP_ADMIN_EMAILS,
-  BOOTSTRAP_ADMIN_NAMES,
-  isBootstrapAdminEmail,
-  SHARED_WORKSPACE_ID,
-  useAuth,
-} from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
 import { CURRENCY_META } from '../utils/settings';
 import { THEME_OPTIONS } from './Navbar';
 import { RawafidLogo, OFFICIAL_LOGO_PATH } from './RawafidLogo';
@@ -28,15 +20,13 @@ import {
   PackagePlus,
   ShieldAlert,
   Sparkles,
-  Cloud,
-  Users,
-  LogIn,
+  HardDrive,
+  LogOut,
   Loader2,
   MessageCircle,
   Edit3,
   Save,
   Copy,
-  RefreshCw,
 } from 'lucide-react';
 import {
   BUILT_IN_WHATSAPP_TEMPLATES,
@@ -72,16 +62,12 @@ interface SettingsViewProps {
     index: number
   ) => void;
   onReseedMissingProducts?: () => number;
-  onMigrateLocalToCloud?: () => Promise<{ uploadedCount: number }>;
   onResetOperationalData?: () => Promise<void>;
   backupSnapshot?: ErpBackupSnapshot;
   onRestoreBackupSnapshot?: (
     snapshot: Record<string, any>,
     options?: { mode?: 'merge' | 'replace' }
   ) => Promise<void>;
-  pendingWritesCount?: number;
-  isRetryingPendingWrites?: boolean;
-  onRetryPendingWrites?: () => Promise<{ attempted: number; succeeded: number; failed: number; remaining: number }>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -90,45 +76,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSyncCurrencyRates,
   onSyncPartnerFromManager,
   onReseedMissingProducts,
-  onMigrateLocalToCloud,
   onResetOperationalData,
   backupSnapshot,
   onRestoreBackupSnapshot,
-  pendingWritesCount = 0,
-  isRetryingPendingWrites = false,
-  onRetryPendingWrites,
 }) => {
   const { settings, updateSettings, resetSettings } = useAppSettings();
-  const {
-    user,
-    profile,
-    teamUsers,
-    teamInvites,
-    isCloudActive,
-    isSigningIn,
-    signInWithGoogle,
-    logout,
-    updateTeamMemberAccess,
-    upsertWorkspaceInvite,
-    deleteWorkspaceInvite,
-    removeTeamMember,
-    ensureWorkspaceMembership,
-  } = useAuth();
+  const { profile, logout } = useAuth();
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [isMigrating, setIsMigrating] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
-  const [isEmergencyCheckRunning, setIsEmergencyCheckRunning] = useState(false);
-  const [emergencyReport, setEmergencyReport] = useState<string[]>([]);
-  const [savingUid, setSavingUid] = useState<string | null>(null);
-  const [editingMemberUid, setEditingMemberUid] = useState<string | null>(null);
-  const [editingMemberName, setEditingMemberName] = useState('');
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteName, setInviteName] = useState('');
-  const [inviteRole, setInviteRole] = useState<Exclude<UserRole, 'pending'>>('engineer');
-  const [isSavingInvite, setIsSavingInvite] = useState(false);
   const waTemplates: ContractWhatsAppTemplate[] = useMemo(
     () => (Array.isArray(settings.customWaTemplates) ? settings.customWaTemplates : []),
     [settings.customWaTemplates]
@@ -149,53 +107,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }, 4500);
   };
 
-  const runEmergencyHealthCheck = async (repair: boolean) => {
-    if (!user || !isBootstrapAdminEmail(user.email)) return;
-    setIsEmergencyCheckRunning(true);
-    const lines: string[] = [];
-    let result: 'success' | 'partial' | 'failure' = 'success';
-    try {
-      const token = await user.getIdTokenResult(true);
-      lines.push(`Auth: verified=${user.emailVerified}; uid=${user.uid}; claims=${JSON.stringify(token.claims).slice(0, 300)}`);
-      const [profileSnap, workspaceSnap, memberSnap] = await Promise.all([
-        getDoc(doc(db, 'users', user.uid)),
-        getDoc(doc(db, 'workspaces', SHARED_WORKSPACE_ID)),
-        getDoc(doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'members', user.uid)),
-      ]);
-      lines.push(`users/${user.uid}: ${profileSnap.exists() ? `role=${profileSnap.data().role}, workspaceId=${profileSnap.data().workspaceId}` : 'MISSING'}`);
-      lines.push(`workspaces/${SHARED_WORKSPACE_ID}: ${workspaceSnap.exists() ? `status=${workspaceSnap.data().status}, ownerId=${workspaceSnap.data().ownerId}` : 'MISSING'}`);
-      lines.push(`members/${user.uid}: ${memberSnap.exists() ? `role=${memberSnap.data().role}, status=${memberSnap.data().status}` : 'MISSING'}`);
-      if (repair) {
-        const repairResult = await ensureWorkspaceMembership();
-        lines.push(...repairResult.details);
-        if (!repairResult.ok) result = 'partial';
-      }
-    } catch (error: any) {
-      result = 'failure';
-      lines.push(`تعذر الفحص/الإصلاح: ${error?.code || error?.message || String(error)}`);
-    }
-    setEmergencyReport(lines);
-    try {
-      const auditId = `admin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      await setDoc(doc(db, 'workspaces', SHARED_WORKSPACE_ID, 'adminAuditLog', auditId), {
-        id: auditId,
-        workspaceId: SHARED_WORKSPACE_ID,
-        actorUid: user.uid,
-        actorEmail: (user.email || '').toLowerCase(),
-        action: repair ? 'emergency_membership_repair' : 'emergency_health_check',
-        device: typeof navigator === 'undefined' ? 'unknown' : `${navigator.userAgent.slice(0, 260)} | ${navigator.language}`.slice(0, 300),
-        result,
-        details: lines.join(' | ').slice(0, 1000) || 'No diagnostic details',
-        createdAt: serverTimestamp(),
-      });
-      lines.push('تم تسجيل العملية في سجل التدقيق.');
-    } catch (error: any) {
-      lines.push(`تعذر حفظ سجل التدقيق: ${error?.code || error?.message || String(error)}`);
-    }
-    setEmergencyReport([...lines]);
-    setIsEmergencyCheckRunning(false);
-  };
-
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -203,7 +114,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const compressed = await compressImageToDataUrl(file, 140000);
       updateSettings({ logoDataUrl: compressed.dataUrl });
-      showNotice('تم ضغط وحفظ شعار الشركة سحابياً بنجاح وسينعكس في الشريط العلوي والعقود وعروض الأسعار.');
+      showNotice('تم ضغط وحفظ شعار الشركة بنجاح وسينعكس في الشريط العلوي والعقود وعروض الأسعار.');
     } catch {
       showNotice('تعذر قراءة أو ضغط ملف الشعار.');
     }
@@ -324,7 +235,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleBackup = () => {
     const exportedPayload: ErpBackupSnapshot = backupSnapshot ?? {
-      version: '3.0-cloud',
+      version: '3.0',
       exportedAt: new Date().toISOString(),
       companyName: settings.companyNameAr || 'الروافد لحلول الطاقة البديلة - ERP',
       settings,
@@ -357,13 +268,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const objectUrl = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = objectUrl;
-    anchor.download = `rawafid_cloud_backup_${new Date().toISOString().split('T')[0]}.json`;
+    anchor.download = `rawafid_backup_${new Date().toISOString().split('T')[0]}.json`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
     showNotice(
-      `تم تصدير النسخة الاحتياطية السحابية بنجاح (${exportedPayload.projects.length} مشروع، ${exportedPayload.products.length} صنف، ${exportedPayload.savedContracts.length} عقد، ${exportedPayload.clients.length} عميل، ${exportedPayload.quotations.length} عرض سعر).`
+      `تم تصدير النسخة الاحتياطية بنجاح (${exportedPayload.projects.length} مشروع، ${exportedPayload.products.length} صنف، ${exportedPayload.savedContracts.length} عقد، ${exportedPayload.clients.length} عميل، ${exportedPayload.quotations.length} عرض سعر).`
     );
   };
 
@@ -381,15 +292,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         if (!onRestoreBackupSnapshot) {
-          showNotice('معالج الاسترجاع السحابي غير متاح حالياً.');
+          showNotice('معالج الاسترجاع غير متاح حالياً.');
           return;
         }
         setIsRestoringBackup(true);
         await onRestoreBackupSnapshot(parsed, { mode: selectedMode });
         showNotice(
           selectedMode === 'merge'
-            ? 'تم دمج النسخة الاحتياطية مع السحابة بنجاح دون حذف أي زبائن أو عقود أو عمليات حالية.'
-            : 'تمت استعادة النسخة الاحتياطية وحفظ جميع السجلات في قاعدة البيانات السحابية بنجاح.'
+            ? 'تم دمج النسخة الاحتياطية بنجاح دون حذف أي زبائن أو عقود أو عمليات حالية.'
+            : 'تمت استعادة النسخة الاحتياطية وتحديث جميع السجلات بنجاح.'
         );
       } catch {
         showNotice('تعذر قراءة أو استعادة ملف النسخة الاحتياطية — تأكد من أنه ملف JSON صالح.');
@@ -435,26 +346,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       )}
 
-      {isCloudActive && isBootstrapAdminEmail(user?.email) && (
-        <section className="bg-slate-900/90 rounded-2xl p-5 border border-amber-500/30 shadow-lg space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-black text-amber-300 flex items-center gap-2"><ShieldAlert className="w-5 h-5" />الإدارة الطارئة (Emergency Administration)</h3>
-              <p className="text-xs text-slate-400 mt-1">فحص Auth/claims وملف المستخدم وWorkspace والعضوية، مع إصلاح أفضل جهد لحساب Bootstrap الموثق.</p>
-            </div>
-            <div className="flex gap-2">
-              <button type="button" disabled={isEmergencyCheckRunning} onClick={() => void runEmergencyHealthCheck(false)} className="px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-xs font-bold disabled:opacity-50">فحص صحة النظام</button>
-              <button type="button" disabled={isEmergencyCheckRunning} onClick={() => void runEmergencyHealthCheck(true)} className="px-3 py-2 rounded-lg bg-amber-400 text-slate-950 text-xs font-black disabled:opacity-50">{isEmergencyCheckRunning ? 'جارٍ التنفيذ...' : 'إصلاح العضوية/الوصول'}</button>
-            </div>
-          </div>
-          <p className="text-[11px] text-amber-100/80">الحساب المسموح: {user?.email}. يعتمد الإصلاح على قواعد Firestore المنشورة؛ لا يتجاوز قواعداً رافضة ولا يصلح فقدان حساب Auth أو تعطل مشروع Firebase.</p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {teamUsers.map((member) => <div key={member.uid} className="rounded-lg bg-slate-950/60 border border-slate-800 p-2 text-[11px] text-slate-300"><b className="text-white">{member.displayName || member.email}</b><div>{member.email} · {member.role} · {member.workspaceId}</div></div>)}
-          </div>
-          {emergencyReport.length > 0 && <pre dir="auto" className="whitespace-pre-wrap break-words rounded-xl bg-slate-950 p-3 border border-slate-800 text-[11px] text-emerald-200">{emergencyReport.join('\\n')}</pre>}
-        </section>
-      )}
-
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* 1. Company Identity */}
         <div className="bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-4">
@@ -482,7 +373,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="button"
                   onClick={() => {
                     updateSettings({ logoDataUrl: OFFICIAL_LOGO_PATH });
-                    showNotice('تمت استعادة شعار الروافد الرسمي وحفظه سحابياً.');
+                    showNotice('تمت استعادة شعار الروافد الرسمي بنجاح.');
                   }}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 text-[11px] font-medium transition"
                 >
@@ -790,42 +681,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </h3>
 
           <p className="text-xs text-slate-400 leading-relaxed">
-            جميع الزبائن والعقود والمشاريع والفواتير تُحفظ مباشرة في قاعدة البيانات السحابية (<span className="font-mono text-emerald-300">rawafid-main</span>) ولا تُحذف عند رفع تحديث جديد أو إعادة نشر الموقع. يُنصح بتنزيل نسخة أمان JSON قبل أي تحديث كبير.
+            جميع الإعدادات والسجلات تتزامن لحظياً وبشكل آمن مع سحابة Firebase Firestore. يمكنك أيضاً تصدير نسخة احتياطية كاملة بصيغة JSON واستعادتها أو دمجها في أي وقت.
           </p>
 
-          <div
-            className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
-              pendingWritesCount > 0
-                ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
-                : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
-            }`}
-          >
+          <div className="p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 bg-emerald-500/10 border-emerald-500/35 text-emerald-300">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>
-                {pendingWritesCount > 0
-                  ? `يوجد ${pendingWritesCount} عملية معلقة بانتظار الرفع إلى السحابة — اضغط مزامنة قبل تحديث الموقع.`
-                  : 'جميع العمليات والزبائن والعقود محفوظة ومزامنة سحابياً — إعادة النشر لن تحذف شيئاً.'}
+                المزامنة السحابية مفعّلة لحظياً عبر Firestore — كافة البيانات محفوظة تلقائياً بين الأجهزة.
               </span>
             </div>
-            {pendingWritesCount > 0 && onRetryPendingWrites && (
-              <button
-                type="button"
-                disabled={isRetryingPendingWrites}
-                onClick={async () => {
-                  const res = await onRetryPendingWrites();
-                  if (res.remaining === 0) {
-                    showNotice(`تمت مزامنة ${res.succeeded} عملية بنجاح إلى السحابة.`);
-                  } else {
-                    showNotice(`نجحت ${res.succeeded} عملية وبقيت ${res.remaining} عمليات معلقة.`);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5"
-              >
-                {isRetryingPendingWrites ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                مزامنة المعلق الآن
-              </button>
-            )}
           </div>
 
           {backupSnapshot && (
@@ -860,7 +725,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="sm:col-span-2 p-3.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-amber-400 font-bold flex items-center justify-center gap-2 transition"
             >
               <Download className="w-4 h-4" />
-              تنزيل نسخة أمان سحابية كاملة قبل التحديث (Backup JSON)
+              تنزيل نسخة احتياطية كاملة (Backup JSON)
             </button>
 
             <button
@@ -1203,392 +1068,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* 5. Cloud Database Sync & Team RBAC Permissions */}
-        <div className="lg:col-span-2 bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-5">
+        {/* 5. Environment & Session Status */}
+        <div className="lg:col-span-2 bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
             <div>
               <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <Cloud className="w-5 h-5 text-sky-400" />
-                المزامنة السحابية وصلاحيات الفريق (Firebase Cloud & RBAC)
+                <HardDrive className="w-5 h-5 text-emerald-400" />
+                حالة الربط السحابي وإدارة الجلسة
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                اربط بيانات الشركة بالسحابة للمشاركة الفورية بين الإدارة والمهندسين والمحاسبين مع التحكم بصلاحيات كل عضو.
+                حسابك موثّق عبر Google Authentication ومتصل لحظياً بقاعدة بيانات Firestore الآمنة.
               </p>
             </div>
-            {!isCloudActive ? (
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={() => void signInWithGoogle()}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 transition self-start"
-              >
-                {isSigningIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
-                تسجيل الدخول بحساب Google
-              </button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                {onMigrateLocalToCloud && (
-                  <button
-                    type="button"
-                    disabled={isMigrating || profile?.role === 'pending'}
-                    onClick={async () => {
-                      setIsMigrating(true);
-                      try {
-                        const res = await onMigrateLocalToCloud();
-                        showNotice(`تم ترحيل ومزامنة ${res.uploadedCount} سجل إلى قاعدة البيانات السحابية بنجاح.`);
-                      } catch {
-                        showNotice('تعذر إتمام الترحيل السحابي — تحقق من الصلاحيات أو الاتصال.');
-                      } finally {
-                        setIsMigrating(false);
-                      }
-                    }}
-                    className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center gap-1.5 transition"
-                  >
-                    {isMigrating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Cloud className="w-4 h-4" />}
-                    ترحيل البيانات المحلية إلى السحابة
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void logout()}
-                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700"
-                >
-                  تسجيل الخروج
-                </button>
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 flex items-center gap-1.5 self-start"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>تسجيل الخروج</span>
+            </button>
           </div>
 
-          {isCloudActive && profile ? (
-            <div className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-950/60 p-4 rounded-xl border border-slate-800">
-                <div>
-                  <span className="text-slate-400 block">الحساب المتصل:</span>
-                  <span className="text-white font-bold">{profile.displayName}</span>
-                  <span className="text-slate-400 block font-mono text-[11px]">{profile.email}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block">الدور الوظيفي (RBAC):</span>
-                  <span className="text-amber-400 font-bold text-sm">
-                    {profile.role === 'admin'
-                      ? 'مدير النظام (Admin)'
-                      : profile.role === 'partner'
-                        ? 'شريك (Partner)'
-                        : profile.role === 'engineer'
-                          ? 'مهندس مواقع (Engineer)'
-                          : profile.role === 'accountant'
-                            ? 'محاسب (Accountant)'
-                            : 'قيد المراجعة (Pending)'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block">مساحة العمل السحابية (Workspace):</span>
-                  <span className="text-emerald-400 font-mono font-bold">{profile.workspaceId}</span>
-                </div>
-              </div>
-
-              {(profile.role === 'admin' || isBootstrapAdminEmail(user?.email)) && (
-                <div className="space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <h4 className="font-bold text-amber-400 flex items-center gap-1.5">
-                      <Users className="w-4 h-4" />
-                      إدارة أعضاء الفريق والصلاحيات ({teamUsers.length})
-                    </h4>
-                    <span className="text-[11px] text-slate-400">
-                      يمكنك تعديل اسم أي عضو مباشرة أو منح الصلاحية بالبريد الإلكتروني أو من الجدول بعد تسجيل الدخول
-                    </span>
-                  </div>
-
-                  {/* Pre-authorized System Admins */}
-                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3.5 space-y-2">
-                    <div className="text-[11px] font-bold text-amber-300">
-                      حسابات مدراء النظام المفعّلة تلقائياً (مدير النظام - Admin):
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {BOOTSTRAP_ADMIN_EMAILS.map((adminEmail) => {
-                        const signedInMember = teamUsers.find(
-                          (m) => m.email.trim().toLowerCase() === adminEmail
-                        );
-                        const label =
-                          signedInMember?.displayName ||
-                          BOOTSTRAP_ADMIN_NAMES[adminEmail] ||
-                          adminEmail;
-                        return (
-                          <div
-                            key={adminEmail}
-                            className="flex items-center gap-2 bg-slate-950/80 border border-amber-500/30 rounded-lg px-2.5 py-1.5 text-[11px]"
-                          >
-                            <span className="font-bold text-white">{label}</span>
-                            <span className="font-mono text-slate-400" dir="ltr">{adminEmail}</span>
-                            <span className="text-emerald-400 font-bold">
-                              {signedInMember ? 'مدير النظام (متصل)' : 'مدير النظام (تلقائي عند الدخول)'}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Pre-authorize / Grant permission by Google Email */}
-                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                      <Plus className="w-3.5 h-3.5 text-emerald-400" />
-                      منح صلاحية لمستخدم جديد (عبر بريد Google)
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                      <input
-                        type="text"
-                        value={inviteName}
-                        onChange={(e) => setInviteName(e.target.value)}
-                        placeholder="الاسم الكامل (مثال: م. مالك حريبات)"
-                        className="sm:col-span-4 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
-                      />
-                      <input
-                        type="email"
-                        dir="ltr"
-                        value={inviteEmail}
-                        onChange={(e) => setInviteEmail(e.target.value)}
-                        placeholder="user@gmail.com"
-                        className="sm:col-span-4 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-500"
-                      />
-                      <select
-                        value={inviteRole}
-                        onChange={(e) => setInviteRole(e.target.value as Exclude<UserRole, 'pending'>)}
-                        className="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"
-                      >
-                        <option value="admin">مدير النظام (admin)</option>
-                        <option value="partner">شريك (partner)</option>
-                        <option value="engineer">مهندس (engineer)</option>
-                        <option value="accountant">محاسب (accountant)</option>
-                      </select>
-                      <button
-                        type="button"
-                        disabled={isSavingInvite || !inviteEmail.trim()}
-                        onClick={async () => {
-                          setIsSavingInvite(true);
-                          try {
-                            await upsertWorkspaceInvite(inviteEmail, inviteName, inviteRole);
-                            showNotice(`تم تفويض البريد ${inviteEmail.trim()} بصلاحية ${inviteRole} بنجاح.`);
-                            setInviteEmail('');
-                            setInviteName('');
-                          } catch {
-                            showNotice('تعذر حفظ الدعوة في قاعدة البيانات — إذا سجّل المستخدم دخوله مسبقاً يمكنك تفعيله مباشرة من الجدول أدناه.');
-                          } finally {
-                            setIsSavingInvite(false);
-                          }
-                        }}
-                        className="sm:col-span-2 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
-                      >
-                        {isSavingInvite ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                        <span>منح الصلاحية</span>
-                      </button>
-                    </div>
-
-                    {teamInvites.length > 0 && (
-                      <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-                        <div className="text-[11px] font-semibold text-slate-400">
-                          البريد الإلكتروني المفوّض مسبقاً ({teamInvites.length}):
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {teamInvites.map((inv) => (
-                            <div
-                              key={inv.id}
-                              className="flex items-center gap-2 bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-[11px]"
-                            >
-                              <span className="font-bold text-white">{inv.displayName}</span>
-                              <span className="text-slate-400 font-mono">{inv.email}</span>
-                              <span className="text-amber-400 font-bold">({inv.role})</span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await deleteWorkspaceInvite(inv.id);
-                                  showNotice(`تم إلغاء تفويض ${inv.email}.`);
-                                }}
-                                className="text-red-400 hover:text-red-300"
-                                title="إلغاء التفويض"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="overflow-x-auto bg-slate-950/70 rounded-xl border border-slate-800">
-                    <table className="w-full text-right text-xs text-slate-300">
-                      <thead className="bg-slate-900 text-slate-400">
-                        <tr>
-                          <th className="p-3">المستخدم (قابل للتعديل)</th>
-                          <th className="p-3">البريد الإلكتروني</th>
-                          <th className="p-3">الصلاحية (Role)</th>
-                          <th className="p-3">مساحة العمل (Workspace)</th>
-                          <th className="p-3 text-center">إجراء</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800">
-                        {teamUsers.map((member) => {
-                          const isSelf = member.uid === profile.uid;
-                          const isEditingName = editingMemberUid === member.uid;
-                          return (
-                            <tr key={member.uid} className="hover:bg-slate-800/40">
-                              <td className="p-3">
-                                {isEditingName ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      type="text"
-                                      value={editingMemberName}
-                                      onChange={(e) => setEditingMemberName(e.target.value)}
-                                      className="bg-slate-900 border border-amber-500/60 rounded-lg px-2.5 py-1 text-xs text-white w-44 focus:outline-none"
-                                      autoFocus
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={savingUid === member.uid || !editingMemberName.trim()}
-                                      onClick={async () => {
-                                        setSavingUid(member.uid);
-                                        try {
-                                          await updateTeamMemberAccess(
-                                            member.uid,
-                                            member.role,
-                                            member.workspaceId,
-                                            editingMemberName.trim()
-                                          );
-                                          setEditingMemberUid(null);
-                                          showNotice(`تم تعديل الاسم إلى ${editingMemberName.trim()}.`);
-                                        } catch {
-                                          showNotice('تعذر حفظ تعديل الاسم — تحقق من الصلاحيات.');
-                                        } finally {
-                                          setSavingUid(null);
-                                        }
-                                      }}
-                                      className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
-                                    >
-                                      حفظ
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setEditingMemberUid(null)}
-                                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
-                                    >
-                                      إلغاء
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-bold text-white">{member.displayName}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingMemberUid(member.uid);
-                                        setEditingMemberName(member.displayName || '');
-                                      }}
-                                      className="p-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-amber-300 transition"
-                                      title="تعديل الاسم"
-                                    >
-                                      <Edit3 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                )}
-                              </td>
-                              <td className="p-3 font-mono text-slate-400">{member.email}</td>
-                              <td className="p-3">
-                                <select
-                                  disabled={savingUid === member.uid || isSelf}
-                                  value={member.role}
-                                  onChange={async (e) => {
-                                    const nextRole = e.target.value as UserRole;
-                                    const nextWs =
-                                      nextRole === 'pending' ? `ws-${member.uid}` : SHARED_WORKSPACE_ID;
-                                    setSavingUid(member.uid);
-                                    try {
-                                      await updateTeamMemberAccess(member.uid, nextRole, nextWs);
-                                      showNotice(`تم تحديث صلاحية ${member.displayName} إلى ${nextRole}.`);
-                                    } catch {
-                                      showNotice('تعذر تحديث الصلاحية — تحقق من اتصال السحابة.');
-                                    } finally {
-                                      setSavingUid(null);
-                                    }
-                                  }}
-                                  className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white disabled:opacity-60"
-                                >
-                                  <option value="admin">مدير النظام (admin)</option>
-                                  <option value="partner">شريك (partner)</option>
-                                  <option value="engineer">مهندس (engineer)</option>
-                                  <option value="accountant">محاسب (accountant)</option>
-                                  <option value="pending">غير مصرّح / معلّق (pending)</option>
-                                </select>
-                              </td>
-                              <td className="p-3">
-                                <select
-                                  disabled={savingUid === member.uid || isSelf}
-                                  value={member.workspaceId}
-                                  onChange={async (e) => {
-                                    setSavingUid(member.uid);
-                                    try {
-                                      await updateTeamMemberAccess(member.uid, member.role, e.target.value);
-                                      showNotice(`تم تحديث مساحة عمل ${member.displayName}.`);
-                                    } catch {
-                                      showNotice('تعذر تحديث مساحة العمل — تحقق من اتصال السحابة.');
-                                    } finally {
-                                      setSavingUid(null);
-                                    }
-                                  }}
-                                  className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono disabled:opacity-60"
-                                >
-                                  <option value={SHARED_WORKSPACE_ID}>{SHARED_WORKSPACE_ID} (مشتركة)</option>
-                                  <option value={`ws-${member.uid}`}>ws-{member.uid.slice(0, 8)}... (خاصة)</option>
-                                </select>
-                              </td>
-                              <td className="p-3 text-center">
-                                {!isSelf ? (
-                                  <button
-                                    type="button"
-                                    disabled={savingUid === member.uid}
-                                    onClick={async () => {
-                                      setSavingUid(member.uid);
-                                      try {
-                                        await removeTeamMember(member.uid);
-                                        showNotice(`تم إزالة ${member.displayName} من قائمة الفريق.`);
-                                      } catch {
-                                        showNotice('تعذر إزالة العضو — تحقق من الصلاحيات.');
-                                      } finally {
-                                        setSavingUid(null);
-                                      }
-                                    }}
-                                    className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition"
-                                    title="حذف العضو وسحب الوصول"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-slate-500">حسابك</span>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-950/60 p-4 rounded-xl border border-slate-800 text-xs">
+            <div>
+              <span className="text-slate-400 block">الحساب الحالي (Google):</span>
+              <span className="text-white font-bold block truncate">{profile?.displayName || 'مدير النظام'}</span>
+              {profile?.email && (
+                <span className="text-[11px] font-mono text-slate-400 block truncate" dir="ltr">
+                  {profile.email}
+                </span>
               )}
-
-              <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200 leading-relaxed">
-                <strong>تنبيه النطاق المصرّح به للنشر (Production Domain):</strong>{' '}
-                تأكد من إضافة النطاق <span className="font-mono text-amber-300">rawafid-nu.vercel.app</span> ضمن قائمة
-                <span className="font-mono mx-1">Authentication → Settings → Authorized domains</span> في لوحة تحكم Firebase لضمان تسجيل دخول Google من أي جهاز أو متصفح.
-                {isRestoringBackup && (
-                  <span className="block mt-1 text-emerald-300 font-bold">جاري مزامنة النسخة الاحتياطية المسترجعة إلى السحابة...</span>
-                )}
-              </div>
             </div>
-          ) : (
-            <p className="text-xs text-slate-400">
-              المزامنة السحابية هي الوضع المعتمد في النظام لحفظ كافة البيانات مركزياً ومشاركتها عبر الأجهزة. سجّل الدخول بحساب Google المصرّح به للوصول إلى قاعدة البيانات.
-            </p>
-          )}
+            <div>
+              <span className="text-slate-400 block">وضع المزامنة:</span>
+              <span className="text-emerald-400 font-bold">Firebase Cloud Firestore (لحظي)</span>
+            </div>
+            <div>
+              <span className="text-slate-400 block">مستوى الصلاحية:</span>
+              <span className="text-amber-400 font-bold">{profile?.role || 'super_admin'}</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import process from 'node:process';
 import nodemailer from 'nodemailer';
 
-const DEFAULT_RECIPIENTS = ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps'];
+const DEFAULT_RECIPIENTS: string[] = [];
 
 function isValidEmailAddress(val: unknown): val is string {
   return typeof val === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val.trim());

@@ -31,9 +31,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { FirebaseDebugPanel } from './FirebaseDebugPanel';
 import { useAppSettings } from '../contexts/SettingsContext';
-import { useAuth, SHARED_WORKSPACE_ID } from '../contexts/AuthContext';
 import {
   CURATED_PUBLIC_SOLAR_SYSTEMS,
   DEFAULT_INQUIRY_RECIPIENT_EMAILS,
@@ -83,8 +81,7 @@ export type PublicAdminSubTab =
   | 'products'
   | 'systems'
   | 'projects'
-  | 'inquiries'
-  | 'debug';
+  | 'inquiries';
 
 function getSystemSectorFallbackImage(audience?: SolarSystemPackage['targetAudience']): string {
   if (audience === 'تجاري') return sysCommercialImg;
@@ -177,7 +174,6 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
   onDeleteProject,
 }) => {
   const { settings, updateSettings, settingsSyncError, flushSettingsSave } = useAppSettings();
-  const { profile } = useAuth();
 
   const [subTab, setSubTab] = useState<PublicAdminSubTab>('hero');
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
@@ -295,13 +291,13 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
   const liveSnapshot = useMemo(
     () =>
       buildPublicShowcaseSnapshot({
-        workspaceId: profile?.workspaceId || SHARED_WORKSPACE_ID,
+        workspaceId: 'default',
         settings,
         products,
         solarSystems,
         projects,
       }),
-    [profile?.workspaceId, settings, products, solarSystems, projects]
+    [settings, products, solarSystems, projects]
   );
 
   const notify = (type: 'ok' | 'err', text: string) => {
@@ -1033,16 +1029,8 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
         <div className="p-3.5 rounded-xl border bg-red-500/15 border-red-500/40 text-red-200 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <span>تعذر مزامنة إعدادات الموقع الخارجي: {settingsSyncError}</span>
+            <span>تعذر حفظ إعدادات الموقع الخارجي: {settingsSyncError}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setSubTab('debug')}
-            className="px-3 py-1.5 rounded-lg bg-red-500/25 hover:bg-red-500/35 border border-red-400/50 text-white text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>تشخيص وإصلاح الصلاحيات</span>
-          </button>
         </div>
       )}
 
@@ -1087,11 +1075,6 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                 id: 'inquiries',
                 label: `رسائل وطلبات الزبائن (${inquiries.length})`,
                 icon: Inbox,
-              },
-              {
-                id: 'debug',
-                label: 'تشخيص الصلاحيات',
-                icon: ShieldCheck,
               },
             ] as Array<{ id: PublicAdminSubTab; label: string; icon: React.FC<{ className?: string }> }>
           ).map((t) => {
@@ -3685,14 +3668,6 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
         </div>
       )}
 
-      {subTab === 'debug' && (
-        <FirebaseDebugPanel
-          products={products}
-          solarSystems={solarSystems}
-          projects={projects}
-          inquiryEmails={siteConfig.inquiryEmails}
-        />
-      )}
     </div>
   );
 };

@@ -1,37 +1,190 @@
 /**
- * Firestore Security Rules Verification Matrix — Al-Rawafid Solar ERP
- * Documents unit assertions corresponding to security_spec.md Dirty Dozen threats.
+ * Firestore Security Rules Verification Specification (Dirty Dozen + RBAC Matrix)
+ * Project: gen-lang-client-0535478344
+ * Database: ai-studio-mohaseb-09733f6a-db51-4533-835c-da85b29a704d
+ *
+ * Designed for execution with @firebase/rules-unit-testing against Firestore Emulator.
  */
 
-export interface RuleTestCase {
-  name: string;
-  collection: string;
-  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
-  actor: 'unauth' | 'unverified' | 'pending_user' | 'team_partner' | 'admin';
-  expected: 'allow' | 'deny';
-}
+export const SECURITY_TEST_CASES = [
+  // 1. Public Showcase & Inquiries
+  {
+    id: 'public-read-showcase',
+    actor: 'unauthenticated',
+    operation: 'get',
+    path: 'public_showcase/main',
+    expected: 'allow',
+  },
+  {
+    id: 'public-read-erp-denied',
+    actor: 'unauthenticated',
+    operation: 'list',
+    path: 'erp_clients',
+    expected: 'deny',
+  },
+  {
+    id: 'public-read-inquiries-denied',
+    actor: 'unauthenticated',
+    operation: 'list',
+    path: 'public_inquiries',
+    expected: 'deny',
+  },
+  {
+    id: 'public-create-inquiry-valid',
+    actor: 'unauthenticated',
+    operation: 'create',
+    path: 'public_inquiries/inq-1001',
+    payload: {
+      id: 'inq-1001',
+      name: 'أحمد محمود',
+      phone: '0599123456',
+      status: 'new',
+      createdAt: 'REQUEST_TIME',
+      updatedAt: 'REQUEST_TIME',
+    },
+    expected: 'allow',
+  },
+  {
+    id: 'public-create-inquiry-spoofed-status-denied',
+    actor: 'unauthenticated',
+    operation: 'create',
+    path: 'public_inquiries/inq-1002',
+    payload: {
+      id: 'inq-1002',
+      name: 'أحمد محمود',
+      phone: '0599123456',
+      status: 'closed',
+      createdAt: 'REQUEST_TIME',
+      updatedAt: 'REQUEST_TIME',
+    },
+    expected: 'deny',
+  },
 
-export const FIRESTORE_RULE_TESTS: RuleTestCase[] = [
-  { name: 'Deny unauthenticated read on projects', collection: 'projects', operation: 'get', actor: 'unauth', expected: 'deny' },
-  { name: 'Deny unauthenticated write on invoices', collection: 'invoices', operation: 'create', actor: 'unauth', expected: 'deny' },
-  { name: 'Deny unverified email write on clients', collection: 'clients', operation: 'create', actor: 'unverified', expected: 'deny' },
-  { name: 'Deny pending user self-assigning admin role', collection: 'users', operation: 'create', actor: 'pending_user', expected: 'deny' },
-  { name: 'Deny partner escalating role on user profile update', collection: 'users', operation: 'update', actor: 'team_partner', expected: 'deny' },
-  { name: 'Deny cross-workspace read on rawafid-main projects', collection: 'projects', operation: 'get', actor: 'pending_user', expected: 'deny' },
-  { name: 'Allow bootstrap admin create/read/update in rawafid-main', collection: 'projects', operation: 'create', actor: 'admin', expected: 'allow' },
-  { name: 'Allow team partner read/write within rawafid-main', collection: 'invoices', operation: 'update', actor: 'team_partner', expected: 'allow' },
-  { name: 'Allow pending user read/write inside own ws-{uid}', collection: 'projects', operation: 'create', actor: 'pending_user', expected: 'allow' },
-  { name: 'Allow team partner create dailyGoals inside rawafid-main', collection: 'dailyGoals', operation: 'create', actor: 'team_partner', expected: 'allow' },
-  { name: 'Deny unauthenticated read on dailyGoals', collection: 'dailyGoals', operation: 'get', actor: 'unauth', expected: 'deny' },
-  { name: 'Allow team partner create quotations inside rawafid-main', collection: 'quotations', operation: 'create', actor: 'team_partner', expected: 'allow' },
-  { name: 'Deny unauthenticated read on quotations', collection: 'quotations', operation: 'get', actor: 'unauth', expected: 'deny' },
-  { name: 'Allow team partner create wizardTemplates inside rawafid-main', collection: 'wizardTemplates', operation: 'create', actor: 'team_partner', expected: 'allow' },
-  { name: 'Allow public visitor get on publicCatalog/rawafid-main', collection: 'publicCatalog', operation: 'get', actor: 'unauth', expected: 'allow' },
-  { name: 'Deny public visitor write on publicCatalog/rawafid-main', collection: 'publicCatalog', operation: 'update', actor: 'unauth', expected: 'deny' },
-  { name: 'Allow public visitor create valid new inquiry on publicInquiries', collection: 'publicInquiries', operation: 'create', actor: 'unauth', expected: 'allow' },
-  { name: 'Deny unauthenticated read on publicInquiries', collection: 'publicInquiries', operation: 'get', actor: 'unauth', expected: 'deny' },
-  { name: 'Deny pending sandbox user reading rawafid-main publicInquiries', collection: 'publicInquiries', operation: 'list', actor: 'pending_user', expected: 'deny' },
-  { name: 'Allow team partner read and update publicInquiries in rawafid-main', collection: 'publicInquiries', operation: 'update', actor: 'team_partner', expected: 'allow' },
-  { name: 'Allow admin delete publicInquiries in rawafid-main', collection: 'publicInquiries', operation: 'delete', actor: 'admin', expected: 'allow' },
-  { name: 'Deny unknown collection access via default deny', collection: 'unknownCollection', operation: 'get', actor: 'admin', expected: 'deny' },
-];
+  // 2. Regular / Disabled User Blocks
+  {
+    id: 'regular-user-read-erp-denied',
+    actor: 'regular_google_user',
+    operation: 'list',
+    path: 'erp_projects',
+    expected: 'deny',
+  },
+  {
+    id: 'regular-user-self-escalate-denied',
+    actor: 'regular_google_user',
+    operation: 'create',
+    path: 'user_directory/random@gmail.com',
+    payload: {
+      email: 'random@gmail.com',
+      fullName: 'Attacker',
+      role: 'super_admin',
+      status: 'active',
+      createdAt: 'REQUEST_TIME',
+      updatedAt: 'REQUEST_TIME',
+    },
+    expected: 'deny',
+  },
+  {
+    id: 'disabled-user-read-erp-denied',
+    actor: 'disabled_user',
+    operation: 'get',
+    path: 'erp_invoices/inv-1',
+    expected: 'deny',
+  },
+
+  // 3. Viewer & Editor Boundaries
+  {
+    id: 'viewer-read-erp-allowed',
+    actor: 'viewer',
+    operation: 'list',
+    path: 'erp_projects',
+    expected: 'allow',
+  },
+  {
+    id: 'viewer-write-erp-denied',
+    actor: 'viewer',
+    operation: 'create',
+    path: 'erp_expenses/exp-1',
+    expected: 'deny',
+  },
+  {
+    id: 'editor-create-erp-allowed',
+    actor: 'editor',
+    operation: 'create',
+    path: 'erp_clients/cli-1',
+    expected: 'allow',
+  },
+  {
+    id: 'editor-delete-erp-denied',
+    actor: 'editor',
+    operation: 'delete',
+    path: 'erp_clients/cli-1',
+    expected: 'deny',
+  },
+  {
+    id: 'editor-list-users-denied',
+    actor: 'editor',
+    operation: 'list',
+    path: 'user_directory',
+    expected: 'deny',
+  },
+
+  // 4. Admin vs Super Admin Hierarchy
+  {
+    id: 'admin-list-users-allowed',
+    actor: 'admin',
+    operation: 'list',
+    path: 'user_directory',
+    expected: 'allow',
+  },
+  {
+    id: 'admin-delete-super-admin-denied',
+    actor: 'admin',
+    operation: 'delete',
+    path: 'user_directory/eng.izzbadarin@gmail.com',
+    expected: 'deny',
+  },
+  {
+    id: 'admin-promote-to-super-admin-denied',
+    actor: 'admin',
+    operation: 'create',
+    path: 'user_directory/newuser@gmail.com',
+    payload: {
+      email: 'newuser@gmail.com',
+      fullName: 'New User',
+      role: 'super_admin',
+      status: 'active',
+      createdAt: 'REQUEST_TIME',
+      updatedAt: 'REQUEST_TIME',
+    },
+    expected: 'deny',
+  },
+  {
+    id: 'admin-write-critical-settings-denied',
+    actor: 'admin',
+    operation: 'update',
+    path: 'workspace_settings/main',
+    expected: 'deny',
+  },
+  {
+    id: 'super-admin-write-critical-settings-allowed',
+    actor: 'super_admin',
+    operation: 'update',
+    path: 'workspace_settings/main',
+    expected: 'allow',
+  },
+  {
+    id: 'super-admin-create-admin-allowed',
+    actor: 'super_admin',
+    operation: 'create',
+    path: 'user_directory/newadmin@gmail.com',
+    payload: {
+      email: 'newadmin@gmail.com',
+      fullName: 'New Admin',
+      role: 'admin',
+      status: 'active',
+      createdAt: 'REQUEST_TIME',
+      updatedAt: 'REQUEST_TIME',
+    },
+    expected: 'allow',
+  },
+] as const;

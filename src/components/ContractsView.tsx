@@ -85,7 +85,6 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
-import { isBootstrapAdminEmail, useAuth } from '../contexts/AuthContext';
 import { buildWhatsAppUrl, normalizeWhatsAppPhone } from '../utils/whatsapp';
 import { exportA4PagesToPdf } from '../utils/pdfExport';
 import { ContractWhatsAppShareModal } from './ContractWhatsAppShareModal';
@@ -95,10 +94,6 @@ import {
   deriveContractPowerSourceBadge,
   monitorActiveContractsBatteryWarranty,
 } from '../utils/batteryWarrantyMonitor';
-import {
-  deleteErpDoc,
-  upsertErpDoc,
-} from '../services/firestoreErp';
 
 export type ContractsSubTab = 'editor' | 'wizard' | 'saved' | 'archive' | 'quotations';
 
@@ -451,7 +446,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   onDeleteContractAttachment,
 }) => {
   const { settings, updateSettings } = useAppSettings();
-  const { isCloudActive, profile } = useAuth();
   const [subTab, setSubTab] = useState<ContractsSubTab>(initialSubTab);
   const lastHandledDraftNonceRef = useRef<number | null>(null);
   const cloudSyncDebounceRef = useRef<number | null>(null);
@@ -686,14 +680,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
   }, [quickEqId, catalog, quickSupId]);
 
-  const canSyncCloud = Boolean(
-    isCloudActive &&
-      profile?.workspaceId &&
-      (isBootstrapAdminEmail(profile.email) ||
-        profile.role !== 'pending' ||
-        profile.workspaceId === `ws-${profile.uid}`)
-  );
-
   const findLinkedProduct = (eq: ContractEquipmentItem): Product | undefined => {
     if (eq.linkedProductId) {
       const exact = products.find((p) => p.id === eq.linkedProductId);
@@ -776,9 +762,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     });
 
     setCatalog((prev) => [...addedItems, ...prev]);
-    if (canSyncCloud && profile?.workspaceId) {
-      addedItems.forEach((it) => void upsertErpDoc('contractCatalog', profile.workspaceId, it));
-    }
     showNotice(`تم استيراد ومزامنة ${addedItems.length} صنف جديد من المستودع إلى كتالوج العقود.`);
   };
 
@@ -829,9 +812,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
     if (newCatalogAdditions.length > 0) {
       setCatalog((prev) => [...newCatalogAdditions, ...prev]);
-      if (canSyncCloud && profile?.workspaceId) {
-        newCatalogAdditions.forEach((it) => void upsertErpDoc('contractCatalog', profile.workspaceId, it));
-      }
     }
 
     const newContractNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
@@ -1299,9 +1279,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       ...prev,
       selectedItems: prev.selectedItems.filter((item) => item.eqId !== eqId),
     }));
-    if (canSyncCloud) {
-      void deleteErpDoc('contractCatalog', eqId);
-    }
     showNotice('تم حذف الصنف من كتالوج العقود.');
   };
 
@@ -1384,9 +1361,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     };
 
     setCatalog((prev) => [newItem, ...prev]);
-    if (canSyncCloud && profile?.workspaceId) {
-      void upsertErpDoc('contractCatalog', profile.workspaceId, newItem);
-    }
     setState((prev) => ({
       ...prev,
       selectedItems: [...prev.selectedItems, { eqId: newId, qty: 1, supplierId: supObj.supplierId }],
@@ -4029,9 +4003,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 ],
               };
               setCatalog((prev) => [createdEq, ...prev]);
-              if (canSyncCloud && profile?.workspaceId) {
-                void upsertErpDoc('contractCatalog', profile.workspaceId, createdEq);
-              }
               return {
                 eqId: newEqId,
                 qty: Math.max(1, Number(qi.qty) || 1),

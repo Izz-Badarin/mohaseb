@@ -1,6 +1,0 @@
-{
-  "firestore": {
-    "rules": "firestore.rules",
-    "database": "ai-studio-mohaseb-7d552f05-c475-40a2-b0d9-c433796e88d1"
-  }
-}

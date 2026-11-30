@@ -2,22 +2,15 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocFromServer,
   getDocs,
-  limit,
   onSnapshot,
-  orderBy,
-  query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { formatFirestoreErrorAr, stripUndefinedDeep } from './firestoreErp';
-import { recordFirebaseSyncStatus, recordFirebaseWrite } from './firebaseTelemetry';
-import { putPendingFirestoreWrite, removePendingWritesForPath } from './pendingFirestoreWrites';
+import { db } from '../firebase';
+import { stripUndefinedDeep } from './firestoreErp';
 import {
   COMPANY_INFO,
   initialProducts,
@@ -47,13 +40,10 @@ import { DEFAULT_APP_SETTINGS } from '../utils/settings';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
 import { isSvgFallbackImage, sanitizeImageUrl } from '../utils/imageCompress';
 
-const PUBLIC_WORKSPACE_ID = 'rawafid-main';
+const DEFAULT_PUBLIC_WORKSPACE_ID = 'rawafid-main';
 const MAX_SNAPSHOT_BYTES = 650_000;
 
-export const DEFAULT_INQUIRY_RECIPIENT_EMAILS = [
-  'eng.izzbadarin@gmail.com',
-  'p8440@ppu.edu.ps',
-];
+export const DEFAULT_INQUIRY_RECIPIENT_EMAILS: string[] = [];
 
 const resolveOfficeDeptLabel = (phone: string, idx: number) => {
   const digits = phone.replace(/[^\d]/g, '');
@@ -71,13 +61,6 @@ const LEGACY_HERO_TITLE = 'حلول الطاقة الشمسية والتخزين
 const LEGACY_HERO_SUBTITLE_PREFIX = 'نصمّم ونورّد وننفّذ أنظمة الطاقة الشمسية الهجينة';
 const LEGACY_CONTACT_TITLE = 'تواصل مباشر مع إدارة ومهندسي شركة الروافد';
 const LEGACY_SVC1_TITLE = 'استمرارية كهرباء بلا انقطاع بأنظمة Deye & LiFePO4';
-
-interface PublicDocMeta {
-  ownerId: string;
-  createdAt: Timestamp;
-}
-
-let cachedPublicMeta: PublicDocMeta | null = null;
 
 function sanitizeProductForPublic(
   product: Product,
@@ -1001,7 +984,7 @@ export function buildPublicShowcaseSnapshot(params: {
   solarSystems: SolarSystemPackage[];
   projects: Project[];
 }): PublicShowcaseSnapshot {
-  const workspaceId = params.workspaceId || PUBLIC_WORKSPACE_ID;
+  const workspaceId = params.workspaceId || DEFAULT_PUBLIC_WORKSPACE_ID;
   const company = sanitizeCompanyForPublic(params.settings);
   let siteConfig = sanitizePublicSiteConfig(params.settings.publicSiteConfig, true, false);
   const systemImages = siteConfig.systemImages;
@@ -1037,7 +1020,6 @@ export function buildPublicShowcaseSnapshot(params: {
     publishedAt: new Date().toISOString(),
   };
 
-  // Enforce strict <650KB document ceiling for Firestore compatibility
   if (JSON.stringify(snapshot).length > MAX_SNAPSHOT_BYTES) {
     publicProducts = params.products
       .slice(0, 150)
@@ -1057,7 +1039,7 @@ export function buildPublicShowcaseSnapshot(params: {
 
 export function getDefaultPublicShowcaseSnapshot(): PublicShowcaseSnapshot {
   return buildPublicShowcaseSnapshot({
-    workspaceId: PUBLIC_WORKSPACE_ID,
+    workspaceId: DEFAULT_PUBLIC_WORKSPACE_ID,
     settings: {
       ...DEFAULT_APP_SETTINGS,
       theme: 'light',
@@ -1068,107 +1050,10 @@ export function getDefaultPublicShowcaseSnapshot(): PublicShowcaseSnapshot {
   });
 }
 
-async function writePublicCatalogFirestore(snapshot: PublicShowcaseSnapshot): Promise<void> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) {
-    throw new Error('AUTH_REQUIRED');
-  }
-  const ref = doc(db, 'publicCatalog', snapshot.workspaceId);
-  let docExists = Boolean(cachedPublicMeta);
-
-  if (!cachedPublicMeta) {
-    try {
-      let existingSnap;
-      try {
-        existingSnap = await getDocFromServer(ref);
-      } catch {
-        existingSnap = await getDoc(ref);
-      }
-      if (existingSnap.exists()) {
-        docExists = true;
-        const existingData = existingSnap.data() as Record<string, any>;
-        if (existingData.ownerId && existingData.createdAt instanceof Timestamp) {
-          cachedPublicMeta = {
-            ownerId: existingData.ownerId,
-            createdAt: existingData.createdAt,
-          };
-        }
-      }
-    } catch {
-      // Proceed cleanly with cached meta or create path
-    }
-  }
-
-  const cleanSiteConfig = stripUndefinedDeep(sanitizePublicSiteConfig(snapshot.siteConfig, true, false));
-  const cleanCompany = stripUndefinedDeep(snapshot.company);
-  const cleanProducts = stripUndefinedDeep(snapshot.products);
-  const cleanSolarSystems = stripUndefinedDeep(snapshot.solarSystems);
-  const cleanProjects = stripUndefinedDeep(snapshot.projects);
-  try {
-    if (docExists && cachedPublicMeta) {
-      await updateDoc(ref, {
-        workspaceId: snapshot.workspaceId,
-        company: cleanCompany,
-        siteConfig: cleanSiteConfig,
-        products: cleanProducts,
-        solarSystems: cleanSolarSystems,
-        projects: cleanProjects,
-        publishedAt: snapshot.publishedAt,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        workspaceId: snapshot.workspaceId,
-        ownerId: cachedPublicMeta?.ownerId || uid,
-        company: cleanCompany,
-        siteConfig: cleanSiteConfig,
-        products: cleanProducts,
-        solarSystems: cleanSolarSystems,
-        projects: cleanProjects,
-        publishedAt: snapshot.publishedAt,
-        createdAt: cachedPublicMeta?.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    recordFirebaseWrite(`publicCatalog/${snapshot.workspaceId}`, docExists ? 'update' : 'create');
-    try {
-      await removePendingWritesForPath(uid, 'publicCatalog', snapshot.workspaceId);
-    } catch (cleanupError) {
-      console.warn('Public catalog synced but local retry copy could not be cleared:', cleanupError);
-    }
-  } catch (error) {
-    let preservedLocally = false;
-    try {
-      await putPendingFirestoreWrite({
-        uid,
-        operation: 'publicCatalog',
-        collection: 'publicCatalog',
-        documentId: snapshot.workspaceId,
-        workspaceId: snapshot.workspaceId,
-        payload: snapshot as unknown as Record<string, any>,
-      });
-      preservedLocally = true;
-      recordFirebaseSyncStatus('error', `تعذر نشر publicCatalog/${snapshot.workspaceId} إلى Firestore؛ حُفظت نسخة محلية لإعادة المحاولة.`);
-    } catch (queueError) {
-      console.error('Could not persist failed public catalog locally:', queueError);
-    }
-    handleFirestoreError(
-      error,
-      docExists || cachedPublicMeta ? OperationType.UPDATE : OperationType.WRITE,
-      `publicCatalog/${snapshot.workspaceId}`,
-      preservedLocally
-    );
-  }
-}
-
-export async function retryPublicCatalogFirestoreSnapshot(snapshot: PublicShowcaseSnapshot): Promise<void> {
-  await writePublicCatalogFirestore(snapshot);
-}
-
 export interface PublishPublicShowcaseResult {
   ok: boolean;
-  firestoreSaved: boolean;
   apiSaved: boolean;
+  firestoreSaved?: boolean;
   error?: string;
 }
 
@@ -1176,16 +1061,6 @@ export async function publishPublicShowcase(
   snapshot: PublicShowcaseSnapshot,
   privateInquiryEmails?: string[]
 ): Promise<PublishPublicShowcaseResult> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) {
-    return {
-      ok: false,
-      firestoreSaved: false,
-      apiSaved: false,
-      error: 'يجب تسجيل الدخول بحساب فريق العمل لنشر التعديلات.',
-    };
-  }
-
   const cleanPrivateEmails = Array.isArray(privateInquiryEmails)
     ? privateInquiryEmails
         .map((e) => String(e || '').trim().toLowerCase())
@@ -1197,14 +1072,28 @@ export async function publishPublicShowcase(
   let firestoreSaved = false;
   let lastError = '';
 
-  // Channel 1: Publish to Node/Express public showcase cache with verified Firebase ID token
   try {
-    const idToken = await currentUser.getIdToken();
+    const cleanSnapshot = stripUndefinedDeep({
+      workspaceId: String(snapshot.workspaceId || DEFAULT_PUBLIC_WORKSPACE_ID).slice(0, 80),
+      company: snapshot.company,
+      ...(snapshot.siteConfig ? { siteConfig: snapshot.siteConfig } : {}),
+      products: snapshot.products.slice(0, 150),
+      solarSystems: snapshot.solarSystems.slice(0, 45),
+      projects: snapshot.projects.slice(0, 24),
+      publishedAt: String(snapshot.publishedAt || new Date().toISOString()).slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'public_showcase', 'main'), cleanSnapshot);
+    firestoreSaved = true;
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : 'تعذر نشر الكتالوج العام إلى السحابة.';
+  }
+
+  try {
     const resp = await fetch('/api/public-showcase', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({
         ...snapshot,
@@ -1214,41 +1103,33 @@ export async function publishPublicShowcase(
       }),
     });
     if (resp.ok) {
-      const respBody = (await resp.json().catch(() => ({}))) as { persistedVia?: string };
-      if (respBody?.persistedVia !== 'firestore') {
-        apiSaved = true;
-      }
-    } else {
-      lastError = `تعذر التحديث المؤقت على الخادم (${resp.status}).`;
+      apiSaved = true;
+    } else if (!firestoreSaved) {
+      lastError = `تعذر تحديث الكتالوج العام على الخادم (${resp.status}).`;
     }
   } catch {
-    // Non-blocking on static hosting
+    if (!firestoreSaved) {
+      lastError = 'تعذر الاتصال بالخادم لتحديث الكتالوج العام.';
+    }
   }
 
-  // Channel 2: Publish sanitized public snapshot to Firestore publicCatalog/{workspaceId}
-  try {
-    await writePublicCatalogFirestore(snapshot);
-    firestoreSaved = true;
-  } catch (err) {
-    lastError = formatFirestoreErrorAr(err);
-  }
-
+  const ok = firestoreSaved || apiSaved;
   return {
-    ok: firestoreSaved || apiSaved,
-    firestoreSaved,
+    ok,
     apiSaved,
-    ...(firestoreSaved || apiSaved ? {} : { error: lastError }),
+    firestoreSaved,
+    ...(ok ? {} : { error: lastError }),
   };
 }
 
 export function subscribePublicShowcase(
-  onUpdate: (snapshot: PublicShowcaseSnapshot, source: 'api' | 'firestore') => void,
-  workspaceId: string = PUBLIC_WORKSPACE_ID
+  onUpdate: (snapshot: PublicShowcaseSnapshot, source: 'api') => void,
+  workspaceId: string = DEFAULT_PUBLIC_WORKSPACE_ID
 ): () => void {
   let latestPublishedAt = '';
   let active = true;
 
-  const acceptIfNewer = (candidate: PublicShowcaseSnapshot | null, source: 'api' | 'firestore') => {
+  const acceptIfNewer = (candidate: PublicShowcaseSnapshot | null, source: 'api') => {
     if (!active || !candidate || !Array.isArray(candidate.products) || !candidate.company) return;
     if (!latestPublishedAt || candidate.publishedAt >= latestPublishedAt) {
       latestPublishedAt = candidate.publishedAt || new Date().toISOString();
@@ -1384,7 +1265,20 @@ export function subscribePublicShowcase(
     };
   };
 
-  // Channel 1: Fast Express cache fetch
+  // Real-time Firestore showcase listener
+  const unsubFs = onSnapshot(
+    doc(db, 'public_showcase', 'main'),
+    (snap) => {
+      if (snap.exists()) {
+        acceptIfNewer(normalizePublicSnapshot(snap.data() as Record<string, any>), 'api');
+      }
+    },
+    () => {
+      // Fall back gracefully to Express cache or defaults
+    }
+  );
+
+  // Fast Express cache fetch
   fetch('/api/public-showcase', { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
@@ -1393,34 +1287,12 @@ export function subscribePublicShowcase(
       }
     })
     .catch(() => {
-      // Fall back gracefully to Firestore or defaults
+      // Fall back gracefully to defaults
     });
-
-  // Channel 2: Real-time Firestore listener (gracefully ignores permission-denied if rules not yet deployed)
-  const docRef = doc(db, 'publicCatalog', workspaceId);
-  const unsubFirestore = onSnapshot(
-    docRef,
-    (snap) => {
-      if (!snap.exists()) return;
-      const data = snap.data() as Record<string, any>;
-      if (data.ownerId && data.createdAt instanceof Timestamp) {
-        cachedPublicMeta = {
-          ownerId: data.ownerId,
-          createdAt: data.createdAt,
-        };
-      }
-      acceptIfNewer(normalizePublicSnapshot(data), 'firestore');
-    },
-    (err) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.debug('Public Firestore catalog listener fallback:', err?.code || err?.message);
-      }
-    }
-  );
 
   return () => {
     active = false;
-    unsubFirestore();
+    unsubFs();
   };
 }
 
@@ -1443,39 +1315,30 @@ export async function submitPublicInquiry(
     return { ok: false, error: 'يرجى إدخال الاسم ورقم الهاتف بشكل صحيح.' };
   }
 
-  const inquiryId = `inq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const createdAtIso = new Date().toISOString();
-
-  // Channel 1: Persist directly in Firestore (survives Vercel deploys/restarts)
-  let savedToFirestore = false;
-  try {
-    const fsPayload: Record<string, unknown> = {
-      id: inquiryId,
-      workspaceId: PUBLIC_WORKSPACE_ID,
-      name: cleanName,
-      phone: cleanPhone,
-      itemsSummary: cleanSummary,
-      status: 'new',
-      createdAtIso,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (cleanCompany) fsPayload.company = cleanCompany;
-    if (cleanCity) fsPayload.city = cleanCity;
-    if (cleanNotes) fsPayload.notes = cleanNotes;
-
-    await setDoc(doc(db, 'publicInquiries', inquiryId), fsPayload);
-    savedToFirestore = true;
-  } catch (err) {
-    if (process.env.NODE_ENV !== 'production') {
-      console.debug('Firestore inquiry write fallback:', err);
-    }
-  }
-
-  // Channel 2: Dispatch email notification & optional server backup via /api/public-inquiries
+  const inquiryId = `inq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let firestoreSaved = false;
   let apiSucceeded = false;
   let emailDelivered = false;
   let apiError = '';
+
+  try {
+    await setDoc(doc(db, 'public_inquiries', inquiryId), {
+      id: inquiryId,
+      name: cleanName,
+      phone: cleanPhone,
+      company: cleanCompany,
+      city: cleanCity,
+      notes: cleanNotes,
+      itemsSummary: cleanSummary,
+      status: 'new',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    firestoreSaved = true;
+  } catch (err) {
+    console.warn('Firestore inquiry write skipped:', err);
+  }
+
   try {
     const resp = await fetch('/api/public-inquiries', {
       method: 'POST',
@@ -1497,10 +1360,10 @@ export async function submitPublicInquiry(
       apiError = data.error;
     }
   } catch {
-    // Non-blocking when Express backend is unavailable on static hosting
+    // Non-blocking when Express backend is unavailable
   }
 
-  if (savedToFirestore || apiSucceeded) {
+  if (firestoreSaved || apiSucceeded) {
     return {
       ok: true,
       id: inquiryId,
@@ -1527,7 +1390,7 @@ export interface PublicInquiryRecord {
   emailDelivered?: boolean;
   emailProvider?: string;
   emailError?: string;
-  source?: 'firestore' | 'server';
+  source?: 'server' | 'firestore';
 }
 
 export async function fetchAdminInquiries(): Promise<{
@@ -1535,59 +1398,39 @@ export async function fetchAdminInquiries(): Promise<{
   emailConfigured: boolean;
   provider: string;
 }> {
-  const user = auth.currentUser;
-  if (!user) {
-    return { inquiries: [], emailConfigured: false, provider: 'none' };
-  }
+  const byId = new Map<string, PublicInquiryRecord>();
+  let emailConfigured = false;
+  let provider = 'none';
 
-  const merged = new Map<string, PublicInquiryRecord>();
-
-  // 1. Read durable inquiries from Firestore
   try {
-    const q = query(
-      collection(db, 'publicInquiries'),
-      orderBy('createdAt', 'desc'),
-      limit(150)
-    );
-    const snap = await getDocs(q);
-    snap.forEach((d) => {
-      const data = d.data() as Record<string, any>;
-      const createdTs =
-        typeof data.createdAtIso === 'string' && data.createdAtIso
-          ? data.createdAtIso
-          : data.createdAt instanceof Timestamp
-            ? data.createdAt.toDate().toISOString()
+    const snap = await getDocs(collection(db, 'public_inquiries'));
+    snap.docs.forEach((d) => {
+      const raw = d.data() as Record<string, any>;
+      const createdAtIso =
+        raw.createdAt instanceof Timestamp
+          ? raw.createdAt.toDate().toISOString()
+          : typeof raw.createdAt === 'string'
+            ? raw.createdAt
             : new Date().toISOString();
-      merged.set(d.id, {
+      byId.set(d.id, {
         id: d.id,
-        name: String(data.name || ''),
-        phone: String(data.phone || ''),
-        company: typeof data.company === 'string' ? data.company : undefined,
-        city: typeof data.city === 'string' ? data.city : undefined,
-        notes: typeof data.notes === 'string' ? data.notes : undefined,
-        itemsSummary: Array.isArray(data.itemsSummary) ? data.itemsSummary.map(String) : [],
-        status: ['new', 'contacted', 'quoted', 'closed'].includes(data.status)
-          ? (data.status as PublicInquiryStatus)
-          : 'new',
-        createdAt: createdTs,
-        emailDelivered: typeof data.emailDelivered === 'boolean' ? data.emailDelivered : undefined,
-        emailProvider: typeof data.emailProvider === 'string' ? data.emailProvider : undefined,
+        name: String(raw.name || ''),
+        phone: String(raw.phone || ''),
+        company: typeof raw.company === 'string' ? raw.company : '',
+        city: typeof raw.city === 'string' ? raw.city : '',
+        notes: typeof raw.notes === 'string' ? raw.notes : '',
+        itemsSummary: Array.isArray(raw.itemsSummary) ? raw.itemsSummary : [],
+        status: raw.status || 'new',
+        createdAt: createdAtIso,
         source: 'firestore',
       });
     });
   } catch (err) {
-    if (process.env.NODE_ENV !== 'production') {
-      console.debug('Firestore inquiries query fallback:', err);
-    }
+    console.warn('Firestore inquiry load warning:', err);
   }
 
-  // 2. Also read /api/public-inquiries for email provider status + server-cached items
-  let emailConfigured = false;
-  let provider = 'none';
   try {
-    const idToken = await user.getIdToken();
     const resp = await fetch('/api/public-inquiries', {
-      headers: { Authorization: `Bearer ${idToken}` },
       cache: 'no-store',
     });
     if (resp.ok) {
@@ -1599,31 +1442,22 @@ export async function fetchAdminInquiries(): Promise<{
       emailConfigured = Boolean(data.emailConfigured);
       provider = data.provider || 'none';
       if (Array.isArray(data.inquiries)) {
-        for (const item of data.inquiries) {
-          // Deduplicate same phone + close timestamp or exact id
-          const alreadyHasPhoneMatch = Array.from(merged.values()).some(
-            (existing) =>
-              existing.id === item.id ||
-              (existing.phone === item.phone &&
-                existing.name === item.name &&
-                Math.abs(new Date(existing.createdAt).getTime() - new Date(item.createdAt).getTime()) <
-                  120_000)
-          );
-          if (!alreadyHasPhoneMatch) {
-            merged.set(item.id, {
+        data.inquiries.forEach((item) => {
+          if (!byId.has(item.id)) {
+            byId.set(item.id, {
               ...item,
               status: item.status || 'new',
               source: 'server',
             });
           }
-        }
+        });
       }
     }
   } catch {
     // Express endpoint optional on static deployments
   }
 
-  const sorted = Array.from(merged.values()).sort(
+  const sorted = Array.from(byId.values()).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 
@@ -1638,25 +1472,20 @@ export async function updatePublicInquiryStatus(
   id: string,
   status: PublicInquiryStatus
 ): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !id) return;
-
+  if (!id) return;
   try {
-    await updateDoc(doc(db, 'publicInquiries', id), {
+    await updateDoc(doc(db, 'public_inquiries', id), {
       status,
       updatedAt: serverTimestamp(),
     });
   } catch {
-    // Non-blocking if entry originated only in server cache
+    // Fallback to API if document only exists in local Express cache
   }
-
   try {
-    const idToken = await user.getIdToken();
     await fetch(`/api/public-inquiries/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({ status }),
     });
@@ -1666,11 +1495,17 @@ export async function updatePublicInquiryStatus(
 }
 
 export async function deletePublicInquiry(id: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !id) return;
+  if (!id) return;
   try {
-    await deleteDoc(doc(db, 'publicInquiries', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `publicInquiries/${id}`);
+    await deleteDoc(doc(db, 'public_inquiries', id));
+  } catch {
+    // Ignore if absent in Firestore
+  }
+  try {
+    await fetch(`/api/public-inquiries/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Non-blocking
   }
 }

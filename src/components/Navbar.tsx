@@ -19,6 +19,7 @@ import {
   Globe,
   Sun,
   Moon,
+  UserCog,
 } from 'lucide-react';
 import { RawafidLogo } from './RawafidLogo';
 import {
@@ -73,16 +74,17 @@ interface NavbarProps {
   tickets: MaintenanceTicket[];
   checks?: CheckRecord[];
   onNavigateTab: (tab: ActiveTab) => void;
+  onExitToPublicSite?: () => void;
   backupSnapshot?: ErpBackupSnapshot;
   onRestoreBackupSnapshot?: (snapshot: Record<string, any>) => Promise<void>;
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
-  admin: 'مدير النظام',
-  partner: 'شريك',
-  engineer: 'مهندس',
-  accountant: 'محاسب',
-  pending: 'بانتظار الموافقة',
+  super_admin: 'مدير النظام الرئيسي',
+  admin: 'مدير (Admin)',
+  editor: 'محرر (Editor)',
+  viewer: 'مشاهد (Viewer)',
+  user: 'مستخدم عادي',
 };
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -96,11 +98,23 @@ export const Navbar: React.FC<NavbarProps> = ({
   tickets,
   checks = [],
   onNavigateTab,
+  onExitToPublicSite,
   backupSnapshot,
   onRestoreBackupSnapshot,
 }) => {
   const { settings, currencySymbol, formatMoney } = useAppSettings();
-  const { profile, isCloudActive, isSigningIn, authError, signInWithGoogle, logout, clearAuthError } = useAuth();
+  const {
+    profile,
+    isAuthenticated,
+    canManageUsers,
+    canAccessSettings,
+    canEditRecords,
+    isSigningIn,
+    authError,
+    signInWithGoogle,
+    logout,
+    clearAuthError,
+  } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -315,7 +329,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const handleBackup = () => {
     const payload: ErpBackupSnapshot = backupSnapshot ?? {
-      version: '3.0-cloud',
+      version: '3.0',
       exportedAt: new Date().toISOString(),
       companyName: settings.companyNameAr,
       settings,
@@ -347,7 +361,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     const objectUrl = URL.createObjectURL(blob);
     const downloadAnchor = document.createElement('a');
     downloadAnchor.href = objectUrl;
-    downloadAnchor.download = `rawafid_cloud_backup_${new Date().toISOString().split('T')[0]}.json`;
+    downloadAnchor.download = `rawafid_backup_${new Date().toISOString().split('T')[0]}.json`;
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -503,32 +517,32 @@ export const Navbar: React.FC<NavbarProps> = ({
             onNavigateTab={onNavigateTab}
           />
 
-          {/* Cloud Auth & Sync Status */}
-          {isCloudActive && profile ? (
-            <div className="flex items-center gap-1.5 bg-slate-800/90 border border-slate-700 rounded-xl px-2.5 py-1 text-xs">
+          {/* Session Status & Portal Switch */}
+          {isAuthenticated && profile ? (
+            <div className="flex items-center gap-2 bg-slate-800/90 border border-slate-700 rounded-xl px-2.5 py-1 text-xs">
               {profile.photoURL ? (
                 <img
                   src={profile.photoURL}
                   alt={profile.displayName}
-                  className="w-6 h-6 rounded-full border border-amber-400/60 object-cover shrink-0"
+                  referrerPolicy="no-referrer"
+                  className="w-6 h-6 rounded-full object-cover border border-amber-500/40 shrink-0"
                 />
               ) : (
                 <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
               )}
-              <div className="hidden lg:flex flex-col leading-tight max-w-[120px] truncate">
+              <div className="hidden lg:flex flex-col leading-tight max-w-[130px] truncate">
                 <span className="text-[11px] font-bold text-white truncate">{profile.displayName}</span>
-                <span
-                  className={`text-[10px] font-semibold truncate ${
-                    profile.role === 'pending' ? 'text-amber-400' : 'text-emerald-400'
-                  }`}
-                >
+                <span className="text-[10px] font-semibold truncate text-emerald-400">
                   {ROLE_LABELS[profile.role] || profile.role}
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => void logout()}
-                title="تسجيل الخروج من الحساب السحابي"
+                onClick={async () => {
+                  await logout();
+                  onExitToPublicSite?.();
+                }}
+                title="تسجيل الخروج والعودة للموقع العام"
                 aria-label="تسجيل الخروج"
                 className="p-1 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-700/70 transition"
               >
@@ -540,40 +554,55 @@ export const Navbar: React.FC<NavbarProps> = ({
               type="button"
               disabled={isSigningIn}
               onClick={() => void signInWithGoogle()}
-              title="تسجيل الدخول بحساب Google للمزامنة السحابية"
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30 disabled:opacity-60 text-xs font-bold transition"
+              title="تسجيل الدخول عبر Google"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30 disabled:opacity-60 text-xs font-bold transition whitespace-nowrap"
             >
               {isSigningIn ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <LogIn className="w-3.5 h-3.5" />
               )}
-              <span className="hidden sm:inline">دخول سحابي</span>
+              <span className="hidden sm:inline">دخول Google</span>
             </button>
           )}
 
           {/* Public Website CMS Shortcut */}
           <button
             type="button"
-            onClick={() => onNavigateTab('public-site')}
-            aria-label="إدارة الموقع الخارجي والمحتوى"
-            title="تعديل ومعاينة الموقع الخارجي (المنتجات والمنظومات والإعلانات)"
+            onClick={() => (onExitToPublicSite ? onExitToPublicSite() : onNavigateTab('public-site'))}
+            aria-label="عرض الموقع العام"
+            title="الانتقال لمعاينة الموقع الخارجي"
             className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 text-xs font-bold transition whitespace-nowrap"
           >
             <Globe className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden lg:inline">الموقع الخارجي</span>
           </button>
 
-          {/* Quick Settings Shortcut */}
-          <button
-            type="button"
-            onClick={() => onNavigateTab('settings')}
-            aria-label="إعدادات النظام والعملة"
-            title="إعدادات الشركة والعملة الرسمية (₪)"
-            className="p-2 rounded-xl bg-slate-800/80 text-amber-400 border border-slate-700 hover:bg-slate-700 transition"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          {/* User Management Shortcut (Super Admin & Admin) */}
+          {canManageUsers && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('users')}
+              aria-label="إدارة المستخدمين"
+              title="إدارة المستخدمين والصلاحيات"
+              className="p-2 rounded-xl bg-slate-800/80 text-sky-400 border border-slate-700 hover:bg-slate-700 transition"
+            >
+              <UserCog className="w-4 h-4" />
+            </button>
+          )}
+
+          {/* Quick Settings Shortcut (Super Admin only) */}
+          {canAccessSettings && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('settings')}
+              aria-label="إعدادات النظام والعملة"
+              title="إعدادات الشركة والعملة الرسمية (₪)"
+              className="p-2 rounded-xl bg-slate-800/80 text-amber-400 border border-slate-700 hover:bg-slate-700 transition"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          )}
 
           {/* Mobile Search Button */}
           <button
@@ -649,21 +678,25 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Download className="w-4 h-4" /> نسخة احتياطية
           </button>
 
-          {/* Restore Button */}
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-400 hover:bg-slate-700 text-xs font-medium transition border border-slate-700"
-            title="استعادة البيانات من ملف"
-          >
-            <Upload className="w-4 h-4" /> استعادة
-          </button>
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleRestore}
-            accept=".json"
-            className="hidden"
-          />
+          {/* Restore Button (Editor/Admin/Super Admin) */}
+          {canEditRecords && (
+            <>
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-400 hover:bg-slate-700 text-xs font-medium transition border border-slate-700"
+                title="استعادة البيانات من ملف"
+              >
+                <Upload className="w-4 h-4" /> استعادة
+              </button>
+              <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleRestore}
+                accept=".json"
+                className="hidden"
+              />
+            </>
+          )}
         </div>
       </div>
 

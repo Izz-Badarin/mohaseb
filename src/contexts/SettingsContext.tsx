@@ -15,13 +15,25 @@ import {
   formatMoney as formatMoneyUtil,
   getCurrencySymbol,
 } from '../utils/settings';
+import { useAuth } from './AuthContext';
 import {
-  formatFirestoreErrorAr,
-  saveWorkspaceSettings,
+  savePublicSiteConfigDoc,
+  saveWorkspaceSettingsDoc,
+  subscribePublicSiteConfigDoc,
   subscribeWorkspaceSettings,
 } from '../services/firestoreErp';
-import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './AuthContext';
-import { listPendingFirestoreWrites } from '../services/pendingFirestoreWrites';
+
+const LOCAL_UI_THEME_KEY = 'rawafid_ui_theme';
+
+function loadSavedUiTheme(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const val = window.localStorage.getItem(LOCAL_UI_THEME_KEY);
+    return val || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface SettingsContextValue {
   settings: AppSettings;
@@ -39,111 +51,124 @@ interface SettingsContextValue {
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { profile, isCloudActive, authReady } = useAuth();
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const { isAuthorizedTeamMember, isSuperAdmin, canEditRecords, profile } = useAuth();
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const savedTheme = loadSavedUiTheme();
+    return savedTheme
+      ? { ...DEFAULT_APP_SETTINGS, theme: savedTheme }
+      : DEFAULT_APP_SETTINGS;
+  });
   const [settingsSyncError, setSettingsSyncError] = useState<string | null>(null);
-  const settingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
+  const settingsRef = useRef<AppSettings>(settings);
   const saveTimerRef = useRef<number | null>(null);
-  const lastLocalEditAtRef = useRef<number>(0);
-  const hasPendingLocalSettingsRef = useRef(false);
-
-  const canSyncCloud = Boolean(
-    isCloudActive &&
-      profile?.workspaceId &&
-      (isBootstrapAdminEmail(profile.email) ||
-        (profile.role !== 'pending' && profile.workspaceId === SHARED_WORKSPACE_ID))
-  );
+  const pendingPublicSiteOnlyRef = useRef(false);
+  const pendingFullSettingsRef = useRef(false);
 
   useEffect(() => {
-    settingsRef.current = settings;
-  }, [settings]);
+    if (!isAuthorizedTeamMember) return;
 
-  useEffect(() => {
-    if (!canSyncCloud || !profile?.uid || !profile.workspaceId) return;
-    let cancelled = false;
-    void listPendingFirestoreWrites(profile.uid).then((pending) => {
-      if (cancelled) return;
-      const localSettings = pending.find((entry) => entry.operation === 'settings' && entry.documentId === profile.workspaceId);
-      if (!localSettings) return;
-      const recovered = { ...DEFAULT_APP_SETTINGS, ...(localSettings.payload as Partial<AppSettings>) };
-      settingsRef.current = recovered;
-      setSettings(recovered);
-      hasPendingLocalSettingsRef.current = true;
-      lastLocalEditAtRef.current = Date.now();
-      setSettingsSyncError('تم استعادة تعديلات غير متزامنة من IndexedDB المحلي لهذا المتصفح. أعد المحاولة لمزامنتها مع Firestore.');
-    }).catch((error) => {
-      console.warn('Could not restore locally queued settings:', error);
+    const unsubMain = subscribeWorkspaceSettings((remote) => {
+      if (!remote) return;
+      const merged: AppSettings = {
+        ...DEFAULT_APP_SETTINGS,
+        ...remote,
+        theme: loadSavedUiTheme() || remote.theme || settingsRef.current.theme || 'light',
+        publicSiteConfig:
+          remote.publicSiteConfig || settingsRef.current.publicSiteConfig,
+      };
+      settingsRef.current = merged;
+      setSettings(merged);
     });
-    return () => { cancelled = true; };
-  }, [canSyncCloud, profile?.uid, profile?.workspaceId]);
 
-  useEffect(() => {
+    const unsubPublicSite = subscribePublicSiteConfigDoc((pubCfg) => {
+      if (!pubCfg) return;
+      const merged: AppSettings = {
+        ...settingsRef.current,
+        publicSiteConfig: pubCfg,
+      };
+      settingsRef.current = merged;
+      setSettings(merged);
+    });
+
     return () => {
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
+      unsubMain();
+      unsubPublicSite();
     };
-  }, []);
-
-  useEffect(() => {
-    if (!canSyncCloud || !profile?.workspaceId) {
-      if (authReady && !isCloudActive) {
-        settingsRef.current = DEFAULT_APP_SETTINGS;
-        setSettings(DEFAULT_APP_SETTINGS);
-      }
-      return;
-    }
-
-    const unsub = subscribeWorkspaceSettings(
-      profile.workspaceId,
-      (remote) => {
-        // Ignore stale snapshot echoes while user has an active or very recent local edit
-        if (
-          hasPendingLocalSettingsRef.current ||
-          saveTimerRef.current !== null ||
-          Date.now() - lastLocalEditAtRef.current < 1600
-        ) {
-          return;
-        }
-        const merged: AppSettings = {
-          ...DEFAULT_APP_SETTINGS,
-          ...remote,
-          managers:
-            Array.isArray(remote.managers) && remote.managers.length > 0
-              ? remote.managers
-              : DEFAULT_APP_SETTINGS.managers,
-        };
-        settingsRef.current = merged;
-        setSettings(merged);
-      },
-      (err) => {
-        setSettingsSyncError(formatFirestoreErrorAr(err));
-      }
-    );
-
-    return () => unsub();
-  }, [canSyncCloud, profile?.workspaceId, authReady, isCloudActive]);
+  }, [isAuthorizedTeamMember]);
 
   const flushSettingsSave = useCallback(async (): Promise<boolean> => {
+    if (!isAuthorizedTeamMember) return true;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    if (!canSyncCloud || !profile?.workspaceId) {
-      return true;
-    }
+
+    const current = settingsRef.current;
+    const actorEmail = profile?.email;
+
     try {
-      await saveWorkspaceSettings(profile.workspaceId, settingsRef.current);
-      hasPendingLocalSettingsRef.current = false;
+      if (isSuperAdmin) {
+        await saveWorkspaceSettingsDoc(current, actorEmail);
+        if (current.publicSiteConfig) {
+          await savePublicSiteConfigDoc(current.publicSiteConfig, actorEmail);
+        }
+      } else if (canEditRecords && current.publicSiteConfig && pendingPublicSiteOnlyRef.current) {
+        await savePublicSiteConfigDoc(current.publicSiteConfig, actorEmail);
+      }
+      pendingFullSettingsRef.current = false;
+      pendingPublicSiteOnlyRef.current = false;
       setSettingsSyncError(null);
       return true;
     } catch (err) {
-      hasPendingLocalSettingsRef.current = true;
-      setSettingsSyncError(formatFirestoreErrorAr(err));
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'تعذر حفظ الإعدادات في قاعدة البيانات السحابية.';
+      setSettingsSyncError(msg);
       return false;
     }
-  }, [canSyncCloud, profile?.workspaceId]);
+  }, [isAuthorizedTeamMember, isSuperAdmin, canEditRecords, profile?.email]);
+
+  const scheduleCloudSave = useCallback(
+    (patch: Partial<AppSettings>) => {
+      if (!isAuthorizedTeamMember) return;
+
+      const keys = Object.keys(patch);
+      const isThemeOnly = keys.length === 1 && keys[0] === 'theme';
+      if (isThemeOnly) {
+        try {
+          if (patch.theme) window.localStorage.setItem(LOCAL_UI_THEME_KEY, patch.theme);
+        } catch {
+          // Ignore storage restriction
+        }
+        if (!isSuperAdmin) return;
+      }
+
+      if (patch.publicSiteConfig !== undefined) {
+        pendingPublicSiteOnlyRef.current = true;
+      }
+
+      const hasSystemConfigKeys = keys.some(
+        (k) => k !== 'publicSiteConfig' && k !== 'theme'
+      );
+      if (hasSystemConfigKeys || isSuperAdmin) {
+        pendingFullSettingsRef.current = true;
+      }
+
+      if (hasSystemConfigKeys && !isSuperAdmin) {
+        setSettingsSyncError('تعديل إعدادات النظام الحرجة مخصص فقط لمدير النظام الرئيسي (Super Admin).');
+        return;
+      }
+
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        void flushSettingsSave();
+      }, 450);
+    },
+    [isAuthorizedTeamMember, isSuperAdmin, flushSettingsSave]
+  );
 
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
@@ -152,53 +177,22 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...patch,
       };
       settingsRef.current = next;
-      lastLocalEditAtRef.current = Date.now();
-      hasPendingLocalSettingsRef.current = Boolean(canSyncCloud && profile?.workspaceId);
       setSettings(next);
-
-      if (canSyncCloud && profile?.workspaceId) {
-        if (saveTimerRef.current !== null) {
-          window.clearTimeout(saveTimerRef.current);
-        }
-        const targetWsId = profile.workspaceId;
-        saveTimerRef.current = window.setTimeout(() => {
-          saveTimerRef.current = null;
-          void saveWorkspaceSettings(targetWsId, settingsRef.current)
-            .then(() => {
-              hasPendingLocalSettingsRef.current = false;
-              setSettingsSyncError(null);
-            })
-            .catch((err) => {
-              hasPendingLocalSettingsRef.current = true;
-              setSettingsSyncError(formatFirestoreErrorAr(err));
-            });
-        }, 450);
-      }
+      scheduleCloudSave(patch);
     },
-    [canSyncCloud, profile?.workspaceId]
+    [scheduleCloudSave]
   );
 
   const resetSettings = useCallback(() => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    lastLocalEditAtRef.current = Date.now();
-    hasPendingLocalSettingsRef.current = Boolean(canSyncCloud && profile?.workspaceId);
     settingsRef.current = DEFAULT_APP_SETTINGS;
     setSettings(DEFAULT_APP_SETTINGS);
-    if (canSyncCloud && profile?.workspaceId) {
-      void saveWorkspaceSettings(profile.workspaceId, DEFAULT_APP_SETTINGS)
-        .then(() => {
-          hasPendingLocalSettingsRef.current = false;
-          setSettingsSyncError(null);
-        })
-        .catch((err) => {
-          hasPendingLocalSettingsRef.current = true;
-          setSettingsSyncError(formatFirestoreErrorAr(err));
-        });
+    setSettingsSyncError(null);
+    if (isSuperAdmin) {
+      void saveWorkspaceSettingsDoc(DEFAULT_APP_SETTINGS, profile?.email).catch((err) => {
+        setSettingsSyncError(err instanceof Error ? err.message : 'تعذر إعادة ضبط الإعدادات.');
+      });
     }
-  }, [canSyncCloud, profile?.workspaceId]);
+  }, [isSuperAdmin, profile?.email]);
 
   const currencySymbol = useMemo(() => getCurrencySymbol(settings), [settings]);
 

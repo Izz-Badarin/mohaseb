@@ -1,769 +1,286 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Al-Rawafid Solar ERP Firestore Blueprint",
-  "version": "1.0.0",
-  "databaseId": "ai-studio-mohaseb-7d552f05-c475-40a2-b0d9-c433796e88d1",
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Authenticated user account with workspace membership and RBAC role",
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "Authorized team user directory entry keyed by lowercased email address for RBAC",
       "type": "object",
       "properties": {
-        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
-        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "photoURL": { "type": "string", "maxLength": 500 },
-        "role": { "type": "string", "enum": ["admin", "partner", "engineer", "accountant", "pending"] },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["uid", "email", "displayName", "role", "workspaceId", "createdAt", "updatedAt"]
-    },
-    "WorkspaceInvite": {
-      "title": "WorkspaceInvite",
-      "description": "Pre-authorized Google email invite with assigned RBAC role and workspace",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
-        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "role": { "type": "string", "enum": ["admin", "partner", "engineer", "accountant"] },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "invitedBy": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "email", "displayName", "role", "workspaceId", "createdAt", "updatedAt"]
-    },
-    "Workspace": {
-      "title": "Workspace",
-      "description": "Shared company workspace container metadata",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "status": { "type": "string", "enum": ["active", "archived"] },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "name", "ownerId", "status", "createdAt", "updatedAt"]
-    },
-    "WorkspaceMember": {
-      "title": "WorkspaceMember",
-      "description": "Explicit user membership record inside a workspace",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
-        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "role": { "type": "string", "enum": ["admin", "partner", "engineer", "accountant"] },
+        "email": { "type": "string", "description": "Lowercased Google email address" },
+        "fullName": { "type": "string", "description": "Full display name of the team member" },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "editor", "viewer"] },
         "status": { "type": "string", "enum": ["active", "disabled"] },
+        "createdBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "workspaceId", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+      "required": ["email", "fullName", "role", "status", "createdAt", "updatedAt"]
     },
-    "Project": {
-      "title": "Project",
-      "description": "Solar & renewable energy installation project with materials, milestones, and stock/COGS tracking",
+    "UserSessionProfile": {
+      "title": "UserSessionProfile",
+      "description": "Per-UID user metadata for signed-in Google accounts (non-authoritative for RBAC)",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "clientId": { "type": "string", "maxLength": 80 },
-        "clientName": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "clientPhone": { "type": "string", "maxLength": 40 },
-        "clientAddress": { "type": "string", "maxLength": 250 },
-        "gpsLocation": { "type": "string", "maxLength": 500 },
-        "projectName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "WorkspaceSettings": {
+      "title": "WorkspaceSettings",
+      "description": "System-wide company identity, currency rates, VAT, and public site config",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "companyNameAr": { "type": "string" },
+        "companyNameEn": { "type": "string" },
+        "officialCurrency": { "type": "string", "enum": ["ILS", "USD", "JOD"] },
+        "ilsPerUsd": { "type": "number" },
+        "ilsPerJod": { "type": "number" },
+        "vatRate": { "type": "number" },
+        "theme": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "companyNameAr", "officialCurrency", "createdAt", "updatedAt"]
+    },
+    "PublicShowcase": {
+      "title": "PublicShowcase",
+      "description": "Zero-PII public catalog snapshot shown on the homepage",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "company": { "type": "object" },
+        "siteConfig": { "type": "object" },
+        "products": { "type": "array" },
+        "solarSystems": { "type": "array" },
+        "projects": { "type": "array" },
+        "publishedAt": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "company", "products", "publishedAt", "updatedAt"]
+    },
+    "PublicInquiry": {
+      "title": "PublicInquiry",
+      "description": "Customer inspection / quotation inquiry submitted from the public landing page",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "company": { "type": "string" },
+        "city": { "type": "string" },
+        "notes": { "type": "string" },
+        "itemsSummary": { "type": "array" },
+        "status": { "type": "string", "enum": ["new", "contacted", "quoted", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "phone", "status", "createdAt", "updatedAt"]
+    },
+    "ErpProject": {
+      "title": "ErpProject",
+      "description": "Solar engineering & installation project record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "projectName": { "type": "string" },
+        "clientName": { "type": "string" },
         "status": { "type": "string", "enum": ["survey", "quotation", "active", "installed", "warranty", "canceled"] },
         "totalContractValue": { "type": "number" },
-        "startDate": { "type": "string", "maxLength": 32 },
-        "endDate": { "type": "string", "maxLength": 32 },
-        "assignedEngineer": { "type": "string", "maxLength": 120 },
-        "materials": { "type": "array", "maxItems": 100 },
-        "milestones": { "type": "array", "maxItems": 50 },
-        "sitePhotos": { "type": "array", "maxItems": 30 },
-        "notes": { "type": "string", "maxLength": 2000 },
-        "contractId": { "type": "string", "maxLength": 80 },
-        "stockDeducted": { "type": "boolean" },
-        "cogsJournalId": { "type": "string", "maxLength": 80 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "workspaceId", "ownerId", "clientName", "projectName", "status", "totalContractValue", "startDate", "materials", "milestones", "sitePhotos", "createdAt", "updatedAt"]
+      "required": ["id", "workspaceId", "projectName", "status", "createdAt", "updatedAt"]
     },
-    "Product": {
-      "title": "Product",
-      "description": "Warehouse inventory item with cost/selling prices, stock level, serials, and image",
+    "ErpProduct": {
+      "title": "ErpProduct",
+      "description": "Warehouse inventory product item",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "category": { "type": "string", "enum": ["panels", "inverters", "batteries", "wind", "breakers", "cables", "mounting", "accessories"] },
-        "brand": { "type": "string", "maxLength": 100 },
-        "model": { "type": "string", "maxLength": 120 },
-        "connectionType": { "type": "string", "enum": ["أون-جريد", "أوف-جريد", "هجين"] },
-        "stockAvailability": { "type": "string", "enum": ["متوفر", "غير متوفر", "طلب مسبق"] },
-        "costPrice": { "type": "number" },
-        "sellingPrice": { "type": "number" },
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
         "stockQty": { "type": "number" },
-        "minLimit": { "type": "number" },
-        "unit": { "type": "string", "maxLength": 40 },
-        "serialNumbers": { "type": "array", "maxItems": 500 },
-        "supplierName": { "type": "string", "maxLength": 160 },
-        "supplierPrice": { "type": "number" },
-        "imageUrl": { "type": "string", "maxLength": 190000 },
-        "thumbnailUrl": { "type": "string", "maxLength": 50000 },
-        "galleryImages": { "type": "array", "maxItems": 6 },
-        "specs": { "type": "string", "maxLength": 500 },
-        "sku": { "type": "string", "maxLength": 80 },
+        "sellingPrice": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "workspaceId", "ownerId", "name", "category", "costPrice", "sellingPrice", "stockQty", "minLimit", "unit", "serialNumbers", "createdAt", "updatedAt"]
+      "required": ["id", "workspaceId", "name", "category", "stockQty", "createdAt", "updatedAt"]
     },
-    "Client": {
-      "title": "Client",
-      "description": "Customer account and running receivable balance",
+    "ErpClient": {
+      "title": "ErpClient",
+      "description": "Client CRM and balance record",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "phone": { "type": "string", "maxLength": 40 },
-        "email": { "type": "string", "maxLength": 160 },
-        "address": { "type": "string", "maxLength": 250 },
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
         "balance": { "type": "number" },
         "clientType": { "type": "string", "enum": ["residential", "commercial", "industrial"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "workspaceId", "ownerId", "name", "balance", "clientType", "createdAt", "updatedAt"]
+      "required": ["id", "workspaceId", "name", "clientType", "createdAt", "updatedAt"]
     },
-    "Supplier": {
-      "title": "Supplier",
-      "description": "Supplier account, payment terms, and ledger transactions",
+    "ErpSupplier": {
+      "title": "ErpSupplier",
+      "description": "Vendor & supplier ledger record",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "companyName": { "type": "string", "maxLength": 160 },
-        "contactPerson": { "type": "string", "maxLength": 120 },
-        "phone": { "type": "string", "maxLength": 40 },
-        "email": { "type": "string", "maxLength": 160 },
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "name": { "type": "string" },
         "balance": { "type": "number" },
-        "country": { "type": "string", "maxLength": 100 },
-        "paymentTerm": { "type": "string", "enum": ["cash", "cheque", "credit"] },
-        "paymentDays": { "type": "number" },
-        "transactions": { "type": "array", "maxItems": 200 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "workspaceId", "ownerId", "name", "balance", "createdAt", "updatedAt"]
+      "required": ["id", "workspaceId", "name", "createdAt", "updatedAt"]
     },
-    "Invoice": {
-      "title": "Invoice",
-      "description": "Tax invoice linked to project/client with VAT calculation and payment status",
+    "ErpInvoice": {
+      "title": "ErpInvoice",
+      "description": "Sales invoice record",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "projectId": { "type": "string", "maxLength": 80 },
-        "clientId": { "type": "string", "maxLength": 80 },
-        "clientName": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "issueDate": { "type": "string", "maxLength": 32 },
-        "dueDate": { "type": "string", "maxLength": 32 },
-        "subTotal": { "type": "number" },
-        "taxAmount": { "type": "number" },
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "clientName": { "type": "string" },
         "totalAmount": { "type": "number" },
         "status": { "type": "string", "enum": ["unpaid", "partial", "paid", "canceled"] },
-        "contractId": { "type": "string", "maxLength": 80 },
-        "paidJournalId": { "type": "string", "maxLength": 80 },
-        "notes": { "type": "string", "maxLength": 400 },
-        "cancelReason": { "type": "string", "maxLength": 400 },
-        "canceledAt": { "type": "string", "maxLength": 64 },
-        "editedAt": { "type": "string", "maxLength": 64 },
-        "items": { "type": "array", "maxItems": 100 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "workspaceId", "ownerId", "invoiceNumber", "clientName", "totalAmount", "status", "items", "createdAt", "updatedAt"]
+      "required": ["id", "workspaceId", "invoiceNumber", "totalAmount", "status", "createdAt", "updatedAt"]
     },
-    "DailySale": {
-      "title": "DailySale",
-      "description": "Daily point-of-sale or credit transaction",
+    "ErpFinancialRecord": {
+      "title": "ErpFinancialRecord",
+      "description": "Generic schema metadata for sales, expenses, checks, payrolls, journals, contracts, tickets, solar systems, currencies, partners, goals, and templates",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "date": { "type": "string", "maxLength": 32 },
-        "invoiceNumber": { "type": "string", "maxLength": 80 },
-        "clientId": { "type": "string", "maxLength": 80 },
-        "clientName": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "projectName": { "type": "string", "maxLength": 200 },
-        "amount": { "type": "number" },
-        "tax": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["cash", "bank_transfer", "check", "credit"] },
-        "status": { "type": "string", "enum": ["paid", "partial", "unpaid", "canceled"] },
-        "salesRep": { "type": "string", "maxLength": 120 },
-        "collectedTo": { "type": "string", "enum": ["cashbox", "bank", "receivable"] },
-        "notes": { "type": "string", "maxLength": 400 },
-        "cancelReason": { "type": "string", "maxLength": 400 },
-        "canceledAt": { "type": "string", "maxLength": 64 },
-        "editedAt": { "type": "string", "maxLength": 64 },
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "workspaceId", "ownerId", "date", "clientName", "amount", "paymentMethod", "status", "createdAt", "updatedAt"]
-    },
-    "ExpenseRecord": {
-      "title": "ExpenseRecord",
-      "description": "Operational expense voucher",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "date": { "type": "string", "maxLength": 32 },
-        "category": { "type": "string", "enum": ["transport", "tools", "salaries", "office", "fuel", "maintenance", "other"] },
-        "amount": { "type": "number" },
-        "description": { "type": "string", "minLength": 1, "maxLength": 400 },
-        "paymentMethod": { "type": "string", "enum": ["cash", "bank_transfer"] },
-        "recordedBy": { "type": "string", "maxLength": 120 },
-        "paidSource": { "type": "string", "enum": ["cashbox", "bank", "partner"] },
-        "paidByPartnerId": { "type": "string", "maxLength": 80 },
-        "paidByPartnerName": { "type": "string", "maxLength": 120 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "date", "category", "amount", "description", "createdAt", "updatedAt"]
-    },
-    "CheckRecord": {
-      "title": "CheckRecord",
-      "description": "Incoming/outgoing bank check with maturity tracking and ledger settlement",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "checkNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "bankName": { "type": "string", "maxLength": 120 },
-        "amount": { "type": "number" },
-        "dueDate": { "type": "string", "maxLength": 32 },
-        "drawerName": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "clientId": { "type": "string", "maxLength": 80 },
-        "supplierId": { "type": "string", "maxLength": 80 },
-        "settledJournalId": { "type": "string", "maxLength": 80 },
-        "type": { "type": "string", "enum": ["incoming", "outgoing"] },
-        "status": { "type": "string", "enum": ["pending", "cleared", "bounced", "canceled"] },
-        "contractId": { "type": "string", "maxLength": 80 },
-        "notes": { "type": "string", "maxLength": 400 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "checkNumber", "amount", "dueDate", "drawerName", "type", "status", "createdAt", "updatedAt"]
-    },
-    "TechnicianPayroll": {
-      "title": "TechnicianPayroll",
-      "description": "Field technician wages record",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "technicianName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "projectName": { "type": "string", "maxLength": 200 },
-        "amount": { "type": "number" },
-        "date": { "type": "string", "maxLength": 32 },
-        "status": { "type": "string", "enum": ["paid", "pending"] },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "technicianName", "amount", "status", "createdAt", "updatedAt"]
-    },
-    "MaintenanceTicket": {
-      "title": "MaintenanceTicket",
-      "description": "Support ticket linked to installed project & product serial warranty",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "clientName": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "clientPhone": { "type": "string", "maxLength": 40 },
-        "systemInfo": { "type": "string", "maxLength": 250 },
-        "issueDescription": { "type": "string", "minLength": 1, "maxLength": 1000 },
-        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
-        "priority": { "type": "string", "enum": ["normal", "urgent"] },
-        "date": { "type": "string", "maxLength": 32 },
-        "technician": { "type": "string", "maxLength": 120 },
-        "projectId": { "type": "string", "maxLength": 80 },
-        "productId": { "type": "string", "maxLength": 80 },
-        "serialNumber": { "type": "string", "maxLength": 120 },
-        "warrantyEndDate": { "type": "string", "maxLength": 32 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "clientName", "issueDescription", "status", "priority", "createdAt", "updatedAt"]
-    },
-    "SolarSystemPackage": {
-      "title": "SolarSystemPackage",
-      "description": "Ready solar package configuration",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
-        "capacityKW": { "type": "number" },
-        "price": { "type": "number" },
-        "description": { "type": "string", "maxLength": 600 },
-        "components": { "type": "array", "maxItems": 30 },
-        "warrantyYears": { "type": "number" },
-        "targetAudience": { "type": "string", "enum": ["سكني", "تجاري", "زراعي"] },
-        "imageUrl": { "type": "string", "maxLength": 190000 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "name", "capacityKW", "price", "components", "createdAt", "updatedAt"]
-    },
-    "Currency": {
-      "title": "Currency",
-      "description": "Supported currency and exchange rate",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,20}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "code": { "type": "string", "minLength": 2, "maxLength": 10 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "symbol": { "type": "string", "minLength": 1, "maxLength": 10 },
-        "rateToUSD": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "code", "name", "symbol", "rateToUSD", "createdAt", "updatedAt"]
-    },
-    "Partner": {
-      "title": "Partner",
-      "description": "Company shareholder / equity partner",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "role": { "type": "string", "maxLength": 80 },
-        "sharePercentage": { "type": "number" },
-        "investedCapital": { "type": "number" },
-        "phone": { "type": "string", "maxLength": 40 },
-        "notes": { "type": "string", "maxLength": 500 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "name", "sharePercentage", "investedCapital", "createdAt", "updatedAt"]
-    },
-    "PartnerMovement": {
-      "title": "PartnerMovement",
-      "description": "Partner equity or current account movement",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "date": { "type": "string", "maxLength": 32 },
-        "partnerId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "partnerName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "type": { "type": "string", "enum": ["capital_deposit", "withdrawal", "profit_payout", "expense_paid_by_partner", "reimbursement"] },
-        "fundAccount": { "type": "string", "enum": ["cashbox", "bank", "partner_pocket"] },
-        "amount": { "type": "number" },
-        "description": { "type": "string", "maxLength": 400 },
-        "relatedExpenseId": { "type": "string", "maxLength": 80 },
-        "recordedBy": { "type": "string", "maxLength": 120 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "date", "partnerId", "type", "amount", "createdAt", "updatedAt"]
-    },
-    "JournalEntry": {
-      "title": "JournalEntry",
-      "description": "Double-entry accounting journal record",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "date": { "type": "string", "maxLength": 32 },
-        "description": { "type": "string", "minLength": 1, "maxLength": 400 },
-        "debitAccount": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "creditAccount": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "amount": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "date", "description", "debitAccount", "creditAccount", "amount", "createdAt", "updatedAt"]
-    },
-    "SavedContract": {
-      "title": "SavedContract",
-      "description": "Saved legal contract with equipment appendix",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "updatedAtIso": { "type": "string", "maxLength": 64 },
-        "state": { "type": "object" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "state", "createdAt", "updatedAt"]
-    },
-    "ContractEquipment": {
-      "title": "ContractEquipment",
-      "description": "Contract catalog equipment item synced with warehouse products",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "warranty": { "type": "string", "maxLength": 100 },
-        "power": { "type": "number" },
-        "powerType": { "type": "string", "enum": ["none", "solar_w", "inverter_kw", "wind_kw"] },
-        "linkedProductId": { "type": "string", "maxLength": 80 },
-        "suppliers": { "type": "array", "maxItems": 20 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "category", "name", "powerType", "suppliers", "createdAt", "updatedAt"]
-    },
-    "WorkspaceSettings": {
-      "title": "WorkspaceSettings",
-      "description": "Company branding, official currency, exchange rates, and ERP behavior settings",
-      "type": "object",
-      "properties": {
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "companyNameAr": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "companyNameEn": { "type": "string", "maxLength": 160 },
-        "officialCurrency": { "type": "string", "enum": ["ILS", "USD", "JOD"] },
-        "ilsPerUsd": { "type": "number" },
-        "ilsPerJod": { "type": "number" },
-        "vatRate": { "type": "number" },
-        "managers": { "type": "array", "maxItems": 20 },
-        "theme": { "type": "string", "maxLength": 40 },
-        "suppliersDirectory": { "type": "array", "maxItems": 100 },
-        "customWaTemplates": { "type": "array", "maxItems": 50 },
-        "expiryAlertWindowDays": { "type": "number" },
-        "waScheduleConfig": { "type": "object" },
-        "waReminderLogs": { "type": "object" },
-        "readAlertIds": { "type": "array", "maxItems": 500 },
-        "dismissedAlertIds": { "type": "array", "maxItems": 500 },
-        "publicSiteConfig": { "type": "object" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["workspaceId", "ownerId", "companyNameAr", "officialCurrency", "ilsPerUsd", "ilsPerJod", "vatRate", "createdAt", "updatedAt"]
-    },
-    "ContractAttachment": {
-      "title": "ContractAttachment",
-      "description": "Scanned contract copies and contract-related image attachments stored in workspace DB",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "category": { "type": "string", "enum": ["scanned_contract", "site_photo", "other"] },
-        "contractNumber": { "type": "string", "maxLength": 80 },
-        "clientName": { "type": "string", "maxLength": 160 },
-        "dataUrl": { "type": "string", "minLength": 1, "maxLength": 190000 },
-        "mimeType": { "type": "string", "minLength": 3, "maxLength": 60 },
-        "uploadedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "notes": { "type": "string", "maxLength": 400 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "title", "category", "dataUrl", "mimeType", "uploadedAt", "createdAt", "updatedAt"]
-    },
-    "DailyGoal": {
-      "title": "DailyGoal",
-      "description": "Team daily operational goals and targets synced across devices",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "date": { "type": "string", "maxLength": 32 },
-        "dueDate": { "type": "string", "maxLength": 32 },
-        "deadline": { "type": "string", "maxLength": 32 },
-        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "assigneeName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "teamRole": { "type": "string", "enum": ["technician", "sales", "all"] },
-        "category": { "type": "string", "enum": ["installation", "maintenance", "sales_target", "collection", "follow_up"] },
-        "targetValue": { "type": "number" },
-        "unitLabel": { "type": "string", "maxLength": 40 },
-        "status": { "type": "string", "enum": ["pending", "achieved"] },
-        "achievedAt": { "type": "string", "maxLength": 64 },
-        "notes": { "type": "string", "maxLength": 400 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "date", "title", "assigneeName", "teamRole", "category", "status", "createdAt", "updatedAt"]
-    },
-    "SavedQuotation": {
-      "title": "SavedQuotation",
-      "description": "Official client quotation persisted centrally in Firestore",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "quotationNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "date": { "type": "string", "maxLength": 32 },
-        "validityDays": { "type": "number" },
-        "clientId": { "type": "string", "maxLength": 80 },
-        "clientName": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "clientPhone": { "type": "string", "maxLength": 40 },
-        "clientAddress": { "type": "string", "maxLength": 250 },
-        "projectName": { "type": "string", "maxLength": 200 },
-        "taxMode": { "type": "string", "enum": ["exclusive", "inclusive", "none"] },
-        "discount": { "type": "number" },
-        "notes": { "type": "string", "maxLength": 2000 },
-        "items": { "type": "array", "maxItems": 100 },
-        "updatedAtIso": { "type": "string", "maxLength": 64 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "quotationNumber", "clientName", "taxMode", "items", "createdAt", "updatedAt"]
-    },
-    "ContractWizardTemplate": {
-      "title": "ContractWizardTemplate",
-      "description": "Custom contract builder wizard template stored per workspace",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "description": { "type": "string", "maxLength": 400 },
-        "createdAtIso": { "type": "string", "maxLength": 64 },
-        "isBuiltIn": { "type": "boolean" },
-        "contractType": { "type": "string", "enum": ["supply", "turnkey", "maintenance"] },
-        "siteType": { "type": "string", "enum": ["residential", "commercial", "industrial", "agricultural"] },
-        "targetKw": { "type": "number" },
-        "phaseType": { "type": "string", "enum": ["1p", "3p"] },
-        "batteryOption": { "type": "string", "enum": ["none", "16kwh", "32kwh", "48kwh"] },
-        "includeWind": { "type": "boolean" },
-        "includeProtectionAndMounting": { "type": "boolean" },
-        "mountingSurface": { "type": "string", "enum": ["concrete_roof", "metal_roof", "tile_roof", "ground", "supply_only"] },
-        "priorityNeed": { "type": "string", "enum": ["bill_saving", "backup_power", "off_grid", "agricultural_pump"] },
-        "currency": { "type": "string", "enum": ["ILS", "USD", "JOD"] },
-        "taxMode": { "type": "string", "enum": ["inclusive", "exclusive"] },
-        "downPaymentPercent": { "type": "number" },
-        "clientCashPercent": { "type": "number" },
-        "targetMarginPercent": { "type": "number" },
-        "cableDistanceMeters": { "type": "number" },
-        "installmentsCount": { "type": "number" },
-        "executionDays": { "type": "number" },
-        "warrantyYears": { "type": "number" },
-        "freeMaintMonths": { "type": "number" },
-        "maintenanceReason": { "type": "string", "enum": ["renewal", "external"] },
-        "paymentNotes": { "type": "string", "maxLength": 500 },
-        "customTerms": { "type": "string", "maxLength": 2000 },
-        "selectedItems": { "type": "array", "maxItems": 100 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "name", "contractType", "selectedItems", "createdAt", "updatedAt"]
-    },
-    "PublicCatalog": {
-      "title": "PublicCatalog",
-      "description": "Sanitized zero-PII public website catalog projection synced automatically from workspace ERP data",
-      "type": "object",
-      "properties": {
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "company": { "type": "object" },
-        "siteConfig": { "type": "object" },
-        "products": { "type": "array", "maxItems": 200 },
-        "solarSystems": { "type": "array", "maxItems": 50 },
-        "projects": { "type": "array", "maxItems": 40 },
-        "publishedAt": { "type": "string", "maxLength": 64 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["workspaceId", "ownerId", "company", "products", "solarSystems", "projects", "publishedAt", "createdAt", "updatedAt"]
-    },
-    "PublicInquiry": {
-      "title": "PublicInquiry",
-      "description": "Visitor quote and inspection inquiry persisted centrally in Firestore for durable Vercel and multi-device delivery",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
-        "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
-        "company": { "type": "string", "maxLength": 120 },
-        "city": { "type": "string", "maxLength": 80 },
-        "notes": { "type": "string", "maxLength": 800 },
-        "itemsSummary": { "type": "array", "maxItems": 25 },
-        "status": { "type": "string", "enum": ["new", "contacted", "quoted", "closed"] },
-        "emailDelivered": { "type": "boolean" },
-        "emailProvider": { "type": "string", "maxLength": 40 },
-        "createdAtIso": { "type": "string", "maxLength": 64 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "name", "phone", "itemsSummary", "status", "createdAt", "updatedAt"]
-    },
-    "DiagnosticProbe": {
-      "title": "DiagnosticProbe",
-      "description": "Isolated CRUD diagnostic probe record inside a workspace for testing permissions and connectivity safely",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "probeStep": { "type": "string", "enum": ["created", "updated", "verified"] },
-        "checkedByEmail": { "type": "string", "maxLength": 200 },
-        "nonce": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "ownerId", "probeStep", "nonce", "createdAt", "updatedAt"]
+      "required": ["id", "workspaceId", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profiles and RBAC roles"
+    "/user_directory/{emailId}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "RBAC user directory keyed by lowercase email"
     },
-    "/workspaces/{workspaceId}": {
-      "schema": { "$ref": "#/entities/Workspace" },
-      "description": "Workspace registry and metadata"
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserSessionProfile" },
+      "description": "Non-privileged signed-in Google session profile"
     },
-    "/workspaces/{workspaceId}/members/{memberId}": {
-      "schema": { "$ref": "#/entities/WorkspaceMember" },
-      "description": "Explicit workspace membership records"
+    "/workspace_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/WorkspaceSettings" },
+      "description": "Critical workspace configuration (Super Admin write only)"
     },
-    "/workspaces/{workspaceId}/diagnostics/{probeId}": {
-      "schema": { "$ref": "#/entities/DiagnosticProbe" },
-      "description": "Isolated workspace CRUD permission test probes"
+    "/public_showcase/{docId}": {
+      "schema": { "$ref": "#/entities/PublicShowcase" },
+      "description": "Zero-PII public catalog document"
     },
-    "/workspaceInvites/{inviteId}": {
-      "schema": { "$ref": "#/entities/WorkspaceInvite" },
-      "description": "Pre-authorized user email invites for workspace access"
+    "/public_site_config/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Public site configuration managed by Admins and Editors"
     },
-    "/projects/{projectId}": {
-      "schema": { "$ref": "#/entities/Project" },
-      "description": "Solar & renewable energy projects"
+    "/public_inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/PublicInquiry" },
+      "description": "Public lead & inspection requests"
     },
-    "/products/{productId}": {
-      "schema": { "$ref": "#/entities/Product" },
-      "description": "Warehouse inventory products"
+    "/erp_projects/{docId}": {
+      "schema": { "$ref": "#/entities/ErpProject" },
+      "description": "Projects collection"
     },
-    "/clients/{clientId}": {
-      "schema": { "$ref": "#/entities/Client" },
-      "description": "Clients and receivable balances"
+    "/erp_products/{docId}": {
+      "schema": { "$ref": "#/entities/ErpProduct" },
+      "description": "Products warehouse inventory"
     },
-    "/suppliers/{supplierId}": {
-      "schema": { "$ref": "#/entities/Supplier" },
-      "description": "Suppliers and payment terms"
+    "/erp_clients/{docId}": {
+      "schema": { "$ref": "#/entities/ErpClient" },
+      "description": "Clients CRM"
     },
-    "/invoices/{invoiceId}": {
-      "schema": { "$ref": "#/entities/Invoice" },
-      "description": "VAT tax invoices"
+    "/erp_suppliers/{docId}": {
+      "schema": { "$ref": "#/entities/ErpSupplier" },
+      "description": "Suppliers directory & ledgers"
     },
-    "/dailySales/{saleId}": {
-      "schema": { "$ref": "#/entities/DailySale" },
-      "description": "Daily sales register"
+    "/erp_invoices/{docId}": {
+      "schema": { "$ref": "#/entities/ErpInvoice" },
+      "description": "Invoices collection"
     },
-    "/expenses/{expenseId}": {
-      "schema": { "$ref": "#/entities/ExpenseRecord" },
+    "/erp_daily_sales/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Daily sales records"
+    },
+    "/erp_expenses/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
       "description": "Operational expenses"
     },
-    "/checks/{checkId}": {
-      "schema": { "$ref": "#/entities/CheckRecord" },
-      "description": "Bank checks register"
+    "/erp_checks/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Incoming and outgoing checks"
     },
-    "/payrolls/{payrollId}": {
-      "schema": { "$ref": "#/entities/TechnicianPayroll" },
+    "/erp_payrolls/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
       "description": "Technician payroll records"
     },
-    "/tickets/{ticketId}": {
-      "schema": { "$ref": "#/entities/MaintenanceTicket" },
-      "description": "Maintenance & warranty support tickets"
+    "/erp_tickets/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Maintenance support tickets"
     },
-    "/solarSystems/{systemId}": {
-      "schema": { "$ref": "#/entities/SolarSystemPackage" },
-      "description": "Ready solar system packages"
+    "/erp_solar_systems/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Pre-engineered solar system packages"
     },
-    "/currencies/{currencyId}": {
-      "schema": { "$ref": "#/entities/Currency" },
-      "description": "Currency exchange rates"
+    "/erp_currencies/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Currencies and exchange rates"
     },
-    "/partners/{partnerId}": {
-      "schema": { "$ref": "#/entities/Partner" },
-      "description": "Equity partners"
+    "/erp_partners/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Company partners"
     },
-    "/partnerMovements/{movementId}": {
-      "schema": { "$ref": "#/entities/PartnerMovement" },
-      "description": "Partner capital and withdrawal movements"
+    "/erp_partner_movements/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Partner equity and pocket expense movements"
     },
-    "/journalEntries/{entryId}": {
-      "schema": { "$ref": "#/entities/JournalEntry" },
-      "description": "Double-entry ledger entries"
+    "/erp_journal_entries/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Double-entry accounting journal"
     },
-    "/savedContracts/{contractId}": {
-      "schema": { "$ref": "#/entities/SavedContract" },
-      "description": "Saved A4 legal contracts"
+    "/erp_contract_catalog/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Contract builder equipment catalog"
     },
-    "/contractCatalog/{itemId}": {
-      "schema": { "$ref": "#/entities/ContractEquipment" },
-      "description": "Contract equipment catalog"
+    "/erp_saved_contracts/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Saved official contracts"
     },
-    "/contractAttachments/{attachmentId}": {
-      "schema": { "$ref": "#/entities/ContractAttachment" },
-      "description": "Scanned contract copies and DB image attachments"
+    "/erp_contract_attachments/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Scanned contract attachments"
     },
-    "/dailyGoals/{goalId}": {
-      "schema": { "$ref": "#/entities/DailyGoal" },
-      "description": "Team daily operational goals"
+    "/erp_daily_goals/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Daily operational goals"
     },
-    "/quotations/{quotationId}": {
-      "schema": { "$ref": "#/entities/SavedQuotation" },
-      "description": "Saved client quotations"
+    "/erp_quotations/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Saved customer quotations"
     },
-    "/wizardTemplates/{templateId}": {
-      "schema": { "$ref": "#/entities/ContractWizardTemplate" },
-      "description": "Custom contract wizard templates"
-    },
-    "/appSettings/{workspaceId}": {
-      "schema": { "$ref": "#/entities/WorkspaceSettings" },
-      "description": "Company & currency settings per workspace"
-    },
-    "/publicCatalog/{workspaceId}": {
-      "schema": { "$ref": "#/entities/PublicCatalog" },
-      "description": "Sanitized public website catalog projection synced from admin ERP"
-    },
-    "/publicInquiries/{inquiryId}": {
-      "schema": { "$ref": "#/entities/PublicInquiry" },
-      "description": "Public quote and site-visit inquiries persisted centrally for workspace staff"
+    "/erp_wizard_templates/{docId}": {
+      "schema": { "$ref": "#/entities/ErpFinancialRecord" },
+      "description": "Contract wizard templates"
     }
   }
 }

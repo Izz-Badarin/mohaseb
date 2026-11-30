@@ -11,13 +11,13 @@ import {
   Wrench,
   PieChart,
   Settings,
-  Cloud,
   Truck,
-  HardDrive,
+  Cloud,
   Globe,
+  UserCog,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useAuth } from '../contexts/AuthContext';
+import { UserRole } from '../types';
 
 export type ActiveTab =
   | 'dashboard'
@@ -40,12 +40,14 @@ export type ActiveTab =
   | 'currencies'
   | 'partners'
   | 'public-site'
+  | 'users'
   | 'settings';
 
 interface SidebarProps {
   activeTab: ActiveTab;
   setActiveTab: (tab: ActiveTab) => void;
   lowStockCount: number;
+  userRole?: UserRole;
 }
 
 interface MenuItem {
@@ -54,11 +56,15 @@ interface MenuItem {
   icon: React.FC<{ className?: string }>;
   badge?: number;
   group: string;
+  minRoles?: UserRole[];
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, lowStockCount }) => {
-  const { isCloudActive, profile } = useAuth();
-
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeTab,
+  setActiveTab,
+  lowStockCount,
+  userRole = 'viewer',
+}) => {
   const menuItems: MenuItem[] = [
     { id: 'dashboard', label: 'لوحة القيادة الرئيسية', icon: LayoutDashboard, group: 'العمليات والعقود' },
     { id: 'contracts', label: 'عقود المشاريع وعروض الأسعار', icon: FileSignature, group: 'العمليات والعقود' },
@@ -69,11 +75,34 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, lowSt
     { id: 'clients', label: 'إدارة الزبائن والديون', icon: Users, group: 'التجارة والمخزون' },
     { id: 'sales', label: 'المبيعات والفواتير والشيكات', icon: ShoppingCart, group: 'التجارة والمخزون' },
     { id: 'financials', label: 'المحاسبة والمصاريف والرواتب', icon: Landmark, group: 'المالية والنظام' },
-    { id: 'reports', label: 'التقارير المالية والشركاء', icon: PieChart, group: 'المالية والنظام' },
+    {
+      id: 'reports',
+      label: 'التقارير المالية والشركاء',
+      icon: PieChart,
+      group: 'المالية والنظام',
+      minRoles: ['super_admin', 'admin'],
+    },
     { id: 'maintenance', label: 'الصيانة ودعم الأعطال', icon: Wrench, group: 'المالية والنظام' },
     { id: 'public-site', label: 'الموقع الخارجي والمحتوى', icon: Globe, group: 'المالية والنظام' },
-    { id: 'settings', label: 'إعدادات النظام والشركة', icon: Settings, group: 'المالية والنظام' },
+    {
+      id: 'users',
+      label: 'إدارة المستخدمين والصلاحيات',
+      icon: UserCog,
+      group: 'المالية والنظام',
+      minRoles: ['super_admin', 'admin'],
+    },
+    {
+      id: 'settings',
+      label: 'إعدادات النظام والشركة',
+      icon: Settings,
+      group: 'المالية والنظام',
+      minRoles: ['super_admin'],
+    },
   ];
+
+  const visibleItems = menuItems.filter(
+    (item) => !item.minRoles || item.minRoles.includes(userRole)
+  );
 
   const groups = ['العمليات والعقود', 'التجارة والمخزون', 'المالية والنظام'];
 
@@ -82,7 +111,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, lowSt
       {/* Mobile horizontal strip + Desktop grouped vertical list */}
       <div className="flex md:flex-col gap-1.5 md:gap-4 w-full">
         {groups.map((groupName) => {
-          const items = menuItems.filter((m) => m.group === groupName);
+          const items = visibleItems.filter((m) => m.group === groupName);
+          if (items.length === 0) return null;
           return (
             <div key={groupName} className="flex md:flex-col gap-1 shrink-0 md:shrink">
               <div className="hidden md:block px-3 pb-1 text-[11px] font-bold text-slate-400/90">
@@ -141,21 +171,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, lowSt
       <div className="hidden md:block mt-5 pt-3.5 border-t border-slate-800/80 px-3 py-2.5 bg-slate-950/40 rounded-xl">
         <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
           <span>حفظ البيانات</span>
-          {isCloudActive && profile ? (
-            <span
-              className={`flex items-center gap-1 font-semibold ${
-                profile.role === 'pending' ? 'text-amber-400' : 'text-sky-400'
-              }`}
-            >
-              <Cloud className="w-3.5 h-3.5" />
-              {profile.role === 'pending' ? 'سحابي (قيد الاعتماد)' : 'مزامنة سحابية'}
-            </span>
-          ) : (
-            <span className="flex items-center gap-1 text-emerald-400 font-semibold">
-              <HardDrive className="w-3.5 h-3.5" />
-              حفظ محلي نشط
-            </span>
-          )}
+          <span className="flex items-center gap-1 text-emerald-400 font-semibold">
+            <Cloud className="w-3.5 h-3.5" />
+            مزامنة سحابية لحظية
+          </span>
         </div>
         <p className="text-[11px] text-slate-500">الروافد لحلول الطاقة البديلة — الخليل</p>
       </div>
