@@ -1,5 +1,19 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { CheckRecord, Currency, DailySale, ExpenseRecord, Invoice, JournalEntry, OfficialCurrencyCode, Partner, Product, TechnicianPayroll } from '../types';
+import {
+  CheckRecord,
+  ContractCurrencyCode,
+  ContractEquipmentItem,
+  Currency,
+  DailySale,
+  ExpenseRecord,
+  Invoice,
+  JournalEntry,
+  OfficialCurrencyCode,
+  Partner,
+  Product,
+  SavedContract,
+  TechnicianPayroll,
+} from '../types';
 import {
   TrendingUp,
   Landmark,
@@ -19,6 +33,9 @@ import {
   Eye,
   EyeOff,
   Coins,
+  FileSignature,
+  Award,
+  Clock,
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, CartesianGrid } from 'recharts';
 import { exportFinancialCsv, exportFinancialXlsx, ExportScope } from '../utils/financialExport';
@@ -31,6 +48,11 @@ import {
   getStoredExchangeRates,
   resolveCurrencySettings,
 } from '../utils/settings';
+import {
+  calculateContractPricingSummary,
+  computeSmartContractPricing,
+  extractPanelAndSystemCounts,
+} from '../utils/contractCalculator';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { COMPANY_INFO } from '../mockData';
 import { RawafidLogo } from './RawafidLogo';
@@ -46,6 +68,8 @@ interface ReportsViewProps {
   products?: Product[];
   checks?: CheckRecord[];
   currencies?: Currency[];
+  savedContracts?: SavedContract[];
+  catalog?: ContractEquipmentItem[];
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -58,6 +82,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   products = [],
   checks = [],
   currencies = [],
+  savedContracts = [],
+  catalog = [],
 }) => {
   const { settings } = useAppSettings();
   const [reportCurrency, setReportCurrency] = useState<OfficialCurrencyCode>(settings.officialCurrency);
@@ -119,6 +145,175 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     () => payrolls.filter((p) => isWithinDateRange(p.date)),
     [payrolls, startDate, endDate]
   );
+
+  const filteredContracts = useMemo(
+    () => savedContracts.filter((c) => isWithinDateRange(c.state.contractDate)),
+    [savedContracts, startDate, endDate]
+  );
+
+  const contractAnalytics = useMemo(() => {
+    const toIls = (amount: number, currency?: ContractCurrencyCode) => {
+      if (currency === 'USD') return amount * (exchangeRates.ilsPerUsd || 3.65);
+      if (currency === 'JOD') return amount * (exchangeRates.ilsPerJod || 5.15);
+      return amount;
+    };
+
+    let activeCount = 0;
+    let completedCount = 0;
+    let canceledCount = 0;
+    let totalSalesIls = 0;
+    let totalProfitsIls = 0;
+
+    const topProductMap = new Map<
+      string,
+      { key: string; name: string; unit: string; totalQty: number; totalSalesIls: number; dealsCount: number }
+    >();
+
+    const recordProductSale = (key: string, name: string, unit: string, qty: number, lineSalesIls: number) => {
+      if (!name || qty <= 0) return;
+      const existing = topProductMap.get(key);
+      if (existing) {
+        existing.totalQty += qty;
+        existing.totalSalesIls += lineSalesIls;
+        existing.dealsCount += 1;
+      } else {
+        topProductMap.set(key, {
+          key,
+          name,
+          unit: unit || 'قطعة',
+          totalQty: qty,
+          totalSalesIls: lineSalesIls,
+          dealsCount: 1,
+        });
+      }
+    };
+
+    filteredContracts.forEach((sc) => {
+      const st = sc.state;
+      const status = st.contractStatus || 'active';
+      if (status === 'canceled') {
+        canceledCount += 1;
+        return;
+      }
+      if (status === 'completed') completedCount += 1;
+      else activeCount += 1;
+
+      const counts = extractPanelAndSystemCounts(st.selectedItems || [], catalog);
+      const hasSmartInputs =
+        Boolean(st.selectedWarehouseProducts?.length) ||
+        st.steelMountingCost !== undefined ||
+        st.breakersAccessoriesCost !== undefined ||
+        st.additionalCosts !== undefined ||
+        st.pricingPaymentMethod !== undefined ||
+        st.defaultProfitOverride !== undefined;
+
+      let contractSalesLocal = Number(st.contractTotal) || 0;
+      let contractProfitLocal = 0;
+
+      if (st.smartPricingSnapshot) {
+        contractSalesLocal = st.smartPricingSnapshot.finalPrice;
+        contractProfitLocal = st.smartPricingSnapshot.netProfit;
+      } else if (hasSmartInputs) {
+        const smart = computeSmartContractPricing({
+          panelCount: st.panelCountOverride !== undefined ? st.panelCountOverride : counts.panelCount,
+          selectedWarehouseProducts: st.selectedWarehouseProducts || [],
+          steelMountingCost: st.steelMountingCost,
+          breakersAccessoriesCost: st.breakersAccessoriesCost ?? 0,
+          additionalCosts: st.additionalCosts ?? 0,
+          paymentMethod: st.pricingPaymentMethod || 'cash',
+          priceMode: st.priceMode || 'auto',
+          manualFinalPrice: st.contractTotal,
+          defaultProfitOverride: st.defaultProfitOverride,
+          currency: st.currency,
+          ilsPerUsd: exchangeRates.ilsPerUsd,
+          ilsPerJod: exchangeRates.ilsPerJod,
+        });
+        contractSalesLocal = smart.finalPrice;
+        contractProfitLocal = smart.netProfit;
+      } else {
+        const legacy = calculateContractPricingSummary({
+          selectedItems: st.selectedItems || [],
+          catalog,
+          appendix2Items: st.appendix2Items || [],
+          includeAppendix2Cost: st.includeAppendix2 !== false,
+          laborCost: st.contractType === 'turnkey' ? st.laborCost ?? 0 : 0,
+          targetMarginPercent: st.targetMarginPercent ?? 18,
+          taxMode: st.taxMode,
+          clientCashPercent: st.clientCashPercent ?? 50,
+          installmentsCount: st.installmentsCount,
+          currentContractTotal: st.contractTotal,
+        });
+        contractSalesLocal = st.contractTotal || legacy.suggestedContractTotal;
+        contractProfitLocal = legacy.expectedMarginAmount;
+      }
+
+      totalSalesIls += toIls(contractSalesLocal, st.currency);
+      totalProfitsIls += toIls(contractProfitLocal, st.currency);
+
+      if (st.selectedWarehouseProducts && st.selectedWarehouseProducts.length > 0) {
+        st.selectedWarehouseProducts.forEach((line) => {
+          const lineLocal = (Number(line.qty) || 0) * (Number(line.unitSellingPrice) || 0);
+          recordProductSale(
+            `prod:${line.productId || line.name.trim().toLowerCase()}`,
+            line.name,
+            line.unit || 'قطعة',
+            Number(line.qty) || 0,
+            toIls(lineLocal, st.currency)
+          );
+        });
+      } else {
+        (st.selectedItems || []).forEach((it) => {
+          const eq = catalog.find((c) => c.id === it.eqId);
+          if (!eq) return;
+          const linked = eq.linkedProductId
+            ? products.find((p) => p.id === eq.linkedProductId)
+            : products.find((p) => p.name.trim().toLowerCase() === eq.name.trim().toLowerCase());
+          const sup = eq.suppliers.find((s) => s.supplierId === it.supplierId) || eq.suppliers[0];
+          const unitSellingIls = linked?.sellingPrice || toIls(sup?.cost || 0, st.currency);
+          recordProductSale(
+            `prod:${linked?.id || eq.id}`,
+            linked?.name || eq.name,
+            linked?.unit || 'قطعة',
+            Number(it.qty) || 0,
+            (Number(it.qty) || 0) * unitSellingIls
+          );
+        });
+      }
+    });
+
+    filteredInvoices
+      .filter((inv) => inv.status !== 'canceled')
+      .forEach((inv) => {
+        (inv.items || []).forEach((item) => {
+          const matchedProd = products.find(
+            (p) => p.name.trim().toLowerCase() === item.description.trim().toLowerCase()
+          );
+          const itemQty = Number(item.qty) || 0;
+          const itemTotal = Number(item.total) || itemQty * (Number(item.price) || 0);
+          recordProductSale(
+            `prod:${matchedProd?.id || item.description.trim().toLowerCase()}`,
+            matchedProd?.name || item.description,
+            matchedProd?.unit || 'قطعة',
+            itemQty,
+            itemTotal
+          );
+        });
+      });
+
+    const topSellingProducts = Array.from(topProductMap.values())
+      .sort((a, b) => b.totalSalesIls - a.totalSalesIls || b.totalQty - a.totalQty)
+      .slice(0, 10);
+
+    return {
+      totalContracts: filteredContracts.length,
+      activeCount,
+      completedCount,
+      canceledCount,
+      totalSalesIls: Math.round(totalSalesIls),
+      totalProfitsIls: Math.round(totalProfitsIls),
+      topSellingProducts,
+    };
+  }, [filteredContracts, filteredInvoices, catalog, products, exchangeRates]);
 
   const totalRevenue = filteredDailySales.reduce((sum, s) => sum + s.amount, 0);
   const totalExpenses = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
@@ -610,6 +805,116 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       </div>
 
+      {/* Contracts & Top-Selling Products Analytics */}
+      <div className="bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <FileSignature className="w-5 h-5 text-amber-400" />
+              تقارير العقود وأفضل الأصناف مبيعاً (Contracts &amp; Top Products)
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              إحصائيات حية مرتبطة بالعقود المحفوظة والفواتير وتصنيف حالة العقود والأكثر مبيعاً.
+            </p>
+          </div>
+          <span className="text-xs px-3 py-1.5 rounded-xl bg-slate-950 text-slate-300 border border-slate-800 font-bold font-mono tabular-nums">
+            إجمالي العقود: {contractAnalytics.totalContracts}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-1">
+            <span className="text-[11px] text-slate-400">إجمالي العقود</span>
+            <div className="text-xl font-black text-white font-mono tabular-nums">
+              {contractAnalytics.totalContracts}
+            </div>
+            <span className="text-[10px] text-slate-500">
+              {contractAnalytics.canceledCount > 0 ? `منها ${contractAnalytics.canceledCount} ملغى` : 'جميع العقود المسجلة'}
+            </span>
+          </div>
+          <div className="bg-slate-950/80 border border-sky-500/25 rounded-xl p-4 space-y-1">
+            <span className="text-[11px] text-slate-400 flex items-center gap-1">
+              <Clock className="w-3.5 h-3.5 text-sky-400" />
+              قيد التنفيذ
+            </span>
+            <div className="text-xl font-black text-sky-400 font-mono tabular-nums">
+              {contractAnalytics.activeCount}
+            </div>
+            <span className="text-[10px] text-sky-400/80">عقود فعالة جارية</span>
+          </div>
+          <div className="bg-slate-950/80 border border-emerald-500/25 rounded-xl p-4 space-y-1">
+            <span className="text-[11px] text-slate-400 flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+              عقود مكتملة
+            </span>
+            <div className="text-xl font-black text-emerald-400 font-mono tabular-nums">
+              {contractAnalytics.completedCount}
+            </div>
+            <span className="text-[10px] text-emerald-400/80">تم التسليم والإغلاق</span>
+          </div>
+          <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-1">
+            <span className="text-[11px] text-slate-400">إجمالي مبيعات العقود</span>
+            <div className="text-lg font-black text-amber-400 font-mono tabular-nums">
+              {formatMoney(contractAnalytics.totalSalesIls)}
+            </div>
+            <span className="text-[10px] text-slate-500">قيمة العقود النشطة والمكتملة</span>
+          </div>
+          <div className="bg-slate-950/80 border border-emerald-500/35 rounded-xl p-4 space-y-1">
+            <span className="text-[11px] text-slate-400">إجمالي أرباح العقود</span>
+            <div className="text-lg font-black text-emerald-400 font-mono tabular-nums">
+              {formatMoney(contractAnalytics.totalProfitsIls)}
+            </div>
+            <span className="text-[10px] text-emerald-400/80">صافي ربح العقود</span>
+          </div>
+        </div>
+
+        {/* Top-Selling Products Table */}
+        <div className="space-y-2.5">
+          <h4 className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+            <Award className="w-4 h-4" />
+            أفضل الأصناف مبيعاً (من العقود والفواتير المعتمدة)
+          </h4>
+          {contractAnalytics.topSellingProducts.length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400 bg-slate-950/60 rounded-xl border border-slate-800">
+              لا توجد أصناف مباعة مسجلة في العقود أو الفواتير ضمن الفترة المحددة.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-800">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-950 text-slate-400 uppercase border-b border-slate-800">
+                  <tr>
+                    <th className="p-3 w-12 text-center">#</th>
+                    <th className="p-3">اسم الصنف</th>
+                    <th className="p-3 text-center">الكمية المباعة</th>
+                    <th className="p-3 text-center">عدد العقود / الفواتير</th>
+                    <th className="p-3 text-emerald-400 text-left">إجمالي المبيعات ({currencySymbol})</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800 text-slate-200">
+                  {contractAnalytics.topSellingProducts.map((item, idx) => (
+                    <tr key={item.key} className="hover:bg-slate-800/40 transition">
+                      <td className="p-3 text-center font-mono font-bold text-amber-400 tabular-nums">
+                        {idx + 1}
+                      </td>
+                      <td className="p-3 font-bold text-white">{item.name}</td>
+                      <td className="p-3 text-center font-mono tabular-nums">
+                        {item.totalQty} <span className="text-slate-400 text-[11px]">{item.unit}</span>
+                      </td>
+                      <td className="p-3 text-center font-mono text-sky-300 tabular-nums">
+                        {item.dealsCount}
+                      </td>
+                      <td className="p-3 font-mono font-bold text-emerald-400 text-left tabular-nums">
+                        {formatMoney(item.totalSalesIls)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Interactive Recharts Section */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         
@@ -948,11 +1253,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </table>
                 </div>
 
+                {/* Contracts Summary in A4 */}
+                <div>
+                  <h4 className="text-[0.82rem] font-black text-[#06294e] mb-1.5 border-r-4 border-[#f37021] pr-2">
+                    ثالثاً: ملخص العقود وأفضل الأصناف مبيعاً
+                  </h4>
+                  <div className="grid grid-cols-4 gap-2 text-center mb-2">
+                    <div className="border border-[#cbd5e1] rounded p-1.5 bg-slate-50">
+                      <div className="text-[0.65rem] text-[#475569] font-bold">إجمالي العقود</div>
+                      <div className="text-[0.85rem] font-black text-[#06294e] font-mono tabular-nums">
+                        {contractAnalytics.totalContracts}
+                      </div>
+                    </div>
+                    <div className="border border-[#cbd5e1] rounded p-1.5 bg-slate-50">
+                      <div className="text-[0.65rem] text-[#475569] font-bold">قيد التنفيذ / مكتملة</div>
+                      <div className="text-[0.85rem] font-black text-[#047857] font-mono tabular-nums">
+                        {contractAnalytics.activeCount} / {contractAnalytics.completedCount}
+                      </div>
+                    </div>
+                    <div className="border border-[#cbd5e1] rounded p-1.5 bg-slate-50">
+                      <div className="text-[0.65rem] text-[#475569] font-bold">مبيعات العقود</div>
+                      <div className="text-[0.85rem] font-black text-[#06294e] font-mono tabular-nums">
+                        {formatMoney(contractAnalytics.totalSalesIls)}
+                      </div>
+                    </div>
+                    <div className="border border-[#cbd5e1] rounded p-1.5 bg-slate-50">
+                      <div className="text-[0.65rem] text-[#475569] font-bold">أرباح العقود</div>
+                      <div className="text-[0.85rem] font-black text-[#f37021] font-mono tabular-nums">
+                        {formatMoney(contractAnalytics.totalProfitsIls)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 {/* Expense Categories Breakdown */}
                 {expenseBreakdownList.length > 0 && (
                   <div>
                     <h4 className="text-[0.82rem] font-black text-[#06294e] mb-1.5 border-r-4 border-[#f37021] pr-2">
-                      ثالثاً: تحليل المصاريف التشغيلية حسب الفئة
+                      رابعاً: تحليل المصاريف التشغيلية حسب الفئة
                     </h4>
                     <table className="w-full border-collapse text-[0.74rem] bg-white/95">
                       <thead>

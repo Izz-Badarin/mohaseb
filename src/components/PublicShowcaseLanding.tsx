@@ -99,6 +99,7 @@ export type PublicSectionId =
   | 'contact';
 
 const HEADER_NAV_LINKS: Array<{ id: PublicSectionId; label: string }> = [
+  { id: 'home', label: 'الرئيسية' },
   { id: 'services', label: 'الخدمات' },
   { id: 'systems', label: 'المنظومات' },
   { id: 'products', label: 'المنتجات' },
@@ -858,17 +859,6 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
           {/* Mobile compact nav strip */}
           <div className="lg:hidden border-t border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center gap-2 overflow-x-auto bg-[#f8fafc] dark:bg-slate-900">
-            <button
-              type="button"
-              onClick={() => switchSection('home')}
-              className={`px-3 py-1.5 rounded-md text-xs font-bold whitespace-nowrap shrink-0 ${
-                activeSection === 'home'
-                  ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
-                  : 'text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              الرئيسية
-            </button>
             {HEADER_NAV_LINKS.map((link) => (
               <button
                 key={link.id}

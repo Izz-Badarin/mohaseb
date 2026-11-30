@@ -635,11 +635,20 @@ export interface CustomWhatsAppTemplateRecord {
   isCustom?: boolean;
 }
 
+export type BackupRestoreScope =
+  | 'all'
+  | 'contracts'
+  | 'inventory'
+  | 'financials'
+  | 'settings_site'
+  | 'users';
+
 export interface ErpBackupSnapshot {
   version: string;
   exportedAt: string;
   companyName?: string;
   settings?: AppSettings;
+  userDirectory?: ManagedUserRecord[];
   projects: Project[];
   clients: Client[];
   suppliers: Supplier[];

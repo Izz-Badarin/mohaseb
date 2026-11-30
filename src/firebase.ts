@@ -13,14 +13,59 @@ import {
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
-export const WORKSPACE_ID = 'rawafid-main';
-export const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'eng.izzbadarin@gmail.com';
-export const BOOTSTRAP_ADMIN_EMAILS = [
-  'hraibat.malek@gmail.com',
-  'emoalb96@gmail.com',
-] as const;
+function isConfiguredEnvValue(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  return !/xxxx|your-project|placeholder|changeme/i.test(trimmed);
+}
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const envSuperAdmin = import.meta.env.VITE_SUPER_ADMIN_EMAIL;
+const envAdmins = import.meta.env.VITE_ADMIN_EMAILS;
+
+export const WORKSPACE_ID = 'rawafid-main';
+export const BOOTSTRAP_SUPER_ADMIN_EMAIL = isConfiguredEnvValue(envSuperAdmin)
+  ? envSuperAdmin.trim().toLowerCase()
+  : 'eng.izzbadarin@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAILS: readonly string[] = isConfiguredEnvValue(envAdmins)
+  ? envAdmins
+      .split(',')
+      .map((s: string) => s.trim().toLowerCase())
+      .filter(Boolean)
+  : ['hraibat.malek@gmail.com', 'emoalb96@gmail.com'];
+
+const hasCustomFirebaseEnv =
+  isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_API_KEY) &&
+  isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_PROJECT_ID) &&
+  isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_APP_ID);
+
+const resolvedFirebaseConfig = hasCustomFirebaseEnv
+  ? {
+      apiKey: import.meta.env.VITE_FIREBASE_API_KEY.trim(),
+      authDomain: isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN)
+        ? import.meta.env.VITE_FIREBASE_AUTH_DOMAIN.trim()
+        : `${import.meta.env.VITE_FIREBASE_PROJECT_ID.trim()}.firebaseapp.com`,
+      projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID.trim(),
+      storageBucket: isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET)
+        ? import.meta.env.VITE_FIREBASE_STORAGE_BUCKET.trim()
+        : `${import.meta.env.VITE_FIREBASE_PROJECT_ID.trim()}.appspot.com`,
+      messagingSenderId: isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID)
+        ? import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID.trim()
+        : '',
+      appId: import.meta.env.VITE_FIREBASE_APP_ID.trim(),
+      ...(isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_DATABASE_URL)
+        ? { databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL.trim() }
+        : {}),
+    }
+  : firebaseConfig;
+
+const resolvedDatabaseId = hasCustomFirebaseEnv
+  ? isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_DATABASE_ID)
+    ? import.meta.env.VITE_FIREBASE_DATABASE_ID.trim()
+    : undefined
+  : firebaseConfig.firestoreDatabaseId;
+
+const app = getApps().length > 0 ? getApp() : initializeApp(resolvedFirebaseConfig);
 
 export const auth = getAuth(app);
 setPersistence(auth, browserLocalPersistence).catch((err) => {
@@ -30,8 +75,10 @@ setPersistence(auth, browserLocalPersistence).catch((err) => {
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// CRITICAL: Pass the provisioned named database ID explicitly
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Pass the provisioned named database ID when using AI Studio config, or custom DB ID if overridden
+export const db = resolvedDatabaseId
+  ? getFirestore(app, resolvedDatabaseId)
+  : getFirestore(app);
 export const storage = getStorage(app);
 
 export enum OperationType {

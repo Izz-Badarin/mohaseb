@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import {
   CheckRecord,
+  ContractEquipmentItem,
   Currency,
   DailySale,
   ExpenseRecord,
@@ -10,6 +11,7 @@ import {
   Partner,
   PartnerMovement,
   Product,
+  SavedContract,
   TechnicianPayroll,
 } from '../types';
 import { ReportsView } from './ReportsView';
@@ -29,6 +31,8 @@ interface ReportsPartnersHubViewProps {
   products?: Product[];
   checks?: CheckRecord[];
   currencies?: Currency[];
+  savedContracts?: SavedContract[];
+  catalog?: ContractEquipmentItem[];
   onAddPartner: (partner: Partner) => void;
   onUpdatePartner: (partner: Partner) => void;
   onDeletePartner?: (partnerId: string) => void;
@@ -49,6 +53,8 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
   products = [],
   checks = [],
   currencies = [],
+  savedContracts = [],
+  catalog = [],
   onAddPartner,
   onUpdatePartner,
   onDeletePartner,
@@ -120,6 +126,8 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
           products={products}
           checks={checks}
           currencies={currencies}
+          savedContracts={savedContracts}
+          catalog={catalog}
         />
       ) : (
         <PartnersView

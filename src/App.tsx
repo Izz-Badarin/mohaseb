@@ -41,6 +41,9 @@ import {
   SavedQuotation,
   ContractWizardTemplate,
   ErpBackupSnapshot,
+  BackupRestoreScope,
+  ManagedUserRecord,
+  ManagedUserRole,
 } from './types';
 import {
   AlertTriangle,
@@ -92,6 +95,14 @@ import {
   subscribeErpCollection,
   syncErpCollectionDiff,
 } from './services/firestoreErp';
+import {
+  createManagedUser,
+  deleteManagedUser,
+  isPrimarySuperAdminEmail,
+  normalizeEmail,
+  subscribeUserDirectory,
+  updateManagedUser,
+} from './services/userDirectory';
 import { WORKSPACE_ID } from './firebase';
 
 const TAB_TO_PATH: Record<ActiveTab, string> = {
@@ -321,6 +332,7 @@ function AppContent() {
     authReady,
     isAuthenticated,
     isAuthorizedTeamMember,
+    isSuperAdmin,
     canManageUsers,
     canAccessSettings,
     canAccessReports,
@@ -332,6 +344,7 @@ function AppContent() {
     logout,
     clearAuthError,
   } = useAuth();
+  const [managedUsers, setManagedUsers] = useState<ManagedUserRecord[]>([]);
 
   const uidSuffix = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -682,6 +695,17 @@ function AppContent() {
     };
   }, [authReady, isAuthorizedTeamMember, canEditRecords, profile?.email]);
 
+  useEffect(() => {
+    if (!authReady || !canManageUsers) {
+      setManagedUsers([]);
+      return;
+    }
+    return subscribeUserDirectory(
+      (list) => setManagedUsers(list),
+      () => {}
+    );
+  }, [authReady, canManageUsers]);
+
   // Optimistic local state + automatic Firestore diff sync helper
   const commitSynced = useCallback(
     <T extends Record<string, any>>(
@@ -792,10 +816,16 @@ function AppContent() {
 
   const handleRestoreBackupSnapshot = async (
     snapshot: Record<string, any>,
-    options?: { mode?: 'merge' | 'replace' }
+    options?: { mode?: 'merge' | 'replace'; scope?: BackupRestoreScope }
   ): Promise<void> => {
     if (!canEditRecords) return;
     const mode = options?.mode ?? 'merge';
+    const scope: BackupRestoreScope = options?.scope ?? 'all';
+    const includeContracts = scope === 'all' || scope === 'contracts';
+    const includeInventory = scope === 'all' || scope === 'inventory';
+    const includeFinancials = scope === 'all' || scope === 'financials';
+    const includeSettingsSite = scope === 'all' || scope === 'settings_site';
+    const includeUsers = scope === 'all' || scope === 'users';
 
     const parseSnapField = <T,>(directKey: string, legacyKey: string): T | null => {
       if (Array.isArray(snapshot[directKey])) return snapshot[directKey] as T;
@@ -845,56 +875,66 @@ function AppContent() {
       return [...Array.from(byKey.values()), ...extraWithoutKey];
     };
 
-    const mProjects = mergeCollections(projects, parseSnapField<Project[]>('projects', 'rawafid_projects'));
-    const mClients = mergeCollections(clients, parseSnapField<Client[]>('clients', 'rawafid_clients'));
-    const mSuppliers = mergeCollections(suppliers, parseSnapField<Supplier[]>('suppliers', 'rawafid_suppliers'));
-    const mJournals = mergeCollections(journalEntries, parseSnapField<JournalEntry[]>('ledgerEntries', 'rawafid_journal'));
-    const mProducts = mergeCollections(products, parseSnapField<Product[]>('products', 'rawafid_products'));
-    const mInvoices = mergeCollections(invoices, parseSnapField<Invoice[]>('invoices', 'rawafid_invoices'));
-    const mDailySales = mergeCollections(dailySales, parseSnapField<DailySale[]>('dailySales', 'rawafid_daily_sales'));
-    const mExpenses = mergeCollections(expenses, parseSnapField<ExpenseRecord[]>('expenses', 'rawafid_expenses'));
-    const mChecks = mergeCollections(checks, parseSnapField<CheckRecord[]>('checks', 'rawafid_checks'));
-    const mPayrolls = mergeCollections(payrolls, parseSnapField<TechnicianPayroll[]>('payrolls', 'rawafid_payrolls'));
-    const mTickets = mergeCollections(tickets, parseSnapField<MaintenanceTicket[]>('tickets', 'rawafid_tickets'));
-    const mSolar = mergeCollections(solarSystems, parseSnapField<SolarSystemPackage[]>('solarSystems', 'rawafid_solar_systems'));
-    const mCurrencies = mergeCollections(
-      currencies,
-      parseSnapField<Currency[]>('currencies', 'rawafid_currencies'),
-      (c) => String(c.code || (c as any).id || '')
-    );
-    const mPartners = mergeCollections(partners, parseSnapField<Partner[]>('partners', 'rawafid_partners'));
-    const mMovements = mergeCollections(partnerMovements, parseSnapField<PartnerMovement[]>('partnerMovements', 'rawafid_partner_movements_v1'));
-    const mContracts = mergeCollections(savedContracts, parseSnapField<SavedContract[]>('savedContracts', 'rawafid_saved_contracts_v1'));
-    const mCatalog = mergeCollections(contractCatalog, parseSnapField<ContractEquipmentItem[]>('contractCatalog', 'rawafid_catalog_v3'));
-    const mAttachments = mergeCollections(contractAttachments, parseSnapField<ContractAttachment[]>('contractAttachments', 'rawafid_contract_attachments_v1'));
-    const mGoals = mergeCollections(dailyGoals, parseSnapField<DailyGoal[]>('dailyGoals', 'rawafid_daily_goals_v1'));
-    const mQuotations = mergeCollections(quotations, parseSnapField<SavedQuotation[]>('quotations', 'rawafid_quotations_v1'));
-    const mTemplates = mergeCollections(wizardTemplates, parseSnapField<ContractWizardTemplate[]>('wizardTemplates', 'rawafid_wizard_templates_v1'));
-    const nextDir = parseSnapField<ContractSupplierDirectoryItem[]>('suppliersDirectory', 'rawafid_suppliers_v1');
+    if (includeFinancials) {
+      const mProjects = mergeCollections(projects, parseSnapField<Project[]>('projects', 'rawafid_projects'));
+      const mClients = mergeCollections(clients, parseSnapField<Client[]>('clients', 'rawafid_clients'));
+      const mJournals = mergeCollections(journalEntries, parseSnapField<JournalEntry[]>('ledgerEntries', 'rawafid_journal'));
+      const mInvoices = mergeCollections(invoices, parseSnapField<Invoice[]>('invoices', 'rawafid_invoices'));
+      const mDailySales = mergeCollections(dailySales, parseSnapField<DailySale[]>('dailySales', 'rawafid_daily_sales'));
+      const mExpenses = mergeCollections(expenses, parseSnapField<ExpenseRecord[]>('expenses', 'rawafid_expenses'));
+      const mChecks = mergeCollections(checks, parseSnapField<CheckRecord[]>('checks', 'rawafid_checks'));
+      const mPayrolls = mergeCollections(payrolls, parseSnapField<TechnicianPayroll[]>('payrolls', 'rawafid_payrolls'));
+      const mTickets = mergeCollections(tickets, parseSnapField<MaintenanceTicket[]>('tickets', 'rawafid_tickets'));
+      const mCurrencies = mergeCollections(
+        currencies,
+        parseSnapField<Currency[]>('currencies', 'rawafid_currencies'),
+        (c) => String(c.code || (c as any).id || '')
+      );
+      const mPartners = mergeCollections(partners, parseSnapField<Partner[]>('partners', 'rawafid_partners'));
+      const mMovements = mergeCollections(partnerMovements, parseSnapField<PartnerMovement[]>('partnerMovements', 'rawafid_partner_movements_v1'));
+      const mGoals = mergeCollections(dailyGoals, parseSnapField<DailyGoal[]>('dailyGoals', 'rawafid_daily_goals_v1'));
 
-    if (mProjects) updateProjects(mProjects);
-    if (mClients) updateClients(mClients);
-    if (mSuppliers) updateSuppliers(mSuppliers);
-    if (mJournals) updateJournalEntries(mJournals);
-    if (mProducts) updateProducts(mProducts);
-    if (mInvoices) updateInvoices(mInvoices);
-    if (mDailySales) updateDailySales(mDailySales);
-    if (mExpenses) updateExpenses(mExpenses);
-    if (mChecks) updateChecks(mChecks);
-    if (mPayrolls) updatePayrolls(mPayrolls);
-    if (mTickets) updateTickets(mTickets);
-    if (mSolar) updateSolarSystems(mSolar);
-    if (mCurrencies) updateCurrencies(mCurrencies);
-    if (mPartners) updatePartners(mPartners);
-    if (mMovements) updatePartnerMovements(mMovements);
-    if (mContracts) updateSavedContracts(mContracts);
-    if (mCatalog) updateContractCatalog(mCatalog);
-    if (mAttachments) updateContractAttachments(mAttachments);
-    if (mGoals) updateDailyGoals(mGoals);
-    if (mQuotations) updateQuotations(mQuotations);
-    if (mTemplates) updateWizardTemplates(mTemplates);
+      if (mProjects) updateProjects(mProjects);
+      if (mClients) updateClients(mClients);
+      if (mJournals) updateJournalEntries(mJournals);
+      if (mInvoices) updateInvoices(mInvoices);
+      if (mDailySales) updateDailySales(mDailySales);
+      if (mExpenses) updateExpenses(mExpenses);
+      if (mChecks) updateChecks(mChecks);
+      if (mPayrolls) updatePayrolls(mPayrolls);
+      if (mTickets) updateTickets(mTickets);
+      if (mCurrencies) updateCurrencies(mCurrencies);
+      if (mPartners) updatePartners(mPartners);
+      if (mMovements) updatePartnerMovements(mMovements);
+      if (mGoals) updateDailyGoals(mGoals);
+    }
 
-    if (canAccessSettings) {
+    if (includeInventory) {
+      const mSuppliers = mergeCollections(suppliers, parseSnapField<Supplier[]>('suppliers', 'rawafid_suppliers'));
+      const mProducts = mergeCollections(products, parseSnapField<Product[]>('products', 'rawafid_products'));
+      const mSolar = mergeCollections(solarSystems, parseSnapField<SolarSystemPackage[]>('solarSystems', 'rawafid_solar_systems'));
+
+      if (mSuppliers) updateSuppliers(mSuppliers);
+      if (mProducts) updateProducts(mProducts);
+      if (mSolar) updateSolarSystems(mSolar);
+    }
+
+    if (includeContracts) {
+      const mContracts = mergeCollections(savedContracts, parseSnapField<SavedContract[]>('savedContracts', 'rawafid_saved_contracts_v1'));
+      const mCatalog = mergeCollections(contractCatalog, parseSnapField<ContractEquipmentItem[]>('contractCatalog', 'rawafid_catalog_v3'));
+      const mAttachments = mergeCollections(contractAttachments, parseSnapField<ContractAttachment[]>('contractAttachments', 'rawafid_contract_attachments_v1'));
+      const mQuotations = mergeCollections(quotations, parseSnapField<SavedQuotation[]>('quotations', 'rawafid_quotations_v1'));
+      const mTemplates = mergeCollections(wizardTemplates, parseSnapField<ContractWizardTemplate[]>('wizardTemplates', 'rawafid_wizard_templates_v1'));
+
+      if (mContracts) updateSavedContracts(mContracts);
+      if (mCatalog) updateContractCatalog(mCatalog);
+      if (mAttachments) updateContractAttachments(mAttachments);
+      if (mQuotations) updateQuotations(mQuotations);
+      if (mTemplates) updateWizardTemplates(mTemplates);
+    }
+
+    if (includeSettingsSite && canAccessSettings) {
+      const nextDir = parseSnapField<ContractSupplierDirectoryItem[]>('suppliersDirectory', 'rawafid_suppliers_v1');
       const incomingSettingsPatch: Partial<typeof settings> = {
         ...(snapshot.settings && typeof snapshot.settings === 'object' ? snapshot.settings : {}),
         ...(nextDir ? { suppliersDirectory: nextDir } : {}),
@@ -913,6 +953,59 @@ function AppContent() {
             };
       if (Object.keys(settingsPatch).length > 0) {
         updateSettings(settingsPatch);
+      }
+    }
+
+    if (includeUsers && canManageUsers && Array.isArray(snapshot.userDirectory) && profile?.email) {
+      const existingByEmail = new Map(managedUsers.map((u) => [normalizeEmail(u.email), u]));
+      const incomingUsers = snapshot.userDirectory as ManagedUserRecord[];
+      const incomingEmailSet = new Set(incomingUsers.map((u) => normalizeEmail(u.email)).filter(Boolean));
+
+      for (const u of incomingUsers) {
+        const email = normalizeEmail(u.email);
+        if (!email || !u.fullName) continue;
+        const role: ManagedUserRole = (['super_admin', 'admin', 'editor', 'viewer'] as const).includes(u.role)
+          ? u.role
+          : 'viewer';
+        if (!isSuperAdmin && (role === 'super_admin' || role === 'admin')) continue;
+
+        const existing = existingByEmail.get(email);
+        try {
+          if (!existing) {
+            await createManagedUser({
+              email,
+              fullName: u.fullName,
+              role,
+              actorEmail: profile.email,
+            });
+          } else if (
+            !isPrimarySuperAdminEmail(email) ||
+            isSuperAdmin
+          ) {
+            await updateManagedUser({
+              email,
+              fullName: u.fullName,
+              role: isPrimarySuperAdminEmail(email) ? 'super_admin' : role,
+              status: isPrimarySuperAdminEmail(email) ? 'active' : u.status === 'disabled' ? 'disabled' : 'active',
+            });
+          }
+        } catch (err) {
+          console.warn(`User directory restore skipped for ${email}:`, err);
+        }
+      }
+
+      if (mode === 'replace') {
+        for (const existing of managedUsers) {
+          const email = normalizeEmail(existing.email);
+          if (incomingEmailSet.has(email)) continue;
+          if (isPrimarySuperAdminEmail(email) || email === normalizeEmail(profile.email)) continue;
+          if (!isSuperAdmin && (existing.role === 'super_admin' || existing.role === 'admin')) continue;
+          try {
+            await deleteManagedUser(email);
+          } catch (err) {
+            console.warn(`User directory replace cleanup skipped for ${email}:`, err);
+          }
+        }
       }
     }
   };
@@ -2409,10 +2502,11 @@ function AppContent() {
   );
 
   const erpBackupSnapshot: ErpBackupSnapshot = {
-    version: '3.0',
+    version: '3.1',
     exportedAt: new Date().toISOString(),
     companyName: settings.companyNameAr,
     settings,
+    ...(canManageUsers ? { userDirectory: managedUsers } : {}),
     projects,
     clients,
     suppliers,
@@ -2861,6 +2955,8 @@ function AppContent() {
                         products={products}
                         checks={checks}
                         currencies={currencies}
+                        savedContracts={savedContracts}
+                        catalog={contractCatalog}
                         onAddPartner={handleAddPartner}
                         onUpdatePartner={handleUpdatePartner}
                         onDeletePartner={handleDeletePartner}

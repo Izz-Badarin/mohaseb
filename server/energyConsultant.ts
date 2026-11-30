@@ -51,12 +51,57 @@ const localEngineeringProvider: EnergyConsultantProvider = {
   consult: async (ctx) => ctx.deterministicResult,
 };
 
+export function isRealSecret(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.length < 8) return false;
+  return !/xxxx|your[-_]|placeholder|changeme/i.test(trimmed);
+}
+
+export function resolveOpenAiChatEndpoint(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const url = new URL(rawUrl.trim());
+    if (url.protocol !== 'https:') return null;
+    const host = url.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('169.254.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return null;
+    }
+    const cleanPath = url.pathname.replace(/\/+$/, '');
+    url.pathname = cleanPath.endsWith('/chat/completions')
+      ? cleanPath
+      : `${cleanPath}/chat/completions`;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function extractJsonObject(raw: string): Record<string, unknown> {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(cleaned || '{}') as Record<string, unknown>;
+}
+
 const geminiFreeTierProvider: EnergyConsultantProvider = {
   id: 'gemini-free-tier',
   label: 'Gemini Free Tier + Company Knowledge Base',
-  isAvailable: () => Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+  isAvailable: () => isRealSecret(process.env.GEMINI_API_KEY),
   consult: async (ctx) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    const apiKey = isRealSecret(process.env.GEMINI_API_KEY)
+      ? process.env.GEMINI_API_KEY.trim()
+      : '';
     if (!apiKey) {
       throw new Error('NO_GEMINI_KEY');
     }
@@ -150,16 +195,18 @@ const geminiFreeTierProvider: EnergyConsultantProvider = {
 
 const openAiCompatibleFreeProvider: EnergyConsultantProvider = {
   id: 'openai-compatible-free',
-  label: 'Custom Free OpenAI-Compatible Provider',
+  label: 'OpenRouter / Custom OpenAI-Compatible Provider',
   isAvailable: () =>
     Boolean(
-      process.env.AI_CONSULTANT_API_URL?.trim() &&
-        process.env.AI_CONSULTANT_API_KEY?.trim() &&
+      resolveOpenAiChatEndpoint(process.env.AI_CONSULTANT_API_URL) &&
+        isRealSecret(process.env.AI_CONSULTANT_API_KEY) &&
         process.env.AI_CONSULTANT_MODEL?.trim()
     ),
   consult: async (ctx) => {
-    const endpoint = process.env.AI_CONSULTANT_API_URL?.trim();
-    const apiKey = process.env.AI_CONSULTANT_API_KEY?.trim();
+    const endpoint = resolveOpenAiChatEndpoint(process.env.AI_CONSULTANT_API_URL);
+    const apiKey = isRealSecret(process.env.AI_CONSULTANT_API_KEY)
+      ? process.env.AI_CONSULTANT_API_KEY.trim()
+      : '';
     const model = process.env.AI_CONSULTANT_MODEL?.trim();
     if (!endpoint || !apiKey || !model) {
       throw new Error('NO_COMPAT_CONFIG');
@@ -174,6 +221,8 @@ const openAiCompatibleFreeProvider: EnergyConsultantProvider = {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
+          'HTTP-Referer': 'https://rawafid-energy.local',
+          'X-Title': process.env.APP_COMPANY?.trim() || 'Al Rawafid Energy',
         },
         body: JSON.stringify({
           model,
@@ -200,7 +249,7 @@ const openAiCompatibleFreeProvider: EnergyConsultantProvider = {
         choices?: Array<{ message?: { content?: string } }>;
       };
       const rawContent = data.choices?.[0]?.message?.content || '{}';
-      const parsed = JSON.parse(rawContent) as {
+      const parsed = extractJsonObject(rawContent) as {
         summary?: string;
         sections?: ConsultantSection[];
       };
@@ -228,7 +277,11 @@ function resolveExternalProviderOrder(): EnergyConsultantProvider[] {
   if (configured === 'local' || configured === 'local-knowledge-engine' || configured === 'rag-only') {
     return [];
   }
-  if (configured === 'openai-compatible' || configured === 'openai-compatible-free') {
+  if (
+    configured === 'openrouter' ||
+    configured === 'openai-compatible' ||
+    configured === 'openai-compatible-free'
+  ) {
     return [openAiCompatibleFreeProvider, geminiFreeTierProvider];
   }
   if (configured === 'gemini' || configured === 'gemini-free-tier') {
@@ -253,7 +306,7 @@ export async function handleEnergyConsultantRequest(
   });
 
   const aiMode = (process.env.AI_CONSULTANT_MODE || 'rag-first').trim().toLowerCase();
-  const forceExternalAi = aiMode === 'always-llm';
+  const forceExternalAi = aiMode === 'always-llm' || aiMode === 'production';
 
   // If RAG + Knowledge Base already covers the engineering query accurately (the common case),
   // return directly at $0 cost and zero external API reliance.

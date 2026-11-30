@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { ErpBackupSnapshot, OfficialCurrencyCode } from '../types';
+import { BackupRestoreScope, ErpBackupSnapshot, OfficialCurrencyCode } from '../types';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
 import { CURRENCY_META } from '../utils/settings';
@@ -66,9 +66,18 @@ interface SettingsViewProps {
   backupSnapshot?: ErpBackupSnapshot;
   onRestoreBackupSnapshot?: (
     snapshot: Record<string, any>,
-    options?: { mode?: 'merge' | 'replace' }
+    options?: { mode?: 'merge' | 'replace'; scope?: BackupRestoreScope }
   ) => Promise<void>;
 }
+
+const RESTORE_SCOPE_LABELS: Record<BackupRestoreScope, string> = {
+  all: 'النظام الكامل (جميع البيانات والإعدادات والمستخدمين)',
+  contracts: 'قسم العقود فقط (العقود، الكتالوج، المرفقات، عروض الأسعار والقوالب)',
+  inventory: 'المستودع والأصناف والموردون والأنظمة فقط',
+  financials: 'العملاء والمشاريع والفواتير والمبيعات والقيود والشركاء فقط',
+  settings_site: 'إعدادات الشركة والموقع الخارجي فقط',
+  users: 'دليل المستخدمين والصلاحيات فقط',
+};
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentTheme,
@@ -87,6 +96,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isResetting, setIsResetting] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
+  const [restoreScope, setRestoreScope] = useState<BackupRestoreScope>('all');
   const waTemplates: ContractWhatsAppTemplate[] = useMemo(
     () => (Array.isArray(settings.customWaTemplates) ? settings.customWaTemplates : []),
     [settings.customWaTemplates]
@@ -296,11 +306,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         setIsRestoringBackup(true);
-        await onRestoreBackupSnapshot(parsed, { mode: selectedMode });
+        const selectedScope = restoreScope;
+        await onRestoreBackupSnapshot(parsed, { mode: selectedMode, scope: selectedScope });
+        const scopeNotice =
+          selectedScope === 'all'
+            ? ''
+            : ` — النطاق: ${RESTORE_SCOPE_LABELS[selectedScope]}`;
         showNotice(
           selectedMode === 'merge'
-            ? 'تم دمج النسخة الاحتياطية بنجاح دون حذف أي زبائن أو عقود أو عمليات حالية.'
-            : 'تمت استعادة النسخة الاحتياطية وتحديث جميع السجلات بنجاح.'
+            ? `تم دمج النسخة الاحتياطية بنجاح دون التأثير على باقي الأقسام${scopeNotice}.`
+            : `تمت استعادة البيانات وتحديثها بنجاح${scopeNotice}.`
         );
       } catch {
         showNotice('تعذر قراءة أو استعادة ملف النسخة الاحتياطية — تأكد من أنه ملف JSON صالح.');
@@ -694,7 +709,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {backupSnapshot && (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px] bg-slate-950/60 p-3 rounded-xl border border-slate-800">
               <div className="text-center">
                 <span className="text-slate-400 block">العملاء</span>
                 <span className="font-mono font-bold text-emerald-400">{backupSnapshot.clients.length}</span>
@@ -715,8 +730,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span className="text-slate-400 block">القيود</span>
                 <span className="font-mono font-bold text-amber-400">{backupSnapshot.ledgerEntries.length}</span>
               </div>
+              <div className="text-center">
+                <span className="text-slate-400 block">المستخدمون</span>
+                <span className="font-mono font-bold text-purple-300">
+                  {backupSnapshot.userDirectory?.length ?? 0}
+                </span>
+              </div>
             </div>
           )}
+
+          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
+            <label className="block font-bold text-slate-300">
+              نطاق الاستعادة (كامل النظام أو استرداد جزئي لقسم محدد):
+            </label>
+            <select
+              value={restoreScope}
+              onChange={(e) => setRestoreScope(e.target.value as BackupRestoreScope)}
+              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-xs focus:outline-none focus:border-amber-500"
+            >
+              {(Object.keys(RESTORE_SCOPE_LABELS) as BackupRestoreScope[]).map((scopeKey) => (
+                <option key={scopeKey} value={scopeKey}>
+                  {RESTORE_SCOPE_LABELS[scopeKey]}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <button

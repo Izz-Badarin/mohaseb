@@ -700,6 +700,8 @@ export const estimateSolarProduction = (
   return { dailyKwh, monthlyKwh, annualKwh, monthlySavings };
 };
 
+export const DEFAULT_STEEL_COST_PER_PANEL_ILS = 120;
+
 export const computeSmartContractPricing = (params: {
   panelCount: number;
   selectedWarehouseProducts?: ContractWarehouseProductLine[];
@@ -717,7 +719,7 @@ export const computeSmartContractPricing = (params: {
   const {
     panelCount,
     selectedWarehouseProducts = [],
-    steelMountingCost = 0,
+    steelMountingCost,
     breakersAccessoriesCost = 0,
     additionalCosts = 0,
     paymentMethod = 'cash',
@@ -738,7 +740,17 @@ export const computeSmartContractPricing = (params: {
     (sum, item) => sum + Math.max(0, Number(item.qty) || 0) * Math.max(0, Number(item.unitCostPrice) || 0),
     0
   );
-  const safeSteel = Math.max(0, Number(steelMountingCost) || 0);
+  const defaultSteelPerPanel = convertIlsToContractCurrency(
+    DEFAULT_STEEL_COST_PER_PANEL_ILS,
+    currency,
+    ilsPerUsd,
+    ilsPerJod
+  );
+  const defaultSteelTotal = Number((safePanels * defaultSteelPerPanel).toFixed(2));
+  const safeSteel =
+    steelMountingCost !== undefined && Number.isFinite(Number(steelMountingCost))
+      ? Math.max(0, Number(steelMountingCost))
+      : defaultSteelTotal;
   const safeBreakers = Math.max(0, Number(breakersAccessoriesCost) || 0);
   const safeAdditional = Math.max(0, Number(additionalCosts) || 0);
 

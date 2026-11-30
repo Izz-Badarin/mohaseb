@@ -5,7 +5,12 @@ import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
-import { handleEnergyConsultantRequest } from './server/energyConsultant';
+import {
+  extractJsonObject,
+  handleEnergyConsultantRequest,
+  isRealSecret,
+  resolveOpenAiChatEndpoint,
+} from './server/energyConsultant';
 import { buildRagConsultation } from './src/utils/solarKnowledgeEngine';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -21,7 +26,11 @@ const imageRateMap = new Map<string, { day: string; count: number; lastAt: numbe
 const DAILY_CONSULTANT_LIMIT = 60;
 const consultantRateMap = new Map<string, { day: string; count: number; lastAt: number }>();
 
-const DEFAULT_INQUIRY_RECIPIENTS: string[] = [];
+const DEFAULT_INQUIRY_RECIPIENTS: string[] = [
+  'hraibat.malek@gmail.com',
+  'eng.izzbadarin@gmail.com',
+  'emoalb96@gmail.com',
+];
 
 const PUBLIC_OFFICE_DEPT_LABELS = [
   'قسم المشاريع والخدمة الهندسية',
@@ -458,10 +467,10 @@ function resolveInquiryRecipients(): string[] {
 }
 
 function getEmailDeliveryStatus(): { emailConfigured: boolean; provider: 'smtp' | 'resend' | 'none' } {
-  if (process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (process.env.SMTP_USER?.trim() && isRealSecret(process.env.SMTP_PASS)) {
     return { emailConfigured: true, provider: 'smtp' };
   }
-  if (process.env.RESEND_API_KEY) {
+  if (isRealSecret(process.env.RESEND_API_KEY)) {
     return { emailConfigured: true, provider: 'resend' };
   }
   return { emailConfigured: false, provider: 'none' };
@@ -530,7 +539,7 @@ async function sendInquiryEmailNotification(
   `;
 
   // Option 1: SMTP via Nodemailer (supports Gmail SMTP automatically when SMTP_USER ends with @gmail.com)
-  if (process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (process.env.SMTP_USER?.trim() && isRealSecret(process.env.SMTP_PASS)) {
     try {
       const smtpUser = process.env.SMTP_USER.trim();
       const smtpHost =
@@ -576,7 +585,7 @@ async function sendInquiryEmailNotification(
   }
 
   // Option 2: Resend HTTP API
-  if (process.env.RESEND_API_KEY) {
+  if (isRealSecret(process.env.RESEND_API_KEY)) {
     try {
       const resp = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -812,8 +821,10 @@ async function startServer() {
       freeImageGeneration: true,
       ragConsultantReady: true,
       aiConfigured: Boolean(
-        process.env.GEMINI_API_KEY?.trim() ||
-          (process.env.AI_CONSULTANT_API_URL?.trim() && process.env.AI_CONSULTANT_API_KEY?.trim())
+        isRealSecret(process.env.GEMINI_API_KEY) ||
+          (resolveOpenAiChatEndpoint(process.env.AI_CONSULTANT_API_URL) &&
+            isRealSecret(process.env.AI_CONSULTANT_API_KEY) &&
+            process.env.AI_CONSULTANT_MODEL?.trim())
       ),
       emailConfigured: mail.emailConfigured,
       emailProvider: mail.provider,
@@ -1221,11 +1232,20 @@ async function startServer() {
 
   app.post('/api/ai/financial-consultant', async (req: Request, res: Response) => {
     try {
-      const apiKey = process.env.GEMINI_API_KEY?.trim();
-      if (!apiKey) {
+      const geminiKey = isRealSecret(process.env.GEMINI_API_KEY)
+        ? process.env.GEMINI_API_KEY.trim()
+        : '';
+      const openAiEndpoint = resolveOpenAiChatEndpoint(process.env.AI_CONSULTANT_API_URL);
+      const openAiKey = isRealSecret(process.env.AI_CONSULTANT_API_KEY)
+        ? process.env.AI_CONSULTANT_API_KEY.trim()
+        : '';
+      const openAiModel = process.env.AI_CONSULTANT_MODEL?.trim() || '';
+      const hasOpenRouter = Boolean(openAiEndpoint && openAiKey && openAiModel);
+
+      if (!geminiKey && !hasOpenRouter) {
         res.status(503).json({
           error:
-            'خدمة الذكاء الاصطناعي المجانية غير مفعّلة حالياً على الخادم (مفتاح GEMINI_API_KEY غير مهيأ). يرجى تفعيل المفتاح لإتمام التحليل المالي الحقيقي.',
+            'خدمة الذكاء الاصطناعي غير مفعّلة حالياً على الخادم. يرجى ضبط مفتاح GEMINI_API_KEY المجاني أو مفاتيح OpenRouter في إعدادات الخادم لإتمام التحليل المالي الحقيقي.',
         });
         return;
       }
@@ -1279,6 +1299,57 @@ async function startServer() {
         JSON.stringify(recentJournal),
         'قدّم أرقاماً ونسباً واقعية مستندة فقط إلى البيانات أعلاه، وقدم توصيات عملية قابلة للتنفيذ الفوري لتحسين هامش الربح والسيولة وضبط المخزون.',
       ].join('\n');
+
+      const preferredProvider = (process.env.AI_CONSULTANT_PROVIDER || 'auto').trim().toLowerCase();
+      const useOpenRouterFirst =
+        hasOpenRouter &&
+        (!geminiKey ||
+          preferredProvider === 'openrouter' ||
+          preferredProvider === 'openai-compatible' ||
+          preferredProvider === 'openai-compatible-free');
+
+      if (useOpenRouterFirst && openAiEndpoint && openAiKey && openAiModel) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 16000);
+        try {
+          const resp = await fetch(openAiEndpoint, {
+            method: 'POST',
+            signal: controller.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${openAiKey}`,
+              'HTTP-Referer': 'https://rawafid-energy.local',
+              'X-Title': process.env.APP_COMPANY?.trim() || 'Al Rawafid Energy',
+            },
+            body: JSON.stringify({
+              model: openAiModel,
+              response_format: { type: 'json_object' },
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'Reply ONLY with valid JSON matching {"executiveSummary": string, "cashFlowHealthScore": number, "cashFlowAssessment": string, "profitMarginInsights": [{"title": string, "detail": string, "estimatedImpact": string}], "inventoryOptimization": [{"itemOrCategory": string, "action": string, "reason": string}], "sevenDayActionPlan": string[]}. Use Arabic for all text values.',
+                },
+                { role: 'user', content: promptText },
+              ],
+            }),
+          });
+          if (!resp.ok) {
+            throw new Error(`OpenRouter HTTP ${resp.status}`);
+          }
+          const jsonResp = (await resp.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const parsed = extractJsonObject(jsonResp.choices?.[0]?.message?.content || '{}');
+          res.json({
+            ...parsed,
+            modelUsed: openAiModel,
+          });
+          return;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
 
       const ai = getGeminiClient();
       const response = await ai.models.generateContent({
@@ -1342,7 +1413,7 @@ async function startServer() {
         },
       });
 
-      const parsed = JSON.parse(response.text || '{}') as Record<string, unknown>;
+      const parsed = extractJsonObject(response.text || '{}');
       res.json({
         ...parsed,
         modelUsed: 'gemini-4-hydrogen (مجاني)',
@@ -1350,7 +1421,7 @@ async function startServer() {
     } catch (err: any) {
       console.error('AI financial consultant error:', err);
       res.status(500).json({
-        error: err?.message || 'حدث خطأ أثناء تحليل البيانات المالية عبر الذكاء الاصطناعي المجاني.',
+        error: err?.message || 'حدث خطأ أثناء تحليل البيانات المالية عبر الذكاء الاصطناعي.',
       });
     }
   });

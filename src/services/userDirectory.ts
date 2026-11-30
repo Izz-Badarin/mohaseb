@@ -26,13 +26,13 @@ export const INITIAL_MANAGED_USERS: Array<{
 }> = [
   {
     email: 'eng.izzbadarin@gmail.com',
-    fullName: 'Ezzaldeen Badarin',
+    fullName: 'عزالدين بدارين',
     role: 'super_admin',
     status: 'active',
   },
   {
     email: 'hraibat.malek@gmail.com',
-    fullName: 'Malek Hraibat',
+    fullName: 'مالك حريبات',
     role: 'admin',
     status: 'active',
   },

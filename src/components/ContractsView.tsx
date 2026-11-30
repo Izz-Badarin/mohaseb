@@ -1102,7 +1102,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         panelCount:
           state.panelCountOverride !== undefined ? state.panelCountOverride : systemCounts.panelCount,
         selectedWarehouseProducts: state.selectedWarehouseProducts || [],
-        steelMountingCost: state.steelMountingCost ?? 0,
+        steelMountingCost: state.steelMountingCost,
         breakersAccessoriesCost: state.breakersAccessoriesCost ?? 0,
         additionalCosts: state.additionalCosts ?? 0,
         paymentMethod: state.pricingPaymentMethod || 'cash',
@@ -1137,7 +1137,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         panelCount:
           next.panelCountOverride !== undefined ? next.panelCountOverride : systemCounts.panelCount,
         selectedWarehouseProducts: next.selectedWarehouseProducts || [],
-        steelMountingCost: next.steelMountingCost ?? 0,
+        steelMountingCost: next.steelMountingCost,
         breakersAccessoriesCost: next.breakersAccessoriesCost ?? 0,
         additionalCosts: next.additionalCosts ?? 0,
         paymentMethod: next.pricingPaymentMethod || 'cash',
@@ -5086,22 +5086,41 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                               panelCountOverride:
                                 e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0),
                             },
-                            false
+                            state.steelMountingCost === undefined
                           )
                         }
                         className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-sky-300 font-mono font-bold focus:outline-none focus:border-amber-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-300 mb-0.5">
-                        قيمة الحديد والتثبيت ({CONTRACT_CURRENCY_META[state.currency].symbol})
-                      </label>
+                      <div className="flex items-center justify-between gap-1 mb-0.5">
+                        <label className="text-[10px] font-bold text-slate-300">
+                          الحديد والتثبيت ({CONTRACT_CURRENCY_META[state.currency].symbol})
+                        </label>
+                        {state.steelMountingCost !== undefined ? (
+                          <button
+                            type="button"
+                            onClick={() => applySmartPricingUpdate({ steelMountingCost: undefined }, true)}
+                            className="text-[9px] text-amber-400 hover:text-amber-300 font-bold"
+                          >
+                            تلقائي (120/لوح)
+                          </button>
+                        ) : (
+                          <span className="text-[9px] text-sky-400 font-mono">120×{smartPricing.panelCount}</span>
+                        )}
+                      </div>
                       <input
                         type="number"
                         min={0}
-                        value={state.steelMountingCost ?? 0}
+                        value={state.steelMountingCost ?? smartPricing.steelMountingCost}
                         onChange={(e) =>
-                          applySmartPricingUpdate({ steelMountingCost: Math.max(0, Number(e.target.value) || 0) }, true)
+                          applySmartPricingUpdate(
+                            {
+                              steelMountingCost:
+                                e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0),
+                            },
+                            true
+                          )
                         }
                         className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
                       />
@@ -5139,8 +5158,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Payment Method -> Auto Profit */}
-                  <div className="space-y-1.5">
+                  {/* Payment Method -> Auto Profit + Manual Profit Override */}
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between text-[10px] text-slate-300">
                       <span className="font-bold">طريقة الدفع (تحدد الربح الافتراضي تلقائياً):</span>
                       <span className="font-mono text-amber-300">
@@ -5181,6 +5200,50 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                         شيكات (ربح 15,000 ₪)
                       </button>
                     </div>
+
+                    {/* Editable Profit Override */}
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <label className="font-bold text-emerald-300">
+                          تعديل قيمة الربح يدوياً ({CONTRACT_CURRENCY_META[state.currency].symbol}):
+                        </label>
+                        {state.defaultProfitOverride !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => applySmartPricingUpdate({ defaultProfitOverride: undefined }, true)}
+                            className="text-[9px] text-amber-400 hover:text-amber-300 font-bold"
+                          >
+                            استعادة الافتراضي
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        value={
+                          state.defaultProfitOverride ??
+                          Math.round(
+                            convertIlsToContractCurrency(
+                              smartPricing.paymentMethod === 'cheques' ? 15000 : 10000,
+                              state.currency,
+                              settings.ilsPerUsd,
+                              settings.ilsPerJod
+                            )
+                          )
+                        }
+                        onChange={(e) =>
+                          applySmartPricingUpdate(
+                            {
+                              priceMode: 'auto',
+                              defaultProfitOverride:
+                                e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0),
+                            },
+                            true
+                          )
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
                   </div>
 
                   {/* Auto Price vs Manual Price Switch */}
@@ -5209,6 +5272,28 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                         Manual Price (تعديل يدوي)
                       </button>
                     </div>
+                    {smartPricing.priceMode === 'manual' && (
+                      <div className="bg-amber-500/10 border border-amber-500/35 rounded-lg p-2 space-y-1">
+                        <label className="block text-[10px] font-bold text-amber-300">
+                          السعر النهائي اليدوي للعقد ({CONTRACT_CURRENCY_META[state.currency].symbol}):
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={state.contractTotal}
+                          onChange={(e) =>
+                            applySmartPricingUpdate(
+                              {
+                                priceMode: 'manual',
+                                contractTotal: Math.max(0, Number(e.target.value) || 0),
+                              },
+                              false
+                            )
+                          }
+                          className="w-full px-2 py-1.5 rounded-lg border border-amber-500/50 bg-slate-950 text-amber-300 font-mono font-black focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* 11 Required Contract Results Breakdown */}

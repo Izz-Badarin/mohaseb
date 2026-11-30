@@ -15,6 +15,7 @@ import {
 } from '../firebase';
 import {
   getBootstrapRoleForEmail,
+  INITIAL_MANAGED_USERS,
   isPrimarySuperAdminEmail,
   normalizeEmail,
   seedInitialUsersIfNeeded,
@@ -116,7 +117,7 @@ function resolveUserProfileFromDirectory(
     return {
       uid: user.uid,
       email,
-      displayName: dirEntry?.fullName || user.displayName || 'Ezzaldeen Badarin',
+      displayName: dirEntry?.fullName || user.displayName || 'عزالدين بدارين',
       photoURL: user.photoURL || undefined,
       role: 'super_admin',
       status: 'active',
@@ -150,10 +151,11 @@ function resolveUserProfileFromDirectory(
   }
 
   if (bootstrapRole) {
+    const bootstrapSeed = INITIAL_MANAGED_USERS.find((u) => normalizeEmail(u.email) === email);
     return {
       uid: user.uid,
       email,
-      displayName: user.displayName || email,
+      displayName: bootstrapSeed?.fullName || user.displayName || email,
       photoURL: user.photoURL || undefined,
       role: bootstrapRole,
       status: 'active',
