@@ -26,11 +26,13 @@ import { recordFirebaseError, recordFirebaseRead, recordFirebaseWrite } from '..
 export const BOOTSTRAP_ADMIN_EMAIL = 'eng.izzbadarin@gmail.com';
 export const BOOTSTRAP_ADMIN_EMAILS = [
   'eng.izzbadarin@gmail.com',
-  'p8440@ppu.edu.ps',
-  '24040355@arab-board.education',
-  'izzeldden2@gmail.com',
-  'izzeldden225@gmail.com',
+  'hraibat.malek@gmail.com',
+  'emoalb96@gmail.com',
 ];
+export const BOOTSTRAP_ADMIN_NAMES: Record<string, string> = {
+  'eng.izzbadarin@gmail.com': 'م. عز الدين بدارين',
+  'hraibat.malek@gmail.com': 'مالك حريبات',
+};
 export const SHARED_WORKSPACE_ID = 'rawafid-main';
 
 export function isBootstrapAdminEmail(email?: string | null): boolean {
@@ -136,9 +138,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       try {
         const snap = await getDoc(userRef);
+        const presetAdminName = BOOTSTRAP_ADMIN_NAMES[normalizedEmail];
         let effectiveRole: UserRole = isBootstrap ? 'admin' : 'pending';
         let effectiveWorkspace = isBootstrap ? SHARED_WORKSPACE_ID : `ws-${firebaseUser.uid}`;
         let effectiveDisplayName = (
+          presetAdminName ||
           firebaseUser.displayName ||
           firebaseUser.email ||
           'مستخدم'
@@ -151,6 +155,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? SHARED_WORKSPACE_ID
             : invite?.workspaceId || `ws-${firebaseUser.uid}`;
           effectiveDisplayName = (
+            presetAdminName ||
             invite?.displayName ||
             firebaseUser.displayName ||
             firebaseUser.email ||
@@ -175,16 +180,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const existingData = snap.data();
           effectiveRole = 'admin';
           effectiveWorkspace = SHARED_WORKSPACE_ID;
+          const shouldSetPresetName =
+            Boolean(presetAdminName) &&
+            (existingData?.role === 'pending' || !String(existingData?.displayName || '').trim());
           effectiveDisplayName = String(
-            existingData?.displayName || firebaseUser.displayName || firebaseUser.email || 'مدير النظام'
+            (shouldSetPresetName ? presetAdminName : existingData?.displayName) ||
+              presetAdminName ||
+              firebaseUser.displayName ||
+              firebaseUser.email ||
+              'مدير النظام'
           ).slice(0, 120);
           if (
             existingData?.role !== 'admin' ||
-            existingData?.workspaceId !== SHARED_WORKSPACE_ID
+            existingData?.workspaceId !== SHARED_WORKSPACE_ID ||
+            shouldSetPresetName
           ) {
             await updateDoc(userRef, {
               role: 'admin',
               workspaceId: SHARED_WORKSPACE_ID,
+              displayName: effectiveDisplayName,
               updatedAt: serverTimestamp(),
             });
             recordFirebaseWrite(`users/${firebaseUser.uid}`, 'update');
@@ -484,8 +498,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!bootstrap) {
       return { ok: false, details: ['إصلاح عضوية rawafid-main محصور بحساب Bootstrap Admin موثق؛ لم يتم منح دور جديد.'] };
     }
+    const normalizedCurrentEmail = (current.email || '').trim().toLowerCase();
     const targetName = (
       profile?.displayName ||
+      BOOTSTRAP_ADMIN_NAMES[normalizedCurrentEmail] ||
       current.displayName ||
       current.email ||
       'مدير النظام'

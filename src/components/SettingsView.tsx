@@ -3,7 +3,13 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { ErpBackupSnapshot, OfficialCurrencyCode, UserRole } from '../types';
 import { useAppSettings } from '../contexts/SettingsContext';
-import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from '../contexts/AuthContext';
+import {
+  BOOTSTRAP_ADMIN_EMAILS,
+  BOOTSTRAP_ADMIN_NAMES,
+  isBootstrapAdminEmail,
+  SHARED_WORKSPACE_ID,
+  useAuth,
+} from '../contexts/AuthContext';
 import { CURRENCY_META } from '../utils/settings';
 import { THEME_OPTIONS } from './Navbar';
 import { RawafidLogo, OFFICIAL_LOGO_PATH } from './RawafidLogo';
@@ -30,6 +36,7 @@ import {
   Edit3,
   Save,
   Copy,
+  RefreshCw,
 } from 'lucide-react';
 import {
   BUILT_IN_WHATSAPP_TEMPLATES,
@@ -68,7 +75,13 @@ interface SettingsViewProps {
   onMigrateLocalToCloud?: () => Promise<{ uploadedCount: number }>;
   onResetOperationalData?: () => Promise<void>;
   backupSnapshot?: ErpBackupSnapshot;
-  onRestoreBackupSnapshot?: (snapshot: Record<string, any>) => Promise<void>;
+  onRestoreBackupSnapshot?: (
+    snapshot: Record<string, any>,
+    options?: { mode?: 'merge' | 'replace' }
+  ) => Promise<void>;
+  pendingWritesCount?: number;
+  isRetryingPendingWrites?: boolean;
+  onRetryPendingWrites?: () => Promise<{ attempted: number; succeeded: number; failed: number; remaining: number }>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -81,6 +94,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onResetOperationalData,
   backupSnapshot,
   onRestoreBackupSnapshot,
+  pendingWritesCount = 0,
+  isRetryingPendingWrites = false,
+  onRetryPendingWrites,
 }) => {
   const { settings, updateSettings, resetSettings } = useAppSettings();
   const {
@@ -103,6 +119,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isRestoringBackup, setIsRestoringBackup] = useState(false);
+  const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [isEmergencyCheckRunning, setIsEmergencyCheckRunning] = useState(false);
   const [emergencyReport, setEmergencyReport] = useState<string[]>([]);
   const [savingUid, setSavingUid] = useState<string | null>(null);
@@ -354,6 +371,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const selectedMode = restoreMode;
     const reader = new FileReader();
     reader.onload = async (event) => {
       try {
@@ -367,8 +385,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           return;
         }
         setIsRestoringBackup(true);
-        await onRestoreBackupSnapshot(parsed);
-        showNotice('تمت استعادة النسخة الاحتياطية وحفظ جميع السجلات في قاعدة البيانات السحابية بنجاح.');
+        await onRestoreBackupSnapshot(parsed, { mode: selectedMode });
+        showNotice(
+          selectedMode === 'merge'
+            ? 'تم دمج النسخة الاحتياطية مع السحابة بنجاح دون حذف أي زبائن أو عقود أو عمليات حالية.'
+            : 'تمت استعادة النسخة الاحتياطية وحفظ جميع السجلات في قاعدة البيانات السحابية بنجاح.'
+        );
       } catch {
         showNotice('تعذر قراءة أو استعادة ملف النسخة الاحتياطية — تأكد من أنه ملف JSON صالح.');
       } finally {
@@ -768,25 +790,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </h3>
 
           <p className="text-xs text-slate-400 leading-relaxed">
-            احفظ نسخة احتياطية كاملة بصيغة JSON لحالة التطبيق الحالية (المشاريع، العملاء، الموردين، قيود الأستاذ العام، العقود، والمستودع) على جهازك، أو استعد نسخة محفوظة سابقاً.
+            جميع الزبائن والعقود والمشاريع والفواتير تُحفظ مباشرة في قاعدة البيانات السحابية (<span className="font-mono text-emerald-300">rawafid-main</span>) ولا تُحذف عند رفع تحديث جديد أو إعادة نشر الموقع. يُنصح بتنزيل نسخة أمان JSON قبل أي تحديث كبير.
           </p>
 
+          <div
+            className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+              pendingWritesCount > 0
+                ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>
+                {pendingWritesCount > 0
+                  ? `يوجد ${pendingWritesCount} عملية معلقة بانتظار الرفع إلى السحابة — اضغط مزامنة قبل تحديث الموقع.`
+                  : 'جميع العمليات والزبائن والعقود محفوظة ومزامنة سحابياً — إعادة النشر لن تحذف شيئاً.'}
+              </span>
+            </div>
+            {pendingWritesCount > 0 && onRetryPendingWrites && (
+              <button
+                type="button"
+                disabled={isRetryingPendingWrites}
+                onClick={async () => {
+                  const res = await onRetryPendingWrites();
+                  if (res.remaining === 0) {
+                    showNotice(`تمت مزامنة ${res.succeeded} عملية بنجاح إلى السحابة.`);
+                  } else {
+                    showNotice(`نجحت ${res.succeeded} عملية وبقيت ${res.remaining} عمليات معلقة.`);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5"
+              >
+                {isRetryingPendingWrites ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                مزامنة المعلق الآن
+              </button>
+            )}
+          </div>
+
           {backupSnapshot && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+              <div className="text-center">
+                <span className="text-slate-400 block">العملاء</span>
+                <span className="font-mono font-bold text-emerald-400">{backupSnapshot.clients.length}</span>
+              </div>
+              <div className="text-center">
+                <span className="text-slate-400 block">العقود</span>
+                <span className="font-mono font-bold text-sky-400">{backupSnapshot.savedContracts.length}</span>
+              </div>
               <div className="text-center">
                 <span className="text-slate-400 block">المشاريع</span>
                 <span className="font-mono font-bold text-white">{backupSnapshot.projects.length}</span>
               </div>
               <div className="text-center">
-                <span className="text-slate-400 block">العملاء</span>
-                <span className="font-mono font-bold text-white">{backupSnapshot.clients.length}</span>
+                <span className="text-slate-400 block">الفواتير</span>
+                <span className="font-mono font-bold text-white">{backupSnapshot.invoices.length}</span>
               </div>
               <div className="text-center">
-                <span className="text-slate-400 block">الموردون</span>
-                <span className="font-mono font-bold text-white">{backupSnapshot.suppliers.length}</span>
-              </div>
-              <div className="text-center">
-                <span className="text-slate-400 block">القيود المحاسبية</span>
+                <span className="text-slate-400 block">القيود</span>
                 <span className="font-mono font-bold text-amber-400">{backupSnapshot.ledgerEntries.length}</span>
               </div>
             </div>
@@ -796,19 +857,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={handleBackup}
-              className="p-3.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-amber-400 font-bold flex items-center justify-center gap-2 transition"
+              className="sm:col-span-2 p-3.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-amber-400 font-bold flex items-center justify-center gap-2 transition"
             >
               <Download className="w-4 h-4" />
-              النسخ الاحتياطي للبيانات (Backup Data JSON)
+              تنزيل نسخة أمان سحابية كاملة قبل التحديث (Backup JSON)
             </button>
 
             <button
               type="button"
-              onClick={() => restoreInputRef.current?.click()}
-              className="p-3.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-emerald-400 font-bold flex items-center justify-center gap-2 transition"
+              disabled={isRestoringBackup}
+              onClick={() => {
+                setRestoreMode('merge');
+                restoreInputRef.current?.click();
+              }}
+              className="p-3.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
             >
               <Upload className="w-4 h-4" />
-              استعادة نسخة احتياطية
+              استعادة ودمج ذكي (يحفظ العمليات الحالية)
+            </button>
+
+            <button
+              type="button"
+              disabled={isRestoringBackup}
+              onClick={() => {
+                setRestoreMode('replace');
+                restoreInputRef.current?.click();
+              }}
+              className="p-3.5 rounded-xl bg-slate-950/70 hover:bg-slate-800 border border-slate-700 text-sky-300 font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
+            >
+              <Upload className="w-4 h-4" />
+              استعادة واستبدال كامل من ملف
             </button>
             <input
               ref={restoreInputRef}
@@ -1219,6 +1297,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span className="text-[11px] text-slate-400">
                       يمكنك تعديل اسم أي عضو مباشرة أو منح الصلاحية بالبريد الإلكتروني أو من الجدول بعد تسجيل الدخول
                     </span>
+                  </div>
+
+                  {/* Pre-authorized System Admins */}
+                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3.5 space-y-2">
+                    <div className="text-[11px] font-bold text-amber-300">
+                      حسابات مدراء النظام المفعّلة تلقائياً (مدير النظام - Admin):
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {BOOTSTRAP_ADMIN_EMAILS.map((adminEmail) => {
+                        const signedInMember = teamUsers.find(
+                          (m) => m.email.trim().toLowerCase() === adminEmail
+                        );
+                        const label =
+                          signedInMember?.displayName ||
+                          BOOTSTRAP_ADMIN_NAMES[adminEmail] ||
+                          adminEmail;
+                        return (
+                          <div
+                            key={adminEmail}
+                            className="flex items-center gap-2 bg-slate-950/80 border border-amber-500/30 rounded-lg px-2.5 py-1.5 text-[11px]"
+                          >
+                            <span className="font-bold text-white">{label}</span>
+                            <span className="font-mono text-slate-400" dir="ltr">{adminEmail}</span>
+                            <span className="text-emerald-400 font-bold">
+                              {signedInMember ? 'مدير النظام (متصل)' : 'مدير النظام (تلقائي عند الدخول)'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   {/* Pre-authorize / Grant permission by Google Email */}

@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -241,6 +242,19 @@ function sanitizeEntityForRules(
   if (Array.isArray(out.components)) out.components = out.components.slice(0, 30);
   if (Array.isArray(out.suppliers)) out.suppliers = out.suppliers.slice(0, 20);
   if (Array.isArray(out.selectedItems)) out.selectedItems = out.selectedItems.slice(0, 100);
+
+  if (collectionName === 'savedContracts') {
+    const rawState = out.state && typeof out.state === 'object' ? { ...out.state } : {};
+    const num =
+      typeof rawState.contractNumber === 'string' && rawState.contractNumber.trim().length > 0
+        ? rawState.contractNumber.trim().slice(0, 80)
+        : `RW-${id.slice(-8)}`;
+    rawState.contractNumber = num;
+    if (Array.isArray(rawState.selectedItems)) {
+      rawState.selectedItems = rawState.selectedItems.slice(0, 100);
+    }
+    out.state = rawState;
+  }
 
   return out;
 }
@@ -631,11 +645,23 @@ export async function checkWorkspaceInitialized(workspaceId: string): Promise<bo
 }
 
 export async function checkWorkspaceHasData(workspaceId: string): Promise<boolean> {
+  const coreCollections: ErpCollectionName[] = [
+    'products',
+    'clients',
+    'savedContracts',
+    'projects',
+    'invoices',
+  ];
   try {
-    const q = query(collection(db, 'products'), where('workspaceId', '==', workspaceId));
-    const snap = await getDocs(q);
-    recordFirebaseRead('products');
-    return !snap.empty;
+    const results = await Promise.all(
+      coreCollections.map(async (colName) => {
+        const q = query(collection(db, colName), where('workspaceId', '==', workspaceId), limit(1));
+        const snap = await getDocs(q);
+        recordFirebaseRead(colName);
+        return !snap.empty;
+      })
+    );
+    return results.some(Boolean);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'products');
   }

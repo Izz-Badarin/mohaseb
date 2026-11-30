@@ -85,7 +85,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
-import { useAuth } from '../contexts/AuthContext';
+import { isBootstrapAdminEmail, useAuth } from '../contexts/AuthContext';
 import { buildWhatsAppUrl, normalizeWhatsAppPhone } from '../utils/whatsapp';
 import { exportA4PagesToPdf } from '../utils/pdfExport';
 import { ContractWhatsAppShareModal } from './ContractWhatsAppShareModal';
@@ -614,25 +614,64 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
   };
 
+  const pendingAutoSaveRef = useRef<{ id: string; state: ContractState } | null>(null);
+  const persistContractRecordRef = useRef(persistContractRecord);
+  persistContractRecordRef.current = persistContractRecord;
+
+  const flushPendingContractSave = () => {
+    if (cloudSyncDebounceRef.current) {
+      window.clearTimeout(cloudSyncDebounceRef.current);
+      cloudSyncDebounceRef.current = null;
+    }
+    const pending = pendingAutoSaveRef.current;
+    if (pending) {
+      pendingAutoSaveRef.current = null;
+      persistContractRecordRef.current({
+        id: pending.id,
+        updatedAt: new Date().toISOString(),
+        state: pending.state,
+      });
+    }
+  };
+
   // Auto-save edits of the active contract to Firestore (via App.tsx) with debounce
   useEffect(() => {
     if (!hasUserEditedRef.current) return;
+    pendingAutoSaveRef.current = { id: activeContractId, state };
     if (cloudSyncDebounceRef.current) {
       window.clearTimeout(cloudSyncDebounceRef.current);
     }
     cloudSyncDebounceRef.current = window.setTimeout(() => {
-      persistContractRecord({
-        id: activeContractId,
-        updatedAt: new Date().toISOString(),
-        state,
-      });
+      cloudSyncDebounceRef.current = null;
+      const pending = pendingAutoSaveRef.current;
+      pendingAutoSaveRef.current = null;
+      if (pending) {
+        persistContractRecordRef.current({
+          id: pending.id,
+          updatedAt: new Date().toISOString(),
+          state: pending.state,
+        });
+      }
     }, 650);
     return () => {
       if (cloudSyncDebounceRef.current) {
         window.clearTimeout(cloudSyncDebounceRef.current);
+        cloudSyncDebounceRef.current = null;
       }
     };
   }, [state, activeContractId]);
+
+  // Flush any pending unsaved contract edit if user switches tabs or closes the browser
+  useEffect(() => {
+    const onPageHide = () => flushPendingContractSave();
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+      flushPendingContractSave();
+    };
+  }, []);
 
   // Keep quickSupId synced with selected quickEqId
   useEffect(() => {
@@ -650,7 +689,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const canSyncCloud = Boolean(
     isCloudActive &&
       profile?.workspaceId &&
-      (profile.role !== 'pending' || profile.workspaceId === `ws-${profile.uid}`)
+      (isBootstrapAdminEmail(profile.email) ||
+        profile.role !== 'pending' ||
+        profile.workspaceId === `ws-${profile.uid}`)
   );
 
   const findLinkedProduct = (eq: ContractEquipmentItem): Product | undefined => {

@@ -25,7 +25,7 @@ service cloud.firestore {
     function isBootstrapAdmin() {
       return isVerified() &&
         request.auth.token.email is string &&
-        request.auth.token.email.lower() in ['eng.izzbadarin@gmail.com', 'p8440@ppu.edu.ps', '24040355@arab-board.education', 'izzeldden2@gmail.com', 'izzeldden225@gmail.com'];
+        request.auth.token.email.lower() in ['eng.izzbadarin@gmail.com', 'hraibat.malek@gmail.com', 'emoalb96@gmail.com'];
     }
 
     function memberPath(wsId, uid) {
@@ -500,7 +500,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'updatedAtIso', 'state', 'createdAt', 'updatedAt']) &&
         isOptionalStr(data, 'updatedAtIso', 64) &&
         data.state is map &&
-        data.state.keys().size() <= 60 &&
+        data.state.keys().size() <= 80 &&
         ('contractNumber' in data.state) &&
         isValidStr(data.state.contractNumber, 1, 80) &&
         (!('selectedItems' in data.state) || (data.state.selectedItems is list && data.state.selectedItems.size() <= 100));

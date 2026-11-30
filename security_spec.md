@@ -1,7 +1,7 @@
 # Firestore Security Specification — Al-Rawafid Solar ERP
 
 ## 1. Access Control Model & Roles
-- **Bootstrapped Admins**: `eng.izzbadarin@gmail.com`, `izzeldden2@gmail.com`, and `p8440@ppu.edu.ps` (verified Google Auth) have `admin` role in workspace `rawafid-main`.
+- **Bootstrapped Admins**: `eng.izzbadarin@gmail.com`, `hraibat.malek@gmail.com` (مالك حريبات), and `emoalb96@gmail.com` (verified Google Auth) have `admin` role in workspace `rawafid-main`.
 - **Workspace Roles**:
   - `admin`: Full read/write/delete across workspace collections and `/users/{uid}` role/workspace assignment.
   - `partner`: Read/write operational and financial workspace records; read own profile.

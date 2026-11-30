@@ -55,6 +55,7 @@ import {
 import {
   AlertTriangle,
   Loader2,
+  RefreshCw,
   X,
 } from 'lucide-react';
 import { RawafidLogo } from './components/RawafidLogo';
@@ -75,12 +76,6 @@ import { SettingsView } from './components/SettingsView';
 import { QuickActionsMenu } from './components/QuickActionsMenu';
 import { PublicShowcaseLanding } from './components/PublicShowcaseLanding';
 import { PublicSiteAdminView } from './components/PublicSiteAdminView';
-import {
-  DEFAULT_SMART_CALC_STATE,
-  SmartEnergyCenter,
-  type SmartCalculatorState,
-  type SmartCenterPanelTab,
-} from './components/public/SmartEnergyCenter';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
 import { isBootstrapAdminEmail, SHARED_WORKSPACE_ID, useAuth } from './contexts/AuthContext';
 import {
@@ -94,10 +89,15 @@ import {
   deleteErpDoc,
   formatFirestoreErrorAr,
   pushCollectionDataset,
+  retryPendingFirestoreWrites,
   saveWorkspaceSettings,
   subscribeWorkspaceCollection,
   upsertErpDoc,
 } from './services/firestoreErp';
+import {
+  listPendingFirestoreWrites,
+  PENDING_FIRESTORE_WRITES_EVENT,
+} from './services/pendingFirestoreWrites';
 import {
   buildPublicShowcaseSnapshot,
   publishPublicShowcase,
@@ -105,8 +105,6 @@ import {
 import { getCategoryFallbackImage } from './utils/productThumbnails';
 import { isSvgFallbackImage } from './utils/imageCompress';
 import { DEFAULT_APP_SETTINGS } from './utils/settings';
-import type { EnergyConsultantResponse } from './utils/solarKnowledgeEngine';
-import { buildWhatsAppUrl } from './utils/whatsapp';
 
 function findMatchingClient(list: Client[], clientId?: string, clientName?: string): Client | undefined {
   if (clientId) {
@@ -250,6 +248,8 @@ function AppContent() {
   const seededWorkspaceRef = useRef<string | null>(null);
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [isCloudHydrating, setIsCloudHydrating] = useState(false);
+  const [pendingWritesCount, setPendingWritesCount] = useState(0);
+  const [isRetryingPendingWrites, setIsRetryingPendingWrites] = useState(false);
   const uidSuffix = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [contractsSubTab, setContractsSubTab] = useState<ContractsSubTab>('editor');
@@ -259,16 +259,6 @@ function AppContent() {
   const [reportsSubTab, setReportsSubTab] = useState<ReportsSubTab>('reports');
   const [inventoryOnlyLowStock, setInventoryOnlyLowStock] = useState(false);
   const [navNonce, setNavNonce] = useState(0);
-
-  // Global Smart Energy Center state (accessible across all ERP pages)
-  const [smartCenterOpen, setSmartCenterOpen] = useState(false);
-  const [smartCenterTab, setSmartCenterTab] = useState<SmartCenterPanelTab>('calculator');
-  const [smartCalcState, setSmartCalcState] = useState<SmartCalculatorState>(
-    DEFAULT_SMART_CALC_STATE
-  );
-  const [smartConsultationResult, setSmartConsultationResult] =
-    useState<EnergyConsultantResponse | null>(null);
-  const [smartQuestionText, setSmartQuestionText] = useState('');
 
   const navigateToTab = (tab: ActiveTab | 'inventory-low-stock') => {
     setNavNonce((n) => n + 1);
@@ -631,7 +621,43 @@ function AppContent() {
     return { uploadedCount };
   };
 
-  const handleRestoreBackupSnapshot = async (snapshot: Record<string, any>): Promise<void> => {
+  const refreshPendingWritesCount = async (targetUid?: string) => {
+    const uid = targetUid || profile?.uid;
+    if (!uid) {
+      setPendingWritesCount(0);
+      return;
+    }
+    try {
+      const pending = await listPendingFirestoreWrites(uid);
+      setPendingWritesCount(pending.length);
+    } catch {
+      // Ignore IndexedDB unavailability
+    }
+  };
+
+  const handleRetryPendingWrites = async () => {
+    if (!canSyncCloud || !profile?.uid) {
+      return { attempted: 0, succeeded: 0, failed: 0, remaining: 0 };
+    }
+    setIsRetryingPendingWrites(true);
+    try {
+      const result = await retryPendingFirestoreWrites(profile.uid);
+      setPendingWritesCount(result.remaining);
+      if (result.remaining === 0) {
+        setCloudSyncError(null);
+      }
+      return result;
+    } finally {
+      setIsRetryingPendingWrites(false);
+    }
+  };
+
+  const handleRestoreBackupSnapshot = async (
+    snapshot: Record<string, any>,
+    options?: { mode?: 'merge' | 'replace' }
+  ): Promise<void> => {
+    const mode = options?.mode ?? 'merge';
+
     const parseSnapField = <T,>(directKey: string, legacyKey: string): T | null => {
       if (Array.isArray(snapshot[directKey])) return snapshot[directKey] as T;
       const legacyContainer =
@@ -644,55 +670,116 @@ function AppContent() {
       return null;
     };
 
-    const nextProjects = parseSnapField<Project[]>('projects', 'rawafid_projects');
-    const nextClients = parseSnapField<Client[]>('clients', 'rawafid_clients');
-    const nextSuppliers = parseSnapField<Supplier[]>('suppliers', 'rawafid_suppliers');
-    const nextJournals = parseSnapField<JournalEntry[]>('ledgerEntries', 'rawafid_journal');
-    const nextProducts = parseSnapField<Product[]>('products', 'rawafid_products');
-    const nextInvoices = parseSnapField<Invoice[]>('invoices', 'rawafid_invoices');
-    const nextDailySales = parseSnapField<DailySale[]>('dailySales', 'rawafid_daily_sales');
-    const nextExpenses = parseSnapField<ExpenseRecord[]>('expenses', 'rawafid_expenses');
-    const nextChecks = parseSnapField<CheckRecord[]>('checks', 'rawafid_checks');
-    const nextPayrolls = parseSnapField<TechnicianPayroll[]>('payrolls', 'rawafid_payrolls');
-    const nextTickets = parseSnapField<MaintenanceTicket[]>('tickets', 'rawafid_tickets');
-    const nextSolar = parseSnapField<SolarSystemPackage[]>('solarSystems', 'rawafid_solar_systems');
-    const nextCurrencies = parseSnapField<Currency[]>('currencies', 'rawafid_currencies');
-    const nextPartners = parseSnapField<Partner[]>('partners', 'rawafid_partners');
-    const nextMovements = parseSnapField<PartnerMovement[]>('partnerMovements', 'rawafid_partner_movements_v1');
-    const nextContracts = parseSnapField<SavedContract[]>('savedContracts', 'rawafid_saved_contracts_v1');
-    const nextCatalog = parseSnapField<ContractEquipmentItem[]>('contractCatalog', 'rawafid_catalog_v3');
-    const nextAttachments = parseSnapField<ContractAttachment[]>('contractAttachments', 'rawafid_contract_attachments_v1');
-    const nextGoals = parseSnapField<DailyGoal[]>('dailyGoals', 'rawafid_daily_goals_v1');
-    const nextQuotations = parseSnapField<SavedQuotation[]>('quotations', 'rawafid_quotations_v1');
-    const nextTemplates = parseSnapField<ContractWizardTemplate[]>('wizardTemplates', 'rawafid_wizard_templates_v1');
+    const mergeCollections = <T extends Record<string, any>>(
+      currentList: T[],
+      incomingList: T[] | null,
+      keySelector: (item: T) => string = (item) => String(item.id || '')
+    ): { merged: T[] | null; toPush: T[] } => {
+      if (!incomingList) return { merged: null, toPush: [] };
+      if (mode === 'replace') return { merged: incomingList, toPush: incomingList };
+
+      const byKey = new Map<string, T>();
+      currentList.forEach((item) => {
+        const key = keySelector(item);
+        if (key) byKey.set(key, item);
+      });
+
+      const addedOrNewer: T[] = [];
+      const extraWithoutKey: T[] = [];
+
+      incomingList.forEach((item) => {
+        const key = keySelector(item);
+        if (!key) {
+          extraWithoutKey.push(item);
+          addedOrNewer.push(item);
+          return;
+        }
+        const existing = byKey.get(key);
+        if (!existing) {
+          byKey.set(key, item);
+          addedOrNewer.push(item);
+        } else {
+          const existingTs = String(existing.updatedAt || existing.uploadedAt || '');
+          const incomingTs = String(item.updatedAt || item.uploadedAt || '');
+          if (incomingTs && (!existingTs || incomingTs > existingTs)) {
+            byKey.set(key, item);
+            addedOrNewer.push(item);
+          }
+        }
+      });
+
+      return {
+        merged: [...Array.from(byKey.values()), ...extraWithoutKey],
+        toPush: addedOrNewer,
+      };
+    };
+
+    const mProjects = mergeCollections(projects, parseSnapField<Project[]>('projects', 'rawafid_projects'));
+    const mClients = mergeCollections(clients, parseSnapField<Client[]>('clients', 'rawafid_clients'));
+    const mSuppliers = mergeCollections(suppliers, parseSnapField<Supplier[]>('suppliers', 'rawafid_suppliers'));
+    const mJournals = mergeCollections(journalEntries, parseSnapField<JournalEntry[]>('ledgerEntries', 'rawafid_journal'));
+    const mProducts = mergeCollections(products, parseSnapField<Product[]>('products', 'rawafid_products'));
+    const mInvoices = mergeCollections(invoices, parseSnapField<Invoice[]>('invoices', 'rawafid_invoices'));
+    const mDailySales = mergeCollections(dailySales, parseSnapField<DailySale[]>('dailySales', 'rawafid_daily_sales'));
+    const mExpenses = mergeCollections(expenses, parseSnapField<ExpenseRecord[]>('expenses', 'rawafid_expenses'));
+    const mChecks = mergeCollections(checks, parseSnapField<CheckRecord[]>('checks', 'rawafid_checks'));
+    const mPayrolls = mergeCollections(payrolls, parseSnapField<TechnicianPayroll[]>('payrolls', 'rawafid_payrolls'));
+    const mTickets = mergeCollections(tickets, parseSnapField<MaintenanceTicket[]>('tickets', 'rawafid_tickets'));
+    const mSolar = mergeCollections(solarSystems, parseSnapField<SolarSystemPackage[]>('solarSystems', 'rawafid_solar_systems'));
+    const mCurrencies = mergeCollections(
+      currencies,
+      parseSnapField<Currency[]>('currencies', 'rawafid_currencies'),
+      (c) => String(c.code || (c as any).id || '')
+    );
+    const mPartners = mergeCollections(partners, parseSnapField<Partner[]>('partners', 'rawafid_partners'));
+    const mMovements = mergeCollections(partnerMovements, parseSnapField<PartnerMovement[]>('partnerMovements', 'rawafid_partner_movements_v1'));
+    const mContracts = mergeCollections(savedContracts, parseSnapField<SavedContract[]>('savedContracts', 'rawafid_saved_contracts_v1'));
+    const mCatalog = mergeCollections(contractCatalog, parseSnapField<ContractEquipmentItem[]>('contractCatalog', 'rawafid_catalog_v3'));
+    const mAttachments = mergeCollections(contractAttachments, parseSnapField<ContractAttachment[]>('contractAttachments', 'rawafid_contract_attachments_v1'));
+    const mGoals = mergeCollections(dailyGoals, parseSnapField<DailyGoal[]>('dailyGoals', 'rawafid_daily_goals_v1'));
+    const mQuotations = mergeCollections(quotations, parseSnapField<SavedQuotation[]>('quotations', 'rawafid_quotations_v1'));
+    const mTemplates = mergeCollections(wizardTemplates, parseSnapField<ContractWizardTemplate[]>('wizardTemplates', 'rawafid_wizard_templates_v1'));
     const nextDir = parseSnapField<ContractSupplierDirectoryItem[]>('suppliersDirectory', 'rawafid_suppliers_v1');
 
-    if (nextProjects) setProjects(nextProjects);
-    if (nextClients) setClients(nextClients);
-    if (nextSuppliers) setSuppliers(nextSuppliers);
-    if (nextJournals) setJournalEntries(nextJournals);
-    if (nextProducts) setProducts(nextProducts);
-    if (nextInvoices) setInvoices(nextInvoices);
-    if (nextDailySales) setDailySales(nextDailySales);
-    if (nextExpenses) setExpenses(nextExpenses);
-    if (nextChecks) setChecks(nextChecks);
-    if (nextPayrolls) setPayrolls(nextPayrolls);
-    if (nextTickets) setTickets(nextTickets);
-    if (nextSolar) setSolarSystems(nextSolar);
-    if (nextCurrencies) setCurrencies(nextCurrencies);
-    if (nextPartners) setPartners(nextPartners);
-    if (nextMovements) setPartnerMovements(nextMovements);
-    if (nextContracts) setSavedContracts(nextContracts);
-    if (nextCatalog) setContractCatalog(nextCatalog);
-    if (nextAttachments) setContractAttachments(nextAttachments);
-    if (nextGoals) setDailyGoals(nextGoals);
-    if (nextQuotations) setQuotations(nextQuotations);
-    if (nextTemplates) setWizardTemplates(nextTemplates);
+    if (mProjects.merged) setProjects(mProjects.merged);
+    if (mClients.merged) setClients(mClients.merged);
+    if (mSuppliers.merged) setSuppliers(mSuppliers.merged);
+    if (mJournals.merged) setJournalEntries(mJournals.merged);
+    if (mProducts.merged) setProducts(mProducts.merged);
+    if (mInvoices.merged) setInvoices(mInvoices.merged);
+    if (mDailySales.merged) setDailySales(mDailySales.merged);
+    if (mExpenses.merged) setExpenses(mExpenses.merged);
+    if (mChecks.merged) setChecks(mChecks.merged);
+    if (mPayrolls.merged) setPayrolls(mPayrolls.merged);
+    if (mTickets.merged) setTickets(mTickets.merged);
+    if (mSolar.merged) setSolarSystems(mSolar.merged);
+    if (mCurrencies.merged) setCurrencies(mCurrencies.merged);
+    if (mPartners.merged) setPartners(mPartners.merged);
+    if (mMovements.merged) setPartnerMovements(mMovements.merged);
+    if (mContracts.merged) setSavedContracts(mContracts.merged);
+    if (mCatalog.merged) setContractCatalog(mCatalog.merged);
+    if (mAttachments.merged) setContractAttachments(mAttachments.merged);
+    if (mGoals.merged) setDailyGoals(mGoals.merged);
+    if (mQuotations.merged) setQuotations(mQuotations.merged);
+    if (mTemplates.merged) setWizardTemplates(mTemplates.merged);
 
-    const settingsPatch: Partial<typeof settings> = {
+    const incomingSettingsPatch: Partial<typeof settings> = {
       ...(snapshot.settings && typeof snapshot.settings === 'object' ? snapshot.settings : {}),
       ...(nextDir ? { suppliersDirectory: nextDir } : {}),
     };
+    const settingsPatch: Partial<typeof settings> =
+      mode === 'replace'
+        ? incomingSettingsPatch
+        : {
+            ...incomingSettingsPatch,
+            // In merge mode keep current company branding/settings intact unless missing
+            companyNameAr: settings.companyNameAr || incomingSettingsPatch.companyNameAr,
+            logoDataUrl: settings.logoDataUrl || incomingSettingsPatch.logoDataUrl,
+            suppliersDirectory:
+              settings.suppliersDirectory && settings.suppliersDirectory.length > 0
+                ? settings.suppliersDirectory
+                : incomingSettingsPatch.suppliersDirectory,
+          };
     if (Object.keys(settingsPatch).length > 0) {
       updateSettings(settingsPatch);
     }
@@ -700,33 +787,33 @@ function AppContent() {
     if (canSyncCloud && profile?.workspaceId) {
       const wsId = profile.workspaceId;
       try {
-        if (nextProjects) await pushCollectionDataset('projects', wsId, nextProjects);
-        if (nextClients) await pushCollectionDataset('clients', wsId, nextClients);
-        if (nextSuppliers) await pushCollectionDataset('suppliers', wsId, nextSuppliers);
-        if (nextJournals) await pushCollectionDataset('journalEntries', wsId, nextJournals);
-        if (nextProducts) await pushCollectionDataset('products', wsId, nextProducts);
-        if (nextInvoices) await pushCollectionDataset('invoices', wsId, nextInvoices);
-        if (nextDailySales) await pushCollectionDataset('dailySales', wsId, nextDailySales);
-        if (nextExpenses) await pushCollectionDataset('expenses', wsId, nextExpenses);
-        if (nextChecks) await pushCollectionDataset('checks', wsId, nextChecks);
-        if (nextPayrolls) await pushCollectionDataset('payrolls', wsId, nextPayrolls);
-        if (nextTickets) await pushCollectionDataset('tickets', wsId, nextTickets);
-        if (nextSolar) await pushCollectionDataset('solarSystems', wsId, nextSolar);
-        if (nextCurrencies) {
+        if (mProjects.toPush.length > 0) await pushCollectionDataset('projects', wsId, mProjects.toPush);
+        if (mClients.toPush.length > 0) await pushCollectionDataset('clients', wsId, mClients.toPush);
+        if (mSuppliers.toPush.length > 0) await pushCollectionDataset('suppliers', wsId, mSuppliers.toPush);
+        if (mJournals.toPush.length > 0) await pushCollectionDataset('journalEntries', wsId, mJournals.toPush);
+        if (mProducts.toPush.length > 0) await pushCollectionDataset('products', wsId, mProducts.toPush);
+        if (mInvoices.toPush.length > 0) await pushCollectionDataset('invoices', wsId, mInvoices.toPush);
+        if (mDailySales.toPush.length > 0) await pushCollectionDataset('dailySales', wsId, mDailySales.toPush);
+        if (mExpenses.toPush.length > 0) await pushCollectionDataset('expenses', wsId, mExpenses.toPush);
+        if (mChecks.toPush.length > 0) await pushCollectionDataset('checks', wsId, mChecks.toPush);
+        if (mPayrolls.toPush.length > 0) await pushCollectionDataset('payrolls', wsId, mPayrolls.toPush);
+        if (mTickets.toPush.length > 0) await pushCollectionDataset('tickets', wsId, mTickets.toPush);
+        if (mSolar.toPush.length > 0) await pushCollectionDataset('solarSystems', wsId, mSolar.toPush);
+        if (mCurrencies.toPush.length > 0) {
           await pushCollectionDataset(
             'currencies',
             wsId,
-            nextCurrencies.map((c) => ({ ...c, id: c.code }))
+            mCurrencies.toPush.map((c) => ({ ...c, id: c.code }))
           );
         }
-        if (nextPartners) await pushCollectionDataset('partners', wsId, nextPartners);
-        if (nextMovements) await pushCollectionDataset('partnerMovements', wsId, nextMovements);
-        if (nextContracts) await pushCollectionDataset('savedContracts', wsId, nextContracts);
-        if (nextCatalog) await pushCollectionDataset('contractCatalog', wsId, nextCatalog);
-        if (nextAttachments) await pushCollectionDataset('contractAttachments', wsId, nextAttachments);
-        if (nextGoals) await pushCollectionDataset('dailyGoals', wsId, nextGoals);
-        if (nextQuotations) await pushCollectionDataset('quotations', wsId, nextQuotations);
-        if (nextTemplates) await pushCollectionDataset('wizardTemplates', wsId, nextTemplates);
+        if (mPartners.toPush.length > 0) await pushCollectionDataset('partners', wsId, mPartners.toPush);
+        if (mMovements.toPush.length > 0) await pushCollectionDataset('partnerMovements', wsId, mMovements.toPush);
+        if (mContracts.toPush.length > 0) await pushCollectionDataset('savedContracts', wsId, mContracts.toPush);
+        if (mCatalog.toPush.length > 0) await pushCollectionDataset('contractCatalog', wsId, mCatalog.toPush);
+        if (mAttachments.toPush.length > 0) await pushCollectionDataset('contractAttachments', wsId, mAttachments.toPush);
+        if (mGoals.toPush.length > 0) await pushCollectionDataset('dailyGoals', wsId, mGoals.toPush);
+        if (mQuotations.toPush.length > 0) await pushCollectionDataset('quotations', wsId, mQuotations.toPush);
+        if (mTemplates.toPush.length > 0) await pushCollectionDataset('wizardTemplates', wsId, mTemplates.toPush);
         if (Object.keys(settingsPatch).length > 0) {
           await saveWorkspaceSettings(wsId, { ...settings, ...settingsPatch });
         }
@@ -922,6 +1009,41 @@ function AppContent() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canSyncCloud, profile?.workspaceId, profile?.uid]);
+
+  // Auto-flush any locally queued Firestore writes on sign-in, queue update, or reconnect
+  useEffect(() => {
+    if (!canSyncCloud || !profile?.uid) {
+      setPendingWritesCount(0);
+      return;
+    }
+    const uid = profile.uid;
+    void refreshPendingWritesCount(uid);
+    void retryPendingFirestoreWrites(uid)
+      .then((res) => {
+        setPendingWritesCount(res.remaining);
+      })
+      .catch(() => {});
+
+    const onPendingChanged = () => {
+      void refreshPendingWritesCount(uid);
+    };
+    const onOnline = () => {
+      void retryPendingFirestoreWrites(uid)
+        .then((res) => {
+          setPendingWritesCount(res.remaining);
+          if (res.remaining === 0) setCloudSyncError(null);
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener(PENDING_FIRESTORE_WRITES_EVENT, onPendingChanged);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener(PENDING_FIRESTORE_WRITES_EVENT, onPendingChanged);
+      window.removeEventListener('online', onOnline);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canSyncCloud, profile?.uid]);
 
   // Silent Zero-PII Public Website Projection Sync (any admin dashboard edit auto-updates public site)
   useEffect(() => {
@@ -2557,34 +2679,6 @@ function AppContent() {
     suppliersDirectory,
   };
 
-  const smartEnergySnapshot = useMemo(
-    () =>
-      buildPublicShowcaseSnapshot({
-        workspaceId: profile?.workspaceId || SHARED_WORKSPACE_ID,
-        settings,
-        products,
-        solarSystems,
-        projects,
-      }),
-    [profile?.workspaceId, settings, products, solarSystems, projects]
-  );
-
-  const openSmartCenterWhatsApp = (messageBody: string) => {
-    const primaryPhone =
-      settings.publicSiteConfig?.whatsappNumber?.trim() ||
-      settings.publicSiteConfig?.offices?.[0]?.phone ||
-      settings.managers?.[0]?.phone ||
-      '0599973304';
-    const href = buildWhatsAppUrl(primaryPhone, messageBody);
-    const link = document.createElement('a');
-    link.href = href;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  };
-
   if (!authReady) {
     return (
       <div
@@ -2669,6 +2763,30 @@ function AppContent() {
                 className="text-red-300 hover:text-white shrink-0"
               >
                 <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {pendingWritesCount > 0 && (
+            <div className="no-print max-w-[1440px] mx-auto mb-4 p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  توجد <strong className="font-mono">{pendingWritesCount}</strong> عملية محفوظة محلياً بانتظار المزامنة السحابية الآمنة (لن تُفقد عند تحديث التطبيق).
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={isRetryingPendingWrites}
+                onClick={() => void handleRetryPendingWrites()}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold flex items-center gap-1.5 transition shrink-0"
+              >
+                {isRetryingPendingWrites ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                مزامنة العمليات المعلقة الآن
               </button>
             </div>
           )}
@@ -2908,6 +3026,9 @@ function AppContent() {
                 onResetOperationalData={handleResetOperationalData}
                 backupSnapshot={cloudBackupSnapshot}
                 onRestoreBackupSnapshot={handleRestoreBackupSnapshot}
+                pendingWritesCount={pendingWritesCount}
+                isRetryingPendingWrites={isRetryingPendingWrites}
+                onRetryPendingWrites={handleRetryPendingWrites}
               />
             )}
               </motion.div>
@@ -2929,25 +3050,6 @@ function AppContent() {
         onAddJournalEntry={handleAddJournalEntry}
         onAddPartnerMovement={handleAddPartnerMovement}
         onNavigateTab={navigateToTab}
-      />
-
-      {/* Global Floating Smart Energy Center Button & Modal (All Pages) */}
-      <SmartEnergyCenter
-        snapshot={smartEnergySnapshot}
-        isOpen={smartCenterOpen}
-        onOpen={() => setSmartCenterOpen(true)}
-        onClose={() => setSmartCenterOpen(false)}
-        calcState={smartCalcState}
-        onChangeCalcState={setSmartCalcState}
-        activeTab={smartCenterTab}
-        onChangeTab={setSmartCenterTab}
-        consultationResult={smartConsultationResult}
-        onChangeConsultationResult={setSmartConsultationResult}
-        questionText={smartQuestionText}
-        onChangeQuestionText={setSmartQuestionText}
-        onSendWhatsApp={openSmartCenterWhatsApp}
-        onJumpToCatalog={() => navigateToTab('inventory')}
-        launcherPosition="left"
       />
     </div>
   );

@@ -29,10 +29,8 @@ const DEFAULT_INQUIRY_RECIPIENTS = [
 
 const BOOTSTRAP_ADMIN_EMAILS = new Set([
   'eng.izzbadarin@gmail.com',
-  '24040355@arab-board.education',
-  'p8440@ppu.edu.ps',
-  'izzeldden2@gmail.com',
-  'izzeldden225@gmail.com',
+  'hraibat.malek@gmail.com',
+  'emoalb96@gmail.com',
 ]);
 
 const PUBLIC_OFFICE_DEPT_LABELS = [
