@@ -2858,6 +2858,8 @@ function AppContent() {
                         partners={partners}
                         partnerMovements={partnerMovements}
                         journalEntries={journalEntries}
+                        products={products}
+                        checks={checks}
                         currencies={currencies}
                         onAddPartner={handleAddPartner}
                         onUpdatePartner={handleUpdatePartner}

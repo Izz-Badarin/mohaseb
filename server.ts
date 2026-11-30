@@ -729,6 +729,36 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
     siteConfig = {
       ...restSite,
       heroImageUrl: sanitizeImageUrlServer(restSite.heroImageUrl, 140000) || '',
+      heroSlides: Array.isArray(restSite.heroSlides)
+        ? restSite.heroSlides.slice(0, 6).map((sl: any, idx: number) => ({
+            id: String(sl?.id || `slide-${idx + 1}`).slice(0, 40),
+            badge: typeof sl?.badge === 'string' ? sl.badge.slice(0, 80) : '',
+            title: typeof sl?.title === 'string' ? sl.title.slice(0, 200) : '',
+            subtitle: typeof sl?.subtitle === 'string' ? sl.subtitle.slice(0, 450) : '',
+            caption: typeof sl?.caption === 'string' ? sl.caption.slice(0, 140) : '',
+            imageUrl: sanitizeImageUrlServer(sl?.imageUrl, 90000) || '',
+            ctaLabel: typeof sl?.ctaLabel === 'string' ? sl.ctaLabel.slice(0, 60) : '',
+            targetSection: typeof sl?.targetSection === 'string' ? sl.targetSection.slice(0, 32) : 'contact',
+          }))
+        : [],
+      customSections: Array.isArray(restSite.customSections)
+        ? restSite.customSections.slice(0, 8).map((sec: any, idx: number) => ({
+            id: String(sec?.id || `csec-${idx + 1}`).slice(0, 40),
+            tag: typeof sec?.tag === 'string' ? sec.tag.slice(0, 80) : '',
+            title: typeof sec?.title === 'string' ? sec.title.slice(0, 200) : '',
+            body: typeof sec?.body === 'string' ? sec.body.slice(0, 1200) : '',
+            imageUrl: sanitizeImageUrlServer(sec?.imageUrl, 90000) || '',
+            ctaLabel: typeof sec?.ctaLabel === 'string' ? sec.ctaLabel.slice(0, 60) : '',
+            targetSection: typeof sec?.targetSection === 'string' ? sec.targetSection.slice(0, 32) : 'contact',
+            placement:
+              sec?.placement === 'after_services' || sec?.placement === 'before_contact'
+                ? sec.placement
+                : 'home',
+          }))
+        : [],
+      hiddenSectionIds: Array.isArray(restSite.hiddenSectionIds)
+        ? restSite.hiddenSectionIds.slice(0, 30).map((id: unknown) => String(id || '').slice(0, 40))
+        : [],
       whatsappNumber:
         typeof restSite.whatsappNumber === 'string'
           ? restSite.whatsappNumber.trim().slice(0, 32)
@@ -1185,6 +1215,142 @@ async function startServer() {
           fallback.result.language === 'ar'
             ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
             : 'Analyzed directly via Al-Rawafid catalog & engineering knowledge base.',
+      });
+    }
+  });
+
+  app.post('/api/ai/financial-consultant', async (req: Request, res: Response) => {
+    try {
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        res.status(503).json({
+          error:
+            'خدمة الذكاء الاصطناعي المجانية غير مفعّلة حالياً على الخادم (مفتاح GEMINI_API_KEY غير مهيأ). يرجى تفعيل المفتاح لإتمام التحليل المالي الحقيقي.',
+        });
+        return;
+      }
+
+      const ip = getClientIp(req);
+      const rate = checkConsultantRateLimit(ip);
+      if (!rate.allowed) {
+        res.status(429).json({ error: rate.reason || 'يرجى الانتظار لحظة ثم المحاولة مجدداً.' });
+        return;
+      }
+
+      const focusArea = ['all', 'margins_cashflow', 'inventory'].includes(req.body?.focusArea)
+        ? String(req.body.focusArea)
+        : 'all';
+      const currency = typeof req.body?.currency === 'string' ? req.body.currency : 'ILS';
+      const metrics = req.body?.metrics && typeof req.body.metrics === 'object' ? req.body.metrics : {};
+      const expenseByCategory =
+        req.body?.expenseByCategory && typeof req.body.expenseByCategory === 'object'
+          ? req.body.expenseByCategory
+          : {};
+      const lowStockItems = Array.isArray(req.body?.lowStockItems)
+        ? req.body.lowStockItems.slice(0, 15)
+        : [];
+      const highValueStock = Array.isArray(req.body?.highValueStock)
+        ? req.body.highValueStock.slice(0, 12)
+        : [];
+      const recentJournal = Array.isArray(req.body?.recentJournal)
+        ? req.body.recentJournal.slice(0, 35)
+        : [];
+
+      const focusLabel =
+        focusArea === 'margins_cashflow'
+          ? 'رفع هوامش الربح وضبط التدفق النقدي والشيكات'
+          : focusArea === 'inventory'
+          ? 'تحسين مستويات المخزون وتقليل رأس المال الراكد'
+          : 'تحليل مالي ومخزني متكامل (الهوامش + السيولة + المخزون + قيود اليومية)';
+
+      const promptText = [
+        'أنت مستشار مالي ومحاسبي خبير لشركة طاقة شمسية وكهروميكانيكية ("الروافد لحلول الطاقة البديلة").',
+        `مهمتك: تحليل البيانات المالية الحقيقية التالية باللغة العربية الواضحة والعملية، مع التركيز على: ${focusLabel}.`,
+        `العملة الأساسية للتقارير: ${currency} (مبالغ النظام مخزنة بالشيكل ILS).`,
+        'المؤشرات المالية الإجمالية:',
+        JSON.stringify(metrics),
+        'توزيع المصاريف حسب الفئة:',
+        JSON.stringify(expenseByCategory),
+        'أصناف منخفضة المخزون أو قاربت على النفاد:',
+        JSON.stringify(lowStockItems),
+        'أعلى الأصناف استهلاكاً لرأس المال بالمخزون (مع نسبة الربح):',
+        JSON.stringify(highValueStock),
+        'أحدث قيود اليومية:',
+        JSON.stringify(recentJournal),
+        'قدّم أرقاماً ونسباً واقعية مستندة فقط إلى البيانات أعلاه، وقدم توصيات عملية قابلة للتنفيذ الفوري لتحسين هامش الربح والسيولة وضبط المخزون.',
+      ].join('\n');
+
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: promptText,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              executiveSummary: {
+                type: Type.STRING,
+                description: 'ملخص تنفيذي موجز ودقيق عن الوضع المالي والتدفق النقدي الحالي بالعربية (2-3 جمل).',
+              },
+              cashFlowHealthScore: {
+                type: Type.NUMBER,
+                description: 'درجة من 0 إلى 100 تعكس قوة التدفق النقدي وتوازن السيولة والمخزون.',
+              },
+              cashFlowAssessment: {
+                type: Type.STRING,
+                description: 'قراءة تحليلية للتدفق النقدي والمصاريف والذمم والشيكات المعلقة بالعربية.',
+              },
+              profitMarginInsights: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    detail: { type: Type.STRING },
+                    estimatedImpact: { type: Type.STRING },
+                  },
+                  required: ['title', 'detail', 'estimatedImpact'],
+                },
+              },
+              inventoryOptimization: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    itemOrCategory: { type: Type.STRING },
+                    action: { type: Type.STRING },
+                    reason: { type: Type.STRING },
+                  },
+                  required: ['itemOrCategory', 'action', 'reason'],
+                },
+              },
+              sevenDayActionPlan: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: [
+              'executiveSummary',
+              'cashFlowHealthScore',
+              'cashFlowAssessment',
+              'profitMarginInsights',
+              'inventoryOptimization',
+              'sevenDayActionPlan',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{}') as Record<string, unknown>;
+      res.json({
+        ...parsed,
+        modelUsed: 'gemini-4-hydrogen (مجاني)',
+      });
+    } catch (err: any) {
+      console.error('AI financial consultant error:', err);
+      res.status(500).json({
+        error: err?.message || 'حدث خطأ أثناء تحليل البيانات المالية عبر الذكاء الاصطناعي المجاني.',
       });
     }
   });

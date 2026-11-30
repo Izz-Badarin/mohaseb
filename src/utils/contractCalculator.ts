@@ -5,7 +5,9 @@ import {
   ContractEquipmentSupplier,
   ContractMountingSurface,
   ContractSelectedItem,
+  ContractSmartPricingResult,
   ContractType,
+  ContractWarehouseProductLine,
 } from '../types';
 
 export const MOUNTING_SURFACE_META: Record<
@@ -697,3 +699,85 @@ export const estimateSolarProduction = (
   );
   return { dailyKwh, monthlyKwh, annualKwh, monthlySavings };
 };
+
+export const computeSmartContractPricing = (params: {
+  panelCount: number;
+  selectedWarehouseProducts?: ContractWarehouseProductLine[];
+  steelMountingCost?: number;
+  breakersAccessoriesCost?: number;
+  additionalCosts?: number;
+  paymentMethod?: 'cash' | 'cheques';
+  priceMode?: 'auto' | 'manual';
+  manualFinalPrice?: number;
+  defaultProfitOverride?: number;
+  currency?: ContractCurrencyCode;
+  ilsPerUsd?: number;
+  ilsPerJod?: number;
+}): ContractSmartPricingResult => {
+  const {
+    panelCount,
+    selectedWarehouseProducts = [],
+    steelMountingCost = 0,
+    breakersAccessoriesCost = 0,
+    additionalCosts = 0,
+    paymentMethod = 'cash',
+    priceMode = 'auto',
+    manualFinalPrice = 0,
+    defaultProfitOverride,
+    currency = 'ILS',
+    ilsPerUsd = 3.65,
+    ilsPerJod = 5.15,
+  } = params;
+
+  const safePanels = Math.max(0, Math.round(Number(panelCount) || 0));
+  const materialsCost = selectedWarehouseProducts.reduce(
+    (sum, item) => sum + Math.max(0, Number(item.qty) || 0) * Math.max(0, Number(item.unitSellingPrice) || 0),
+    0
+  );
+  const materialsPurchaseCost = selectedWarehouseProducts.reduce(
+    (sum, item) => sum + Math.max(0, Number(item.qty) || 0) * Math.max(0, Number(item.unitCostPrice) || 0),
+    0
+  );
+  const safeSteel = Math.max(0, Number(steelMountingCost) || 0);
+  const safeBreakers = Math.max(0, Number(breakersAccessoriesCost) || 0);
+  const safeAdditional = Math.max(0, Number(additionalCosts) || 0);
+
+  const totalCost = Number((materialsCost + safeSteel + safeBreakers + safeAdditional).toFixed(2));
+
+  const baseIlsProfit = paymentMethod === 'cheques' ? 15000 : 10000;
+  const convertedDefaultProfit = Math.round(
+    convertIlsToContractCurrency(baseIlsProfit, currency, ilsPerUsd, ilsPerJod)
+  );
+  const configuredProfit =
+    defaultProfitOverride !== undefined && defaultProfitOverride >= 0
+      ? Number(defaultProfitOverride)
+      : convertedDefaultProfit;
+
+  const autoCalculatedPrice = Number((totalCost + configuredProfit).toFixed(2));
+  const finalPrice =
+    priceMode === 'manual'
+      ? Math.max(0, Number(manualFinalPrice) || 0)
+      : autoCalculatedPrice;
+
+  const netProfit = Number((finalPrice - totalCost).toFixed(2));
+  const profitMarginPercent =
+    finalPrice > 0 ? Number(((netProfit / finalPrice) * 100).toFixed(1)) : 0;
+
+  return {
+    panelCount: safePanels,
+    materialsCost: Number(materialsCost.toFixed(2)),
+    materialsPurchaseCost: Number(materialsPurchaseCost.toFixed(2)),
+    steelMountingCost: safeSteel,
+    breakersAccessoriesCost: safeBreakers,
+    additionalCosts: safeAdditional,
+    totalCost,
+    profitValue: netProfit,
+    paymentMethod,
+    priceMode,
+    autoCalculatedPrice,
+    finalPrice,
+    profitMarginPercent,
+    netProfit,
+  };
+};
+

@@ -31,6 +31,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { useAppSettings } from '../contexts/SettingsContext';
 import {
   CURATED_PUBLIC_SOLAR_SYSTEMS,
@@ -57,7 +58,9 @@ import {
   PublicAdvantageConfig,
   PublicAgencyConfig,
   PublicCertificationConfig,
+  PublicCustomSectionConfig,
   PublicFaqConfig,
+  PublicHeroSlideConfig,
   PublicInquiryStatus,
   PublicOfficeConfig,
   PublicServiceCardConfig,
@@ -173,6 +176,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
   onUpdateProject,
   onDeleteProject,
 }) => {
+  const { isSuperAdmin } = useAuth();
   const { settings, updateSettings, settingsSyncError, flushSettingsSave } = useAppSettings();
 
   const [subTab, setSubTab] = useState<PublicAdminSubTab>('hero');
@@ -593,19 +597,96 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     patchSiteConfig({ faqs: faqsList.filter((_, i) => i !== idx) });
   };
 
+  // Hero Slider helpers
+  const heroSlidesList: PublicHeroSlideConfig[] = siteConfig.heroSlides || [];
+  const addHeroSlide = () => {
+    if (heroSlidesList.length >= 6) return;
+    patchSiteConfig({
+      heroSlides: [
+        ...heroSlidesList,
+        {
+          id: `slide-${Date.now()}`,
+          badge: 'حلول طاقة متجددة متكاملة',
+          title: siteConfig.heroTitle || 'شركة الروافد لحلول الطاقة البديلة',
+          subtitle: siteConfig.heroSubtitle || 'تصميم وتنفيذ أنظمة الطاقة الشمسية وتخزين الليثيوم للمنازل والمصانع والمزارع.',
+          caption: siteConfig.heroImageCaption || 'محطة طاقة شمسية — الخليل',
+          imageUrl: siteConfig.heroImageUrl || '',
+          ctaLabel: siteConfig.heroPrimaryCta || 'اطلب معاينة وعرض سعر',
+          targetSection: 'contact',
+        },
+      ],
+    });
+  };
+  const updateHeroSlide = (idx: number, patch: Partial<PublicHeroSlideConfig>) => {
+    patchSiteConfig({
+      heroSlides: heroSlidesList.map((sl, i) => (i === idx ? { ...sl, ...patch } : sl)),
+    });
+  };
+  const removeHeroSlide = (idx: number) => {
+    patchSiteConfig({
+      heroSlides: heroSlidesList.filter((_, i) => i !== idx),
+    });
+  };
+
+  // Custom Homepage Sections & Visibility helpers
+  const customSectionsList: PublicCustomSectionConfig[] = siteConfig.customSections || [];
+  const addCustomSection = () => {
+    if (customSectionsList.length >= 8) return;
+    patchSiteConfig({
+      customSections: [
+        ...customSectionsList,
+        {
+          id: `csec-${Date.now()}`,
+          tag: 'قسم مخصص',
+          title: 'عرض أو خدمة إضافية من شركة الروافد',
+          body: 'اكتب هنا تفاصيل العرض أو المشروع أو المعلومة الهندسية التي ترغب بإظهارها في الصفحة الرئيسية.',
+          ctaLabel: 'تواصل معنا',
+          targetSection: 'contact',
+          placement: 'after_services',
+          imageUrl: '',
+        },
+      ],
+    });
+  };
+  const updateCustomSection = (idx: number, patch: Partial<PublicCustomSectionConfig>) => {
+    patchSiteConfig({
+      customSections: customSectionsList.map((sec, i) => (i === idx ? { ...sec, ...patch } : sec)),
+    });
+  };
+  const removeCustomSection = (idx: number) => {
+    patchSiteConfig({
+      customSections: customSectionsList.filter((_, i) => i !== idx),
+    });
+  };
+
+  const hiddenHomepageSections = useMemo(
+    () => new Set(siteConfig.hiddenSectionIds || []),
+    [siteConfig.hiddenSectionIds]
+  );
+  const toggleHomepageSectionVisibility = (secId: string) => {
+    const next = new Set(hiddenHomepageSections);
+    if (next.has(secId)) {
+      next.delete(secId);
+    } else {
+      next.add(secId);
+    }
+    patchSiteConfig({ hiddenSectionIds: Array.from(next) });
+  };
+
   // Managers helpers
   const updateManager = (idx: number, field: 'name' | 'phone', val: string) => {
+    if (!isSuperAdmin) return;
     const next = settings.managers.map((m, i) => (i === idx ? { ...m, [field]: val } : m));
     updateSettings({ managers: next });
   };
 
   const addManager = () => {
-    if (settings.managers.length >= 6) return;
+    if (!isSuperAdmin || settings.managers.length >= 6) return;
     updateSettings({ managers: [...settings.managers, { name: 'مسؤول مبيعات', phone: '059' }] });
   };
 
   const removeManager = (idx: number) => {
-    if (settings.managers.length <= 1) return;
+    if (!isSuperAdmin || settings.managers.length <= 1) return;
     updateSettings({ managers: settings.managers.filter((_, i) => i !== idx) });
   };
 
@@ -1315,18 +1396,350 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
             </div>
           </section>
 
+          {/* Hero Slider Management */}
+          <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-amber-400" />
+                  <span>إدارة السلايدر الرئيسي (Hero Slider)</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  أضف شرائح متعددة لعرض أبرز المشاريع والعروض في أعلى الصفحة الرئيسية، أو اتركه فارغاً لاستخدام الواجهة الفردية أعلاه.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addHeroSlide}
+                disabled={heroSlidesList.length >= 6}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center gap-1.5 transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة شريحة ({heroSlidesList.length}/6)</span>
+              </button>
+            </div>
+
+            {heroSlidesList.length === 0 ? (
+              <div className="bg-slate-950/60 border border-dashed border-slate-800 rounded-xl p-5 text-center text-xs text-slate-400">
+                لا توجد شرائح إضافية مفعّلة حالياً — يعرض الموقع الواجهة الرئيسية الثابتة أعلاه. اضغط «إضافة شريحة» لتفعيل السلايدر التفاعلي.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {heroSlidesList.map((sl, idx) => (
+                  <div
+                    key={sl.id || idx}
+                    className="bg-slate-950/75 border border-slate-800 rounded-2xl p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+                      <span className="text-xs font-black text-amber-400">شريحة رقم 0{idx + 1}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeHeroSlide(idx)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold text-red-400 hover:bg-red-500/15 flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف الشريحة</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+                      <div className="lg:col-span-3 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <input
+                            type="text"
+                            value={sl.badge || ''}
+                            onChange={(e) => updateHeroSlide(idx, { badge: e.target.value })}
+                            placeholder="وسم قصير (مثال: وكلاء Deye & Jinko)"
+                            className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-amber-300 font-bold focus:outline-none focus:border-amber-500"
+                          />
+                          <input
+                            type="text"
+                            value={sl.caption || ''}
+                            onChange={(e) => updateHeroSlide(idx, { caption: e.target.value })}
+                            placeholder="تسمية أسفل الصورة"
+                            className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={sl.title}
+                          onChange={(e) => updateHeroSlide(idx, { title: e.target.value })}
+                          placeholder="عنوان الشريحة الرئيسي"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-white font-bold focus:outline-none focus:border-amber-500"
+                        />
+                        <textarea
+                          rows={2}
+                          value={sl.subtitle}
+                          onChange={(e) => updateHeroSlide(idx, { subtitle: e.target.value })}
+                          placeholder="الوصف المختصر للشريحة"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500 resize-none"
+                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <input
+                            type="text"
+                            value={sl.ctaLabel || ''}
+                            onChange={(e) => updateHeroSlide(idx, { ctaLabel: e.target.value })}
+                            placeholder="نص زر الشريحة (مثال: اطلب معاينة)"
+                            className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+                          />
+                          <select
+                            value={sl.targetSection || 'contact'}
+                            onChange={(e) => updateHeroSlide(idx, { targetSection: e.target.value })}
+                            className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+                          >
+                            <option value="contact">الانتقال إلى: تواصل معنا</option>
+                            <option value="systems">الانتقال إلى: المنظومات</option>
+                            <option value="products">الانتقال إلى: المنتجات</option>
+                            <option value="projects">الانتقال إلى: المشاريع</option>
+                            <option value="services">الانتقال إلى: الخدمات</option>
+                            <option value="calculator">الانتقال إلى: الحاسبة الهندسية</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div className="flex flex-col justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl p-3">
+                        <div className="aspect-[16/10] rounded-lg overflow-hidden bg-slate-950 flex items-center justify-center">
+                          {sl.imageUrl ? (
+                            <img src={sl.imageUrl} alt={sl.title} className="w-full h-full object-cover" />
+                          ) : (
+                            <span className="text-[11px] text-slate-500">الصورة الرئيسية الافتراضية</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <label className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-white flex items-center justify-center gap-1 cursor-pointer">
+                            <Upload className="w-3 h-3 text-amber-400" />
+                            <span>رفع صورة</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) {
+                                  void handleUploadSiteImage(
+                                    file,
+                                    (url) => updateHeroSlide(idx, { imageUrl: url }),
+                                    720,
+                                    75_000
+                                  );
+                                }
+                              }}
+                            />
+                          </label>
+                          {sl.imageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => updateHeroSlide(idx, { imageUrl: '' })}
+                              className="px-2 py-1.5 rounded-lg border border-slate-700 text-[11px] text-slate-300"
+                            >
+                              مسح
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Homepage Sections Visibility & Custom Sections */}
+          <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-amber-400" />
+                  <span>التحكم بأقسام الصفحة الرئيسية والأقسام المخصصة</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  أظهر أو أخفِ أي قسم من الصفحة الرئيسية، أو أضف أقساماً جديدة مخصصة تُنشر فوراً في الموقع.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addCustomSection}
+                disabled={customSectionsList.length >= 8}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة قسم جديد ({customSectionsList.length}/8)</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {[
+                { id: 'services', label: 'قسم الخدمات والحلول' },
+                { id: 'stats', label: 'شريط الأرقام والإنجازات' },
+                { id: 'calculator', label: 'مركز الطاقة الذكي والحاسبة' },
+                { id: 'about', label: 'من نحن والرؤية والرسالة' },
+                { id: 'testimonials', label: 'آراء وثقة العملاء' },
+                { id: 'faqs', label: 'الأسئلة الشائعة' },
+                { id: 'promise', label: 'بطاقة وعدنا لعملائنا' },
+              ].map((sec) => {
+                const isHidden = hiddenHomepageSections.has(sec.id);
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => toggleHomepageSectionVisibility(sec.id)}
+                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition ${
+                      isHidden
+                        ? 'bg-slate-950/60 border-slate-800 text-slate-500'
+                        : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                    }`}
+                  >
+                    <span>{sec.label}</span>
+                    {isHidden ? (
+                      <EyeOff className="w-4 h-4 text-slate-500 shrink-0" />
+                    ) : (
+                      <Eye className="w-4 h-4 text-emerald-400 shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {customSectionsList.length > 0 && (
+              <div className="space-y-3 pt-2 border-t border-slate-800">
+                <div className="text-xs font-black text-amber-400">الأقسام المخصصة المضافة ({customSectionsList.length})</div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {customSectionsList.map((sec, idx) => (
+                    <div
+                      key={sec.id || idx}
+                      className="bg-slate-950/75 border border-slate-800 rounded-xl p-4 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-emerald-300">قسم مخصص 0{idx + 1}</span>
+                        <button
+                          type="button"
+                          onClick={() => removeCustomSection(idx)}
+                          className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/15 flex items-center gap-1 text-xs"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>حذف</span>
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={sec.tag || ''}
+                          onChange={(e) => updateCustomSection(idx, { tag: e.target.value })}
+                          placeholder="الوسم العلوي"
+                          className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-amber-300 focus:outline-none focus:border-amber-500"
+                        />
+                        <select
+                          value={sec.placement || 'after_services'}
+                          onChange={(e) =>
+                            updateCustomSection(idx, {
+                              placement: e.target.value as PublicCustomSectionConfig['placement'],
+                            })
+                          }
+                          className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+                        >
+                          <option value="home">موضع: أعلى الرئيسية</option>
+                          <option value="after_services">موضع: بعد قسم الخدمات</option>
+                          <option value="before_contact">موضع: أسفل الصفحة الرئيسية</option>
+                        </select>
+                      </div>
+                      <input
+                        type="text"
+                        value={sec.title}
+                        onChange={(e) => updateCustomSection(idx, { title: e.target.value })}
+                        placeholder="عنوان القسم المخصص"
+                        className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
+                      />
+                      <textarea
+                        rows={3}
+                        value={sec.body}
+                        onChange={(e) => updateCustomSection(idx, { body: e.target.value })}
+                        placeholder="نص ومحتوى القسم"
+                        className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500 resize-none"
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={sec.ctaLabel || ''}
+                          onChange={(e) => updateCustomSection(idx, { ctaLabel: e.target.value })}
+                          placeholder="نص الزر (اختياري)"
+                          className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+                        />
+                        <select
+                          value={sec.targetSection || 'contact'}
+                          onChange={(e) => updateCustomSection(idx, { targetSection: e.target.value })}
+                          className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
+                        >
+                          <option value="contact">توجيه إلى: تواصل معنا</option>
+                          <option value="systems">توجيه إلى: المنظومات</option>
+                          <option value="products">توجيه إلى: المنتجات</option>
+                          <option value="projects">توجيه إلى: المشاريع</option>
+                          <option value="services">توجيه إلى: الخدمات</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center gap-2 pt-1">
+                        <label className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-white flex items-center gap-1.5 cursor-pointer">
+                          <Upload className="w-3.5 h-3.5 text-amber-400" />
+                          <span>{sec.imageUrl ? 'تغيير صورة القسم' : 'إضافة صورة للقسم'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (file) {
+                                void handleUploadSiteImage(
+                                  file,
+                                  (url) => updateCustomSection(idx, { imageUrl: url }),
+                                  640,
+                                  65_000
+                                );
+                              }
+                            }}
+                          />
+                        </label>
+                        {sec.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => updateCustomSection(idx, { imageUrl: '' })}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-700 text-[11px] text-slate-300"
+                          >
+                            إزالة الصورة
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* Company Identity, Logo & Footer */}
           <section className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-4">
-            <h3 className="text-base font-black text-white border-b border-slate-800 pb-3">
-              هوية الشركة والشعار والتذييل الظاهر في الموقع العام
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <h3 className="text-base font-black text-white">
+                هوية الشركة والشعار والتذييل الظاهر في الموقع العام
+              </h3>
+              {!isSuperAdmin && (
+                <span className="text-[11px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-1 rounded-lg">
+                  تعديل مباشر لهوية الموقع العام
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-bold text-slate-300 mb-1.5">اسم الشركة (عربي)</label>
                 <input
                   type="text"
-                  value={settings.companyNameAr}
-                  onChange={(e) => updateSettings({ companyNameAr: e.target.value })}
+                  value={siteConfig.publicCompanyNameAr ?? settings.companyNameAr}
+                  onChange={(e) =>
+                    isSuperAdmin
+                      ? updateSettings({
+                          companyNameAr: e.target.value,
+                          publicSiteConfig: { ...siteConfig, publicCompanyNameAr: e.target.value },
+                        })
+                      : patchSiteConfig({ publicCompanyNameAr: e.target.value })
+                  }
                   className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
@@ -1334,8 +1747,15 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                 <label className="block text-xs font-bold text-slate-300 mb-1.5">الموقع الجغرافي</label>
                 <input
                   type="text"
-                  value={settings.locationAr}
-                  onChange={(e) => updateSettings({ locationAr: e.target.value })}
+                  value={siteConfig.publicLocationAr ?? settings.locationAr}
+                  onChange={(e) =>
+                    isSuperAdmin
+                      ? updateSettings({
+                          locationAr: e.target.value,
+                          publicSiteConfig: { ...siteConfig, publicLocationAr: e.target.value },
+                        })
+                      : patchSiteConfig({ publicLocationAr: e.target.value })
+                  }
                   className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
@@ -1343,8 +1763,15 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                 <label className="block text-xs font-bold text-slate-300 mb-1.5">ملخص الوكالات</label>
                 <input
                   type="text"
-                  value={settings.agentsAr}
-                  onChange={(e) => updateSettings({ agentsAr: e.target.value })}
+                  value={siteConfig.publicAgentsAr ?? settings.agentsAr}
+                  onChange={(e) =>
+                    isSuperAdmin
+                      ? updateSettings({
+                          agentsAr: e.target.value,
+                          publicSiteConfig: { ...siteConfig, publicAgentsAr: e.target.value },
+                        })
+                      : patchSiteConfig({ publicAgentsAr: e.target.value })
+                  }
                   className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
@@ -1352,8 +1779,15 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                 <label className="block text-xs font-bold text-slate-300 mb-1.5">الشعار الوصفي للشركة</label>
                 <input
                   type="text"
-                  value={settings.taglineAr}
-                  onChange={(e) => updateSettings({ taglineAr: e.target.value })}
+                  value={siteConfig.publicTaglineAr ?? settings.taglineAr}
+                  onChange={(e) =>
+                    isSuperAdmin
+                      ? updateSettings({
+                          taglineAr: e.target.value,
+                          publicSiteConfig: { ...siteConfig, publicTaglineAr: e.target.value },
+                        })
+                      : patchSiteConfig({ publicTaglineAr: e.target.value })
+                  }
                   className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
@@ -1363,7 +1797,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   type="text"
                   value={siteConfig.footerNote || ''}
                   onChange={(e) => patchSiteConfig({ footerNote: e.target.value })}
-                  placeholder={`${settings.locationAr} · ${settings.agentsAr}`}
+                  placeholder={`${siteConfig.publicLocationAr ?? settings.locationAr} · ${siteConfig.publicAgentsAr ?? settings.agentsAr}`}
                   className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
@@ -1372,7 +1806,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                 <div className="flex items-center gap-2">
                   <label className="flex-1 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer transition">
                     <ImagePlus className="w-4 h-4 text-amber-400" />
-                    <span>{settings.logoDataUrl ? 'تغيير الشعار' : 'رفع شعار جديد'}</span>
+                    <span>{siteConfig.publicLogoDataUrl || settings.logoDataUrl ? 'تغيير الشعار' : 'رفع شعار جديد'}</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -1383,7 +1817,13 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                         if (file) {
                           void handleUploadSiteImage(
                             file,
-                            (url) => updateSettings({ logoDataUrl: url }),
+                            (url) =>
+                              isSuperAdmin
+                                ? updateSettings({
+                                    logoDataUrl: url,
+                                    publicSiteConfig: { ...siteConfig, publicLogoDataUrl: url },
+                                  })
+                                : patchSiteConfig({ publicLogoDataUrl: url }),
                             360,
                             90_000
                           );
@@ -1391,10 +1831,17 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                       }}
                     />
                   </label>
-                  {settings.logoDataUrl && (
+                  {(siteConfig.publicLogoDataUrl || settings.logoDataUrl) && (
                     <button
                       type="button"
-                      onClick={() => updateSettings({ logoDataUrl: '' })}
+                      onClick={() =>
+                        isSuperAdmin
+                          ? updateSettings({
+                              logoDataUrl: '',
+                              publicSiteConfig: { ...siteConfig, publicLogoDataUrl: '' },
+                            })
+                          : patchSiteConfig({ publicLogoDataUrl: '' })
+                      }
                       className="px-3 py-2.5 rounded-xl border border-slate-700 text-xs text-red-300 hover:bg-red-500/15"
                     >
                       افتراضي
@@ -2051,58 +2498,60 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
               </div>
             </div>
 
-            <div className="pt-2 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-xs font-black text-amber-400">
-                    أرقام الطاقم في العقود الداخلية وقنوات واتساب المباشرة
-                  </span>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    ملاحظة: لا تظهر الأسماء الشخصية في الواجهة العامة، وتُستبدل تلقائياً بتسميات الأقسام والمكاتب.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={addManager}
-                  disabled={settings.managers.length >= 6}
-                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white flex items-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>إضافة رقم تواصل</span>
-                </button>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {settings.managers.map((m, idx) => (
-                  <div key={idx} className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2.5">
-                    <input
-                      type="text"
-                      value={m.name}
-                      onChange={(e) => updateManager(idx, 'name', e.target.value)}
-                      placeholder="الاسم الداخلي"
-                      className="flex-1 px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
-                    />
-                    <input
-                      type="text"
-                      value={m.phone}
-                      onChange={(e) => updateManager(idx, 'phone', e.target.value)}
-                      placeholder="رقم الهاتف"
-                      dir="ltr"
-                      className="w-36 px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-amber-300 font-mono tabular-nums focus:outline-none focus:border-amber-500"
-                    />
-                    {settings.managers.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => removeManager(idx)}
-                        className="p-2 rounded-lg text-red-400 hover:bg-red-500/15"
-                        aria-label="حذف"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+            {isSuperAdmin && (
+              <div className="pt-2 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-black text-amber-400">
+                      أرقام الطاقم في العقود الداخلية وقنوات واتساب المباشرة
+                    </span>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      ملاحظة: لا تظهر الأسماء الشخصية في الواجهة العامة، وتُستبدل تلقائياً بتسميات الأقسام والمكاتب.
+                    </p>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={addManager}
+                    disabled={settings.managers.length >= 6}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة رقم تواصل</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {settings.managers.map((m, idx) => (
+                    <div key={idx} className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                      <input
+                        type="text"
+                        value={m.name}
+                        onChange={(e) => updateManager(idx, 'name', e.target.value)}
+                        placeholder="الاسم الداخلي"
+                        className="flex-1 px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
+                      />
+                      <input
+                        type="text"
+                        value={m.phone}
+                        onChange={(e) => updateManager(idx, 'phone', e.target.value)}
+                        placeholder="رقم الهاتف"
+                        dir="ltr"
+                        className="w-36 px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-amber-300 font-mono tabular-nums focus:outline-none focus:border-amber-500"
+                      />
+                      {settings.managers.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeManager(idx)}
+                          className="p-2 rounded-lg text-red-400 hover:bg-red-500/15"
+                          aria-label="حذف"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </section>
         </div>
       )}

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Currency, DailySale, ExpenseRecord, Invoice, JournalEntry, OfficialCurrencyCode, Partner, TechnicianPayroll } from '../types';
+import { CheckRecord, Currency, DailySale, ExpenseRecord, Invoice, JournalEntry, OfficialCurrencyCode, Partner, Product, TechnicianPayroll } from '../types';
 import {
   TrendingUp,
   Landmark,
@@ -34,6 +34,7 @@ import {
 import { useAppSettings } from '../contexts/SettingsContext';
 import { COMPANY_INFO } from '../mockData';
 import { RawafidLogo } from './RawafidLogo';
+import { AiFinancialConsultantPanel } from './AiFinancialConsultantPanel';
 
 interface ReportsViewProps {
   invoices: Invoice[];
@@ -42,6 +43,8 @@ interface ReportsViewProps {
   payrolls: TechnicianPayroll[];
   partners?: Partner[];
   journalEntries?: JournalEntry[];
+  products?: Product[];
+  checks?: CheckRecord[];
   currencies?: Currency[];
 }
 
@@ -52,6 +55,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   payrolls,
   partners = [],
   journalEntries = [],
+  products = [],
+  checks = [],
   currencies = [],
 }) => {
   const { settings } = useAppSettings();
@@ -496,6 +501,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </span>
         </div>
       </div>
+
+      {/* AI Financial Consultant Panel */}
+      <AiFinancialConsultantPanel
+        journalEntries={filteredJournalEntries}
+        invoices={filteredInvoices}
+        expenses={filteredExpenses}
+        dailySales={filteredDailySales}
+        payrolls={filteredPayrolls}
+        products={products}
+        checks={checks}
+        currencies={currencies}
+      />
 
       {/* Partners Profit Distribution Section */}
       <div className="bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-5">

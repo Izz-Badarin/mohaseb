@@ -406,6 +406,32 @@ export interface ContractSelectedItem {
 
 export type ContractLifecycleStatus = 'active' | 'completed' | 'canceled' | 'archived';
 
+export interface ContractWarehouseProductLine {
+  productId: string;
+  name: string;
+  unit: string;
+  qty: number;
+  unitCostPrice: number;
+  unitSellingPrice: number;
+}
+
+export interface ContractSmartPricingResult {
+  panelCount: number;
+  materialsCost: number;
+  materialsPurchaseCost: number;
+  steelMountingCost: number;
+  breakersAccessoriesCost: number;
+  additionalCosts: number;
+  totalCost: number;
+  profitValue: number;
+  paymentMethod: 'cash' | 'cheques';
+  priceMode: 'auto' | 'manual';
+  autoCalculatedPrice: number;
+  finalPrice: number;
+  profitMarginPercent: number;
+  netProfit: number;
+}
+
 export interface ContractState {
   contractType: ContractType;
   currency: ContractCurrencyCode;
@@ -450,6 +476,15 @@ export interface ContractState {
   archivedAt?: string;
   expiryDate?: string;
   renewalAlertDays?: number;
+  panelCountOverride?: number;
+  steelMountingCost?: number;
+  breakersAccessoriesCost?: number;
+  additionalCosts?: number;
+  pricingPaymentMethod?: 'cash' | 'cheques';
+  priceMode?: 'auto' | 'manual';
+  defaultProfitOverride?: number;
+  selectedWarehouseProducts?: ContractWarehouseProductLine[];
+  smartPricingSnapshot?: ContractSmartPricingResult;
 }
 
 export interface ContractWizardTemplate {
@@ -753,6 +788,28 @@ export interface PublicFaqConfig {
 
 export type PublicInquiryStatus = 'new' | 'contacted' | 'quoted' | 'closed';
 
+export interface PublicHeroSlideConfig {
+  id: string;
+  badge?: string;
+  title: string;
+  subtitle: string;
+  caption?: string;
+  imageUrl?: string;
+  ctaLabel?: string;
+  targetSection?: string;
+}
+
+export interface PublicCustomSectionConfig {
+  id: string;
+  tag?: string;
+  title: string;
+  body: string;
+  imageUrl?: string;
+  ctaLabel?: string;
+  targetSection?: string;
+  placement?: 'home' | 'after_services' | 'before_contact';
+}
+
 export interface PublicSiteConfig {
   promoEnabled?: boolean;
   promoBadge?: string;
@@ -768,6 +825,15 @@ export interface PublicSiteConfig {
   heroSecondaryCta?: string;
   heroMetric4Value?: string;
   heroMetric4Label?: string;
+  heroSlides?: PublicHeroSlideConfig[];
+  customSections?: PublicCustomSectionConfig[];
+  hiddenSectionIds?: string[];
+
+  publicCompanyNameAr?: string;
+  publicLocationAr?: string;
+  publicAgentsAr?: string;
+  publicTaglineAr?: string;
+  publicLogoDataUrl?: string;
 
   aboutTag?: string;
   aboutTitle?: string;

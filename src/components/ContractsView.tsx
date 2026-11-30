@@ -10,9 +10,11 @@ import {
   ContractLifecycleStatus,
   ContractMountingSurface,
   ContractPowerSourceType,
+  ContractSmartPricingResult,
   ContractState,
   ContractSupplierDirectoryItem,
   ContractType,
+  ContractWarehouseProductLine,
   ContractWizardTemplate,
   Invoice,
   MaintenanceReason,
@@ -41,6 +43,8 @@ import {
   buildPaymentNotesFromSplit,
   calculateContractPricingSummary,
   calculateSteelAndAccessories,
+  computeSmartContractPricing,
+  convertIlsToContractCurrency,
   estimateLaborCost,
   estimateSolarProduction,
   extractPanelAndSystemCounts,
@@ -576,6 +580,10 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [quickQty, setQuickQty] = useState<number>(1);
   const [quickSupId, setQuickSupId] = useState<string>(() => catalog[0]?.suppliers[0]?.supplierId || '');
 
+  // Warehouse Product Picker for Smart Pricing
+  const [smartProdId, setSmartProdId] = useState<string>(() => products[0]?.id || '');
+  const [smartProdQty, setSmartProdQty] = useState<number>(1);
+
   // Catalog Modal & Preview state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [catalogFilter, setCatalogFilter] = useState<string>('ALL');
@@ -1087,6 +1095,142 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }),
     [systemCounts, pricingSummary]
   );
+
+  const smartPricing: ContractSmartPricingResult = useMemo(
+    () =>
+      computeSmartContractPricing({
+        panelCount:
+          state.panelCountOverride !== undefined ? state.panelCountOverride : systemCounts.panelCount,
+        selectedWarehouseProducts: state.selectedWarehouseProducts || [],
+        steelMountingCost: state.steelMountingCost ?? 0,
+        breakersAccessoriesCost: state.breakersAccessoriesCost ?? 0,
+        additionalCosts: state.additionalCosts ?? 0,
+        paymentMethod: state.pricingPaymentMethod || 'cash',
+        priceMode: state.priceMode || 'auto',
+        manualFinalPrice: state.contractTotal,
+        defaultProfitOverride: state.defaultProfitOverride,
+        currency: state.currency,
+        ilsPerUsd: settings.ilsPerUsd,
+        ilsPerJod: settings.ilsPerJod,
+      }),
+    [
+      state.panelCountOverride,
+      systemCounts.panelCount,
+      state.selectedWarehouseProducts,
+      state.steelMountingCost,
+      state.breakersAccessoriesCost,
+      state.additionalCosts,
+      state.pricingPaymentMethod,
+      state.priceMode,
+      state.contractTotal,
+      state.defaultProfitOverride,
+      state.currency,
+      settings.ilsPerUsd,
+      settings.ilsPerJod,
+    ]
+  );
+
+  const applySmartPricingUpdate = (patch: Partial<ContractState>, syncContractTotal = true) => {
+    setState((prev) => {
+      const next: ContractState = { ...prev, ...patch };
+      const computed = computeSmartContractPricing({
+        panelCount:
+          next.panelCountOverride !== undefined ? next.panelCountOverride : systemCounts.panelCount,
+        selectedWarehouseProducts: next.selectedWarehouseProducts || [],
+        steelMountingCost: next.steelMountingCost ?? 0,
+        breakersAccessoriesCost: next.breakersAccessoriesCost ?? 0,
+        additionalCosts: next.additionalCosts ?? 0,
+        paymentMethod: next.pricingPaymentMethod || 'cash',
+        priceMode: next.priceMode || 'auto',
+        manualFinalPrice: next.contractTotal,
+        defaultProfitOverride: next.defaultProfitOverride,
+        currency: next.currency,
+        ilsPerUsd: settings.ilsPerUsd,
+        ilsPerJod: settings.ilsPerJod,
+      });
+      const resolvedTotal =
+        syncContractTotal && computed.priceMode === 'auto'
+          ? computed.finalPrice
+          : next.contractTotal;
+      return {
+        ...next,
+        contractTotal: resolvedTotal,
+        smartPricingSnapshot: {
+          ...computed,
+          finalPrice: resolvedTotal,
+          profitValue: Number((resolvedTotal - computed.totalCost).toFixed(2)),
+          netProfit: Number((resolvedTotal - computed.totalCost).toFixed(2)),
+          profitMarginPercent:
+            resolvedTotal > 0
+              ? Number((((resolvedTotal - computed.totalCost) / resolvedTotal) * 100).toFixed(1))
+              : 0,
+        },
+      };
+    });
+  };
+
+  useEffect(() => {
+    if (!smartProdId && products.length > 0) {
+      setSmartProdId(products[0].id);
+    }
+  }, [products, smartProdId]);
+
+  const handleAddSmartWarehouseProduct = (productId: string = smartProdId, qtyArg: number = smartProdQty) => {
+    const prod = products.find((p) => p.id === productId);
+    if (!prod) return;
+    const qty = Math.max(1, Number(qtyArg) || 1);
+    const unitSelling = Number(
+      convertIlsToContractCurrency(
+        Number(prod.sellingPrice) || 0,
+        state.currency,
+        settings.ilsPerUsd,
+        settings.ilsPerJod
+      ).toFixed(2)
+    );
+    const unitCost = Number(
+      convertIlsToContractCurrency(
+        Number(prod.costPrice || prod.supplierPrice) || 0,
+        state.currency,
+        settings.ilsPerUsd,
+        settings.ilsPerJod
+      ).toFixed(2)
+    );
+    const currentLines = state.selectedWarehouseProducts || [];
+    const exists = currentLines.find((l) => l.productId === prod.id);
+    const nextLines: ContractWarehouseProductLine[] = exists
+      ? currentLines.map((l) =>
+          l.productId === prod.id
+            ? { ...l, qty: l.qty + qty, unitSellingPrice: unitSelling, unitCostPrice: unitCost }
+            : l
+        )
+      : [
+          ...currentLines,
+          {
+            productId: prod.id,
+            name: prod.name,
+            unit: prod.unit || 'قطعة',
+            qty,
+            unitCostPrice: unitCost,
+            unitSellingPrice: unitSelling,
+          },
+        ];
+    applySmartPricingUpdate({ selectedWarehouseProducts: nextLines }, true);
+    setSmartProdQty(1);
+  };
+
+  const handleUpdateSmartProductQty = (productId: string, qty: number) => {
+    const currentLines = state.selectedWarehouseProducts || [];
+    const nextLines = currentLines.map((l) =>
+      l.productId === productId ? { ...l, qty: Math.max(1, Number(qty) || 1) } : l
+    );
+    applySmartPricingUpdate({ selectedWarehouseProducts: nextLines }, true);
+  };
+
+  const handleRemoveSmartProduct = (productId: string) => {
+    const currentLines = state.selectedWarehouseProducts || [];
+    const nextLines = currentLines.filter((l) => l.productId !== productId);
+    applySmartPricingUpdate({ selectedWarehouseProducts: nextLines }, true);
+  };
 
   const handleRecalcSteelAndAccessories = (
     overrideSurface?: ContractMountingSurface,
@@ -3546,6 +3690,32 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           <strong className="text-white font-mono tabular-nums">{sc.state.selectedItems.length} أصناف</strong>
                         </div>
                       </div>
+                      {sc.state.smartPricingSnapshot && (
+                        <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-slate-950/75 border border-amber-500/25 rounded-xl p-2">
+                          <div>
+                            <span className="text-slate-400 block">إجمالي التكلفة</span>
+                            <strong className="text-white font-mono tabular-nums">
+                              {formatMoney(sc.state.smartPricingSnapshot.totalCost, sc.state.currency)}
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block">صافي الربح</span>
+                            <strong
+                              className={`font-mono tabular-nums ${
+                                sc.state.smartPricingSnapshot.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {formatMoney(sc.state.smartPricingSnapshot.netProfit, sc.state.currency)} ({sc.state.smartPricingSnapshot.profitMarginPercent}%)
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block">الألواح / الدفع</span>
+                            <strong className="text-amber-300 tabular-nums">
+                              {sc.state.smartPricingSnapshot.panelCount} لوح · {sc.state.smartPricingSnapshot.paymentMethod === 'cheques' ? 'شيكات' : 'كاش'}
+                            </strong>
+                          </div>
+                        </div>
+                      )}
                       {(() => {
                         const cardCounts = extractPanelAndSystemCounts(sc.state.selectedItems || [], catalog);
                         const hasAnyPower =
@@ -4818,6 +4988,289 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   </p>
                 </div>
 
+                {/* Smart Contract Costing, Linked Products & Dual Auto/Manual Pricing */}
+                <div className="rounded-xl border border-amber-500/40 bg-slate-900/95 p-3 space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                    <span className="font-black text-amber-400 flex items-center gap-1.5 text-[12px]">
+                      <Coins className="w-4 h-4" />
+                      حاسبة التسعير الذكية وربط الأصناف
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                      {smartPricing.priceMode === 'auto' ? 'Auto Price' : 'Manual Price'}
+                    </span>
+                  </div>
+
+                  {/* Warehouse Products Selector */}
+                  <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 space-y-2">
+                    <div className="text-[11px] font-bold text-sky-300">
+                      ربط أصناف المستودع (يسحب سعر البيع تلقائياً)
+                    </div>
+                    <div className="grid grid-cols-[1fr_56px_auto] gap-1.5 items-end">
+                      <select
+                        value={smartProdId}
+                        onChange={(e) => setSmartProdId(e.target.value)}
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-white text-[11px]"
+                      >
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} — بيع {p.sellingPrice}₪ / شراء {p.costPrice}₪ ({p.unit}) [متوفر: {p.stockQty}]
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        value={smartProdQty}
+                        onChange={(e) => setSmartProdQty(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full px-1.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-white font-mono text-center text-[11px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddSmartWarehouseProduct()}
+                        className="h-[31px] px-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-[11px]"
+                      >
+                        + صنف
+                      </button>
+                    </div>
+
+                    {(state.selectedWarehouseProducts || []).length > 0 && (
+                      <div className="space-y-1 max-h-36 overflow-y-auto pt-1">
+                        {(state.selectedWarehouseProducts || []).map((line) => (
+                          <div
+                            key={line.productId}
+                            className="flex items-center justify-between gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[10px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="font-bold text-white truncate">{line.name}</div>
+                              <div className="text-slate-400 font-mono">
+                                بيع: {formatMoney(line.unitSellingPrice)} / {line.unit}
+                              </div>
+                            </div>
+                            <input
+                              type="number"
+                              min={1}
+                              value={line.qty}
+                              onChange={(e) => handleUpdateSmartProductQty(line.productId, Number(e.target.value) || 1)}
+                              className="w-12 px-1 py-0.5 rounded bg-slate-950 border border-slate-700 text-white font-mono text-center"
+                            />
+                            <span className="font-mono font-bold text-emerald-300 w-16 text-left">
+                              {formatMoney(line.qty * line.unitSellingPrice)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSmartProduct(line.productId)}
+                              className="p-1 rounded text-red-400 hover:bg-red-500/15"
+                              aria-label="حذف الصنف"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Panel Count + Steel + Breakers + Additional Costs */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-300 mb-0.5">
+                        عدد الألواح
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={state.panelCountOverride ?? systemCounts.panelCount}
+                        onChange={(e) =>
+                          applySmartPricingUpdate(
+                            {
+                              panelCountOverride:
+                                e.target.value === '' ? undefined : Math.max(0, parseInt(e.target.value, 10) || 0),
+                            },
+                            false
+                          )
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-sky-300 font-mono font-bold focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-300 mb-0.5">
+                        قيمة الحديد والتثبيت ({CONTRACT_CURRENCY_META[state.currency].symbol})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={state.steelMountingCost ?? 0}
+                        onChange={(e) =>
+                          applySmartPricingUpdate({ steelMountingCost: Math.max(0, Number(e.target.value) || 0) }, true)
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-300 mb-0.5">
+                        القواطع والاسكوارات ({CONTRACT_CURRENCY_META[state.currency].symbol})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={state.breakersAccessoriesCost ?? 0}
+                        onChange={(e) =>
+                          applySmartPricingUpdate(
+                            { breakersAccessoriesCost: Math.max(0, Number(e.target.value) || 0) },
+                            true
+                          )
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-300 mb-0.5">
+                        التكاليف الإضافية ({CONTRACT_CURRENCY_META[state.currency].symbol})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={state.additionalCosts ?? 0}
+                        onChange={(e) =>
+                          applySmartPricingUpdate({ additionalCosts: Math.max(0, Number(e.target.value) || 0) }, true)
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white font-mono focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Payment Method -> Auto Profit */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] text-slate-300">
+                      <span className="font-bold">طريقة الدفع (تحدد الربح الافتراضي تلقائياً):</span>
+                      <span className="font-mono text-amber-300">
+                        {smartPricing.paymentMethod === 'cheques' ? 'شيكات (15,000 ₪)' : 'كاش (10,000 ₪)'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 font-bold text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applySmartPricingUpdate(
+                            { pricingPaymentMethod: 'cash', defaultProfitOverride: undefined },
+                            true
+                          )
+                        }
+                        className={`py-1.5 px-2 rounded-lg border transition ${
+                          smartPricing.paymentMethod === 'cash'
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-black'
+                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        كاش (ربح 10,000 ₪)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applySmartPricingUpdate(
+                            { pricingPaymentMethod: 'cheques', defaultProfitOverride: undefined },
+                            true
+                          )
+                        }
+                        className={`py-1.5 px-2 rounded-lg border transition ${
+                          smartPricing.paymentMethod === 'cheques'
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-black'
+                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        شيكات (ربح 15,000 ₪)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Auto Price vs Manual Price Switch */}
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-1.5 font-bold text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => applySmartPricingUpdate({ priceMode: 'auto' }, true)}
+                        className={`py-1.5 px-2 rounded-lg border transition ${
+                          smartPricing.priceMode === 'auto'
+                            ? 'bg-sky-500 text-slate-950 border-sky-400 font-black'
+                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        Auto Price (حساب تلقائي)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applySmartPricingUpdate({ priceMode: 'manual' }, false)}
+                        className={`py-1.5 px-2 rounded-lg border transition ${
+                          smartPricing.priceMode === 'manual'
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-black'
+                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        Manual Price (تعديل يدوي)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 11 Required Contract Results Breakdown */}
+                  <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 space-y-1 text-[11px]">
+                    <div className="font-black text-amber-300 border-b border-slate-800 pb-1 mb-1">
+                      نتائج العقد والملخص المالي الكامل:
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">1. عدد الألواح:</span>
+                      <strong className="font-mono text-white">{smartPricing.panelCount} لوح</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">2. تكلفة المواد (الأصناف):</span>
+                      <strong className="font-mono text-sky-300">{formatMoney(smartPricing.materialsCost)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">3. تكلفة الحديد والتثبيت:</span>
+                      <strong className="font-mono text-slate-200">{formatMoney(smartPricing.steelMountingCost)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">4. تكلفة القواطع والاسكوارات:</span>
+                      <strong className="font-mono text-slate-200">{formatMoney(smartPricing.breakersAccessoriesCost)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">5. التكاليف الإضافية:</span>
+                      <strong className="font-mono text-slate-200">{formatMoney(smartPricing.additionalCosts)}</strong>
+                    </div>
+                    <div className="flex justify-between border-t border-slate-800 pt-1">
+                      <span className="text-slate-300 font-bold">6. إجمالي التكلفة الفعلية:</span>
+                      <strong className="font-mono text-white font-black">{formatMoney(smartPricing.totalCost)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">7. قيمة الربح:</span>
+                      <strong className="font-mono text-emerald-300">{formatMoney(smartPricing.profitValue)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">8. طريقة الدفع:</span>
+                      <strong className="text-amber-300">
+                        {smartPricing.paymentMethod === 'cheques' ? 'شيكات' : 'كاش'}
+                      </strong>
+                    </div>
+                    <div className="flex justify-between border-t border-slate-800 pt-1">
+                      <span className="text-amber-300 font-bold">9. السعر النهائي للعقد:</span>
+                      <strong className="font-mono text-amber-400 font-black">{formatMoney(smartPricing.finalPrice)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">10. هامش الربح:</span>
+                      <strong className="font-mono text-emerald-300">{smartPricing.profitMarginPercent}%</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-emerald-400 font-bold">11. صافي الربح:</span>
+                      <strong
+                        className={`font-mono font-black ${
+                          smartPricing.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {formatMoney(smartPricing.netProfit)}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+
                 {/* Client Payment Mode (Cash % vs Checks %) -> Auto-match Suppliers */}
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5 space-y-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
@@ -4913,7 +5366,15 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     <input
                       type="number"
                       value={state.contractTotal}
-                      onChange={(e) => updateField('contractTotal', parseFloat(e.target.value) || 0)}
+                      onChange={(e) =>
+                        applySmartPricingUpdate(
+                          {
+                            contractTotal: parseFloat(e.target.value) || 0,
+                            priceMode: 'manual',
+                          },
+                          false
+                        )
+                      }
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-emerald-400 font-mono font-bold focus:outline-none focus:border-amber-500"
                     />
                   </div>

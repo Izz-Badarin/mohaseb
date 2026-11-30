@@ -22,7 +22,9 @@ import {
   Project,
   PublicCertificationConfig,
   PublicCompanyInfo,
+  PublicCustomSectionConfig,
   PublicFaqConfig,
+  PublicHeroSlideConfig,
   PublicInquiryPayload,
   PublicInquiryStatus,
   PublicOfficeConfig,
@@ -332,7 +334,8 @@ function sanitizeCompanyForPublic(settings: AppSettings): PublicCompanyInfo {
     };
   });
 
-  const rawLocAr = String(settings.locationAr || COMPANY_INFO.locationAr).trim();
+  const pubCfg = settings.publicSiteConfig;
+  const rawLocAr = String(pubCfg?.publicLocationAr || settings.locationAr || COMPANY_INFO.locationAr).trim();
   const safeLocAr = /مكتب السموع|مكتب دورا/i.test(rawLocAr)
     ? COMPANY_INFO.locationAr
     : rawLocAr.slice(0, 160);
@@ -341,20 +344,24 @@ function sanitizeCompanyForPublic(settings: AppSettings): PublicCompanyInfo {
     ? COMPANY_INFO.locationEn
     : rawLocEn.slice(0, 160);
 
+  const publicLogo =
+    pubCfg?.publicLogoDataUrl && pubCfg.publicLogoDataUrl.length <= 150_000
+      ? pubCfg.publicLogoDataUrl
+      : settings.logoDataUrl && settings.logoDataUrl.length <= 150_000
+        ? settings.logoDataUrl
+        : undefined;
+
   return {
-    companyNameAr: String(settings.companyNameAr || COMPANY_INFO.nameAr).slice(0, 140),
+    companyNameAr: String(pubCfg?.publicCompanyNameAr || settings.companyNameAr || COMPANY_INFO.nameAr).slice(0, 140),
     companyNameEn: String(settings.companyNameEn || COMPANY_INFO.nameEn).slice(0, 140),
-    taglineAr: String(settings.taglineAr || COMPANY_INFO.taglineAr).slice(0, 220),
+    taglineAr: String(pubCfg?.publicTaglineAr || settings.taglineAr || COMPANY_INFO.taglineAr).slice(0, 220),
     taglineEn: String(settings.taglineEn || COMPANY_INFO.taglineEn).slice(0, 220),
     locationAr: safeLocAr,
     locationEn: safeLocEn,
-    agentsAr: String(settings.agentsAr || COMPANY_INFO.agentsAr).slice(0, 180),
+    agentsAr: String(pubCfg?.publicAgentsAr || settings.agentsAr || COMPANY_INFO.agentsAr).slice(0, 180),
     agentsEn: String(settings.agentsEn || COMPANY_INFO.agentsEn).slice(0, 180),
     managers: safeOfficesChannels,
-    logoDataUrl:
-      settings.logoDataUrl && settings.logoDataUrl.length <= 150_000
-        ? settings.logoDataUrl
-        : undefined,
+    logoDataUrl: publicLogo,
     officialCurrency: settings.officialCurrency || 'ILS',
     ilsPerUsd: Number(settings.ilsPerUsd) > 0 ? Number(settings.ilsPerUsd) : 3.65,
     ilsPerJod: Number(settings.ilsPerJod) > 0 ? Number(settings.ilsPerJod) : 5.15,
@@ -843,6 +850,49 @@ export function sanitizePublicSiteConfig(
     heroSecondaryCta: str(cfg.heroSecondaryCta, DEFAULT_PUBLIC_SITE_CONFIG.heroSecondaryCta || '', 80),
     heroMetric4Value: str(cfg.heroMetric4Value, DEFAULT_PUBLIC_SITE_CONFIG.heroMetric4Value || '25 سنة', 40),
     heroMetric4Label: str(cfg.heroMetric4Label, DEFAULT_PUBLIC_SITE_CONFIG.heroMetric4Label || 'ضمان إنتاج الألواح الشمسية', 100),
+    heroSlides: Array.isArray(cfg.heroSlides)
+      ? cfg.heroSlides.slice(0, 6).map((sl: Partial<PublicHeroSlideConfig>, idx: number) => ({
+          id: String(sl?.id || `slide-${idx + 1}`).slice(0, 40),
+          badge: typeof sl?.badge === 'string' ? sl.badge.slice(0, 80) : '',
+          title: typeof sl?.title === 'string' ? sl.title.slice(0, 200) : '',
+          subtitle: typeof sl?.subtitle === 'string' ? sl.subtitle.slice(0, 450) : '',
+          caption: typeof sl?.caption === 'string' ? sl.caption.slice(0, 140) : '',
+          imageUrl: imgStr(sl?.imageUrl),
+          ctaLabel: typeof sl?.ctaLabel === 'string' ? sl.ctaLabel.slice(0, 60) : '',
+          targetSection: typeof sl?.targetSection === 'string' ? sl.targetSection.slice(0, 32) : 'contact',
+        }))
+      : [],
+    customSections: Array.isArray(cfg.customSections)
+      ? cfg.customSections.slice(0, 8).map((sec: Partial<PublicCustomSectionConfig>, idx: number) => ({
+          id: String(sec?.id || `csec-${idx + 1}`).slice(0, 40),
+          tag: typeof sec?.tag === 'string' ? sec.tag.slice(0, 80) : '',
+          title: typeof sec?.title === 'string' ? sec.title.slice(0, 200) : '',
+          body: typeof sec?.body === 'string' ? sec.body.slice(0, 1200) : '',
+          imageUrl: imgStr(sec?.imageUrl),
+          ctaLabel: typeof sec?.ctaLabel === 'string' ? sec.ctaLabel.slice(0, 60) : '',
+          targetSection: typeof sec?.targetSection === 'string' ? sec.targetSection.slice(0, 32) : 'contact',
+          placement:
+            sec?.placement === 'after_services' || sec?.placement === 'before_contact'
+              ? sec.placement
+              : 'home',
+        }))
+      : [],
+    hiddenSectionIds: idList(cfg.hiddenSectionIds),
+    ...(typeof cfg.publicCompanyNameAr === 'string' && (preserveEmpty || cfg.publicCompanyNameAr.trim())
+      ? { publicCompanyNameAr: (preserveEmpty ? cfg.publicCompanyNameAr : cfg.publicCompanyNameAr.trim()).slice(0, 140) }
+      : {}),
+    ...(typeof cfg.publicLocationAr === 'string' && (preserveEmpty || cfg.publicLocationAr.trim())
+      ? { publicLocationAr: (preserveEmpty ? cfg.publicLocationAr : cfg.publicLocationAr.trim()).slice(0, 160) }
+      : {}),
+    ...(typeof cfg.publicAgentsAr === 'string' && (preserveEmpty || cfg.publicAgentsAr.trim())
+      ? { publicAgentsAr: (preserveEmpty ? cfg.publicAgentsAr : cfg.publicAgentsAr.trim()).slice(0, 180) }
+      : {}),
+    ...(typeof cfg.publicTaglineAr === 'string' && (preserveEmpty || cfg.publicTaglineAr.trim())
+      ? { publicTaglineAr: (preserveEmpty ? cfg.publicTaglineAr : cfg.publicTaglineAr.trim()).slice(0, 220) }
+      : {}),
+    ...(allowInlineImages && typeof cfg.publicLogoDataUrl === 'string' && (preserveEmpty || cfg.publicLogoDataUrl.trim())
+      ? { publicLogoDataUrl: cfg.publicLogoDataUrl ? sanitizeImageUrl(cfg.publicLogoDataUrl, 120_000) : '' }
+      : {}),
 
     aboutTag: str(cfg.aboutTag, DEFAULT_PUBLIC_SITE_CONFIG.aboutTag || 'من نحن', 80),
     aboutTitle: str(cfg.aboutTitle, DEFAULT_PUBLIC_SITE_CONFIG.aboutTitle || '', 220),
@@ -1245,6 +1295,21 @@ export function subscribePublicShowcase(
     });
     const cleanCompany: PublicCompanyInfo = {
       ...rawCompany,
+      companyNameAr:
+        (safeSiteConfig.publicCompanyNameAr && safeSiteConfig.publicCompanyNameAr.trim()) ||
+        rawCompany.companyNameAr,
+      locationAr:
+        (safeSiteConfig.publicLocationAr && safeSiteConfig.publicLocationAr.trim()) ||
+        rawCompany.locationAr,
+      agentsAr:
+        (safeSiteConfig.publicAgentsAr && safeSiteConfig.publicAgentsAr.trim()) ||
+        rawCompany.agentsAr,
+      taglineAr:
+        (safeSiteConfig.publicTaglineAr && safeSiteConfig.publicTaglineAr.trim()) ||
+        rawCompany.taglineAr,
+      ...(safeSiteConfig.publicLogoDataUrl
+        ? { logoDataUrl: safeSiteConfig.publicLogoDataUrl }
+        : {}),
       managers: sortedManagers.map((m, idx) => {
         const phone = String(m?.phone || '');
         return {
