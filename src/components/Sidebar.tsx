@@ -15,6 +15,7 @@ import {
   Cloud,
   Globe,
   UserCog,
+  ShieldCheck,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { UserRole } from '../types';
@@ -40,6 +41,7 @@ export type ActiveTab =
   | 'currencies'
   | 'partners'
   | 'public-site'
+  | 'audit'
   | 'users'
   | 'settings';
 
@@ -84,6 +86,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     { id: 'maintenance', label: 'الصيانة ودعم الأعطال', icon: Wrench, group: 'المالية والنظام' },
     { id: 'public-site', label: 'الموقع الخارجي والمحتوى', icon: Globe, group: 'المالية والنظام' },
+    {
+      id: 'audit',
+      label: 'مركز التدقيق والرقابة',
+      icon: ShieldCheck,
+      group: 'المالية والنظام',
+      minRoles: ['super_admin', 'admin'],
+    },
     {
       id: 'users',
       label: 'إدارة المستخدمين والصلاحيات',

@@ -35,6 +35,16 @@ export interface AuthContextValue {
   canAccessReports: boolean;
   canEditRecords: boolean;
   canDeleteRecords: boolean;
+  canManageSuppliers: boolean;
+  canDeleteSuppliers: boolean;
+  canEditProducts: boolean;
+  canEditProductPrices: boolean;
+  canEditBaseProfitRules: boolean;
+  canDeleteProducts: boolean;
+  canImportExcel: boolean;
+  canResetStock: boolean;
+  canAccessAuditCenter: boolean;
+  canViewSecurityAuditLogs: boolean;
   isSigningIn: boolean;
   authError: string | null;
   unauthorizedDomain: string | null;
@@ -319,6 +329,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isActive && (role === 'super_admin' || role === 'admin' || role === 'editor')
   );
   const canDeleteRecords = Boolean(isActive && (role === 'super_admin' || role === 'admin'));
+  const canManageSuppliers = Boolean(isActive && (role === 'super_admin' || role === 'admin'));
+  const canDeleteSuppliers = isSuperAdmin;
+  const canEditProducts = Boolean(isActive && (role === 'super_admin' || role === 'admin'));
+  const canEditProductPrices = Boolean(isActive && (role === 'super_admin' || role === 'admin'));
+  const canEditBaseProfitRules = isSuperAdmin;
+  const canDeleteProducts = Boolean(isActive && (role === 'super_admin' || role === 'admin'));
+  const canImportExcel = Boolean(isActive && (role === 'super_admin' || role === 'admin'));
+  const canResetStock = isSuperAdmin;
+  const canAccessAuditCenter = Boolean(isActive && (role === 'super_admin' || role === 'admin'));
+  const canViewSecurityAuditLogs = isSuperAdmin;
 
   return (
     <AuthContext.Provider
@@ -334,6 +354,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         canAccessReports,
         canEditRecords,
         canDeleteRecords,
+        canManageSuppliers,
+        canDeleteSuppliers,
+        canEditProducts,
+        canEditProductPrices,
+        canEditBaseProfitRules,
+        canDeleteProducts,
+        canImportExcel,
+        canResetStock,
+        canAccessAuditCenter,
+        canViewSecurityAuditLogs,
         isSigningIn,
         authError,
         unauthorizedDomain,
@@ -362,6 +392,16 @@ export function useAuth(): AuthContextValue {
       canAccessReports: false,
       canEditRecords: false,
       canDeleteRecords: false,
+      canManageSuppliers: false,
+      canDeleteSuppliers: false,
+      canEditProducts: false,
+      canEditProductPrices: false,
+      canEditBaseProfitRules: false,
+      canDeleteProducts: false,
+      canImportExcel: false,
+      canResetStock: false,
+      canAccessAuditCenter: false,
+      canViewSecurityAuditLogs: false,
       isSigningIn: false,
       authError: null,
       unauthorizedDomain: null,

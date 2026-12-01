@@ -15,12 +15,16 @@ import {
 } from '../types';
 import { CONTRACT_CURRENCY_META } from '../mockData';
 import {
+  Archive,
+  ArchiveRestore,
   Building2,
   Check,
   Download,
   Edit3,
+  Eye,
   FileText,
   Globe,
+  MapPin,
   MessageCircle,
   Package,
   PackagePlus,
@@ -30,6 +34,7 @@ import {
   Receipt,
   Search,
   ShoppingBag,
+  StickyNote,
   Trash2,
   Truck,
   UserCheck,
@@ -37,6 +42,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { useAuth } from '../contexts/AuthContext';
 import { buildWhatsAppUrl } from '../utils/whatsapp';
 import { RawafidLogo } from './RawafidLogo';
 
@@ -71,6 +77,8 @@ interface UnifiedSuppliersViewProps {
     days: number
   ) => void;
   onRemoveGoodFromSupplier?: (eqId: string, supplierId: string) => void;
+  onViewSupplierProducts?: (supplier: Supplier) => void;
+  onAddProductForSupplier?: (supplier: Supplier) => void;
 }
 
 const EQUIPMENT_CATEGORIES = [
@@ -117,8 +125,11 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
   onAddOrLinkGoodToSupplier,
   onUpdateGoodSupplierTerms,
   onRemoveGoodFromSupplier,
+  onViewSupplierProducts,
+  onAddProductForSupplier,
 }) => {
   const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
+  const { canManageSuppliers, canDeleteSuppliers, canEditProducts } = useAuth();
   const [innerView, setInnerView] = useState<'directory' | 'purchases'>('directory');
 
   const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
@@ -129,6 +140,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
   // Directory filters
   const [searchQuery, setSearchQuery] = useState('');
   const [termFilter, setTermFilter] = useState<'all' | PaymentTermType>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'archived'>('all');
 
   // Master Purchases Ledger filters
   const [purSearch, setPurSearch] = useState('');
@@ -160,6 +172,9 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
     contactPerson: '',
     phone: '',
     email: '',
+    address: 'فلسطين - الخليل',
+    notes: '',
+    status: 'active' as 'active' | 'archived',
     country: 'فلسطين - الخليل',
     balance: 0,
     paymentTerm: 'cheque' as PaymentTermType,
@@ -313,6 +328,8 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
   const filteredSuppliers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return mergedSuppliers.filter((sup) => {
+      const supStatus = sup.status || 'active';
+      if (statusFilter !== 'all' && supStatus !== statusFilter) return false;
       if (termFilter !== 'all' && sup.paymentTerm !== termFilter) {
         const hasMatchingGood = catalog.some((eq) =>
           eq.suppliers.some((sp) => sp.supplierId === sup.id && sp.term === termFilter)
@@ -324,7 +341,9 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
         (sup.companyName || '').toLowerCase().includes(q) ||
         sup.name.toLowerCase().includes(q) ||
         sup.contactPerson.toLowerCase().includes(q) ||
-        sup.phone.toLowerCase().includes(q);
+        sup.phone.toLowerCase().includes(q) ||
+        (sup.address || '').toLowerCase().includes(q) ||
+        (sup.notes || '').toLowerCase().includes(q);
       if (matchBasic) return true;
       return catalog.some(
         (eq) =>
@@ -332,7 +351,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
           (eq.name.toLowerCase().includes(q) || eq.category.toLowerCase().includes(q))
       );
     });
-  }, [mergedSuppliers, searchQuery, termFilter, catalog]);
+  }, [mergedSuppliers, searchQuery, termFilter, statusFilter, catalog]);
 
   // Statement calculations with chronological running balance
   const statementData = useMemo(() => {
@@ -402,12 +421,16 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
   }, [selectedSupplier, stmtFromDate, stmtToDate]);
 
   const handleOpenAddSup = () => {
+    if (!canManageSuppliers) return;
     setEditingSupplier(null);
     setSupForm({
       companyName: '',
       contactPerson: '',
       phone: '',
       email: '',
+      address: 'فلسطين - الخليل',
+      notes: '',
+      status: 'active',
       country: 'فلسطين - الخليل',
       balance: 0,
       paymentTerm: 'cheque',
@@ -417,12 +440,16 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
   };
 
   const handleOpenEditSup = (sup: Supplier) => {
+    if (!canManageSuppliers) return;
     setEditingSupplier(sup);
     setSupForm({
       companyName: sup.companyName || sup.name,
       contactPerson: sup.contactPerson,
       phone: sup.phone,
       email: sup.email || '',
+      address: sup.address || sup.country || '',
+      notes: sup.notes || '',
+      status: sup.status || 'active',
       country: sup.country,
       balance: convertFromIls(sup.balance),
       paymentTerm: sup.paymentTerm || 'cheque',
@@ -431,8 +458,33 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
     setIsSupModalOpen(true);
   };
 
+  const handleToggleSupplierArchive = (sup: Supplier) => {
+    if (!canManageSuppliers) return;
+    const nextStatus: 'active' | 'archived' = (sup.status || 'active') === 'active' ? 'archived' : 'active';
+    const updatedSup: Supplier = {
+      ...sup,
+      status: nextStatus,
+    };
+    const updatedDir: ContractSupplierDirectoryItem = {
+      id: sup.id,
+      name: sup.name,
+      companyName: sup.companyName || sup.name,
+      contactPerson: sup.contactPerson,
+      phone: sup.phone,
+      term: sup.paymentTerm || 'cheque',
+      days: sup.paymentDays ?? 60,
+    };
+    onUpdateSupplier(updatedSup, updatedDir);
+    showNotice(
+      nextStatus === 'archived'
+        ? `تمت أرشفة المورد "${sup.companyName || sup.name}".`
+        : `تم إعادة تفعيل المورد "${sup.companyName || sup.name}".`
+    );
+  };
+
   const handleSaveSupplier = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageSuppliers) return;
     const company = supForm.companyName.trim();
     const person = supForm.contactPerson.trim();
     if (!company || !person) return;
@@ -447,7 +499,10 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
         contactPerson: person,
         phone: supForm.phone.trim(),
         email: supForm.email.trim(),
-        country: supForm.country.trim(),
+        address: supForm.address.trim() || supForm.country.trim(),
+        notes: supForm.notes.trim(),
+        status: supForm.status,
+        country: supForm.country.trim() || supForm.address.trim(),
         balance: balanceIls,
         paymentTerm: supForm.paymentTerm,
         paymentDays: days,
@@ -472,7 +527,10 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
         contactPerson: person,
         phone: supForm.phone.trim(),
         email: supForm.email.trim(),
-        country: supForm.country.trim(),
+        address: supForm.address.trim() || supForm.country.trim(),
+        notes: supForm.notes.trim(),
+        status: supForm.status,
+        country: supForm.country.trim() || supForm.address.trim(),
         balance: balanceIls,
         paymentTerm: supForm.paymentTerm,
         paymentDays: days,
@@ -799,40 +857,42 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => handleOpenOpModal('purchase')}
-              className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-xs shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-1.5"
-            >
-              <ShoppingBag className="w-4 h-4" />
-              + فاتورة شراء من مورد
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenOpModal('payment')}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow transition flex items-center gap-1.5"
-            >
-              <Wallet className="w-4 h-4" />
-              تسجيل دفعة لمورد
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenAddGoodForSupplier()}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-bold text-xs transition flex items-center gap-1.5"
-            >
-              <PackagePlus className="w-4 h-4" />
-              تسعير بضاعة
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenAddSup}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 font-bold text-xs transition flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" />
-              مورد جديد
-            </button>
-          </div>
+          {canManageSuppliers && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => handleOpenOpModal('purchase')}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-xs shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <ShoppingBag className="w-4 h-4 shrink-0" />
+                + فاتورة شراء من مورد
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenOpModal('payment')}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow transition flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Wallet className="w-4 h-4 shrink-0" />
+                تسجيل دفعة لمورد
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenAddGoodForSupplier()}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <PackagePlus className="w-4 h-4 shrink-0" />
+                تسعير بضاعة
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenAddSup}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                مورد جديد
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Sub-view Switcher */}
@@ -917,21 +977,43 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
             </div>
 
             {/* Search & Filter Bar */}
-            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
+            <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between bg-slate-900/80 border border-slate-800 rounded-2xl p-3">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="بحث باسم الشركة أو المورد أو الهاتف أو البضاعة..."
+                  placeholder="بحث باسم الشركة أو المورد أو الهاتف أو العنوان أو البضاعة..."
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
-              <div className="flex flex-wrap gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="flex bg-slate-950 border border-slate-800 rounded-xl p-0.5">
+                  {(
+                    [
+                      { id: 'all', label: 'الكل' },
+                      { id: 'active', label: 'نشط' },
+                      { id: 'archived', label: 'مؤرشف' },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setStatusFilter(st.id)}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap ${
+                        statusFilter === st.id
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
                 {(
                   [
-                    { id: 'all', label: 'الكل' },
+                    { id: 'all', label: 'جميع الشروط' },
                     { id: 'cheque', label: 'يقبل شيكات' },
                     { id: 'cash', label: 'كاش فقط' },
                     { id: 'credit', label: 'ذمم / آجل' },
@@ -941,7 +1023,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                     key={f.id}
                     type="button"
                     onClick={() => setTermFilter(f.id)}
-                    className={`px-3 py-1.5 rounded-xl font-bold transition ${
+                    className={`px-3 py-1.5 rounded-xl font-bold transition whitespace-nowrap ${
                       termFilter === f.id
                         ? 'bg-amber-500 text-slate-950'
                         : 'bg-slate-950 text-slate-300 border border-slate-800 hover:border-slate-700'
@@ -965,8 +1047,17 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                     eq.suppliers.some((sp) => sp.supplierId === sup.id)
                   );
                   const erpProducts = products.filter(
-                    (p) => p.supplierName === sup.name || p.supplierName === sup.companyName
+                    (p) =>
+                      p.supplierId === sup.id ||
+                      p.supplierName === sup.name ||
+                      p.supplierName === sup.companyName
                   );
+                  const totalSupStockValue = erpProducts.reduce(
+                    (sum, p) => sum + (p.supplierPrice || p.costPrice) * Math.max(0, p.stockQty),
+                    0
+                  );
+                  const supStatus = sup.status || 'active';
+                  const isArchived = supStatus === 'archived';
                   const isDebt = sup.balance > 0;
                   const isCredit = sup.balance < 0;
                   const showWarehouseList = expandedWarehouseSupId === sup.id;
@@ -974,14 +1065,24 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                   return (
                     <div
                       key={sup.id}
-                      className="bg-slate-900/95 rounded-2xl border border-slate-800 p-5 shadow-lg flex flex-col justify-between hover:border-amber-500/40 transition space-y-4"
+                      className={`bg-slate-900/95 rounded-2xl border p-5 shadow-lg flex flex-col justify-between transition space-y-4 ${
+                        isArchived
+                          ? 'border-slate-800/70 opacity-85'
+                          : 'border-slate-800 hover:border-amber-500/40'
+                      }`}
                     >
                       {/* Top Info */}
                       <div className="space-y-3">
                         <div className="flex items-start justify-between gap-2">
-                          <div className="space-y-1">
+                          <div className="space-y-1 min-w-0">
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                              <span>{sup.country}</span>
+                              <span
+                                className={`font-bold ${
+                                  isArchived ? 'text-slate-400' : 'text-emerald-400'
+                                }`}
+                              >
+                                {isArchived ? 'مؤرشف' : 'نشط'}
+                              </span>
                               <span aria-hidden="true">·</span>
                               <span
                                 className={`font-bold ${
@@ -1001,24 +1102,41 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                             </div>
                             <h3 className="font-black text-white text-base flex items-center gap-1.5">
                               <Building2 className="w-4 h-4 text-amber-400 shrink-0" />
-                              {sup.companyName}
+                              <span className="truncate">{sup.companyName || sup.name}</span>
                             </h3>
                             <p className="text-xs text-amber-300 font-semibold flex items-center gap-1.5">
-                              <UserCheck className="w-3.5 h-3.5" />
-                              المسؤول: {sup.contactPerson}
+                              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                              جهة الاتصال: {sup.contactPerson}
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditSup(sup)}
-                              className="p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 transition"
-                              title="تعديل بيانات المورد"
-                            >
-                              <Edit3 className="w-4 h-4 text-amber-400" />
-                            </button>
-                            {onDeleteSupplier &&
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {canManageSuppliers && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditSup(sup)}
+                                  className="p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 transition"
+                                  title="تعديل بيانات المورد"
+                                >
+                                  <Edit3 className="w-4 h-4 text-amber-400" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSupplierArchive(sup)}
+                                  className="p-2 rounded-lg bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 transition"
+                                  title={isArchived ? 'إعادة تفعيل المورد' : 'أرشفة المورد'}
+                                >
+                                  {isArchived ? (
+                                    <ArchiveRestore className="w-4 h-4 text-emerald-400" />
+                                  ) : (
+                                    <Archive className="w-4 h-4 text-slate-300" />
+                                  )}
+                                </button>
+                              </>
+                            )}
+                            {canDeleteSuppliers &&
+                              onDeleteSupplier &&
                               (confirmDeleteId === sup.id ? (
                                 <div className="flex items-center gap-1 bg-red-950/70 border border-red-500/40 rounded-lg px-2 py-1 text-[10px]">
                                   <button
@@ -1027,7 +1145,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                                       onDeleteSupplier(sup.id);
                                       setConfirmDeleteId(null);
                                     }}
-                                    className="text-red-300 font-bold hover:text-white"
+                                    className="text-red-300 font-bold hover:text-white whitespace-nowrap"
                                   >
                                     تأكيد الحذف
                                   </button>
@@ -1044,7 +1162,7 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                                   type="button"
                                   onClick={() => setConfirmDeleteId(sup.id)}
                                   className="p-2 rounded-lg bg-slate-800 text-red-400 hover:bg-red-500/20 transition"
-                                  title="حذف المورد"
+                                  title="حذف المورد (Super Admin فقط)"
                                 >
                                   <Trash2 className="w-4 h-4" />
                                 </button>
@@ -1052,16 +1170,69 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap gap-4 text-xs text-slate-300 pt-2 border-t border-slate-800">
-                          {sup.phone && (
-                            <span className="flex items-center gap-1.5 font-mono">
-                              <Phone className="w-3.5 h-3.5 text-amber-400" /> {sup.phone}
-                            </span>
-                          )}
-                          {sup.email && (
+                        {/* Contact, Address & Notes */}
+                        <div className="space-y-1.5 text-xs text-slate-300 pt-2 border-t border-slate-800">
+                          <div className="flex flex-wrap gap-x-4 gap-y-1">
+                            {sup.phone && (
+                              <span className="flex items-center gap-1.5 font-mono">
+                                <Phone className="w-3.5 h-3.5 text-amber-400 shrink-0" /> {sup.phone}
+                              </span>
+                            )}
+                            {sup.email && (
+                              <span className="flex items-center gap-1.5">
+                                <Globe className="w-3.5 h-3.5 text-amber-400 shrink-0" /> {sup.email}
+                              </span>
+                            )}
                             <span className="flex items-center gap-1.5">
-                              <Globe className="w-3.5 h-3.5 text-amber-400" /> {sup.email}
+                              <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />{' '}
+                              {sup.address || sup.country}
                             </span>
+                          </div>
+                          {sup.notes && (
+                            <p className="text-[11px] text-slate-400 flex items-start gap-1.5 leading-relaxed">
+                              <StickyNote className="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" />
+                              <span>{sup.notes}</span>
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Supplier Inventory Metrics */}
+                        <div className="grid grid-cols-2 gap-2.5 bg-slate-950/75 border border-slate-800 rounded-xl p-3 text-xs">
+                          <div>
+                            <span className="text-[11px] text-slate-400 block">عدد المنتجات بالمستودع</span>
+                            <strong className="text-base font-black text-white font-mono tabular-nums">
+                              {erpProducts.length} صنف
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="text-[11px] text-slate-400 block">إجمالي قيمة المخزون</span>
+                            <strong className="text-base font-black text-emerald-400 font-mono tabular-nums">
+                              {formatMoney(totalSupStockValue)}
+                            </strong>
+                          </div>
+                        </div>
+
+                        {/* Quick Jump Actions */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {onViewSupplierProducts && (
+                            <button
+                              type="button"
+                              onClick={() => onViewSupplierProducts(sup)}
+                              className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap transition"
+                            >
+                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                              <span>عرض المنتجات ({erpProducts.length})</span>
+                            </button>
+                          )}
+                          {canEditProducts && onAddProductForSupplier && (
+                            <button
+                              type="button"
+                              onClick={() => onAddProductForSupplier(sup)}
+                              className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap transition"
+                            >
+                              <PackagePlus className="w-3.5 h-3.5 shrink-0" />
+                              <span>إضافة منتج للمستودع</span>
+                            </button>
                           )}
                         </div>
 
@@ -1071,18 +1242,20 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                             <span className="text-xs font-bold text-white">
                               البضائع والأسعار المعتمدة ({linkedCatalogGoods.length})
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenAddGoodForSupplier(sup.id)}
-                              className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20"
-                            >
-                              <Plus className="w-3 h-3" /> ربط / إضافة بضاعة
-                            </button>
+                            {canManageSuppliers && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAddGoodForSupplier(sup.id)}
+                                className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/20 whitespace-nowrap"
+                              >
+                                <Plus className="w-3 h-3" /> ربط / إضافة بضاعة
+                              </button>
+                            )}
                           </div>
 
                           {linkedCatalogGoods.length === 0 ? (
                             <p className="text-[11px] text-slate-400 py-2 text-center">
-                              لا توجد بضائع مربوطة بعد. اضغط «+ ربط / إضافة بضاعة» لتسعير أصناف هذا المورد.
+                              لا توجد بضائع مربوطة في كتالوج العقود بعد.
                             </p>
                           ) : (
                             <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
@@ -1126,32 +1299,36 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                                               ? `شيك ${sp.days}ي`
                                               : `آجل ${sp.days}ي`}
                                         </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => setEditingGoodKey(isEditingRow ? null : goodKey)}
-                                          className="p-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
-                                          title={isEditingRow ? 'إنهاء التعديل' : 'تعديل السعر والشروط'}
-                                        >
-                                          {isEditingRow ? (
-                                            <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                          ) : (
-                                            <Edit3 className="w-3.5 h-3.5" />
-                                          )}
-                                        </button>
-                                        {onRemoveGoodFromSupplier && (
-                                          <button
-                                            type="button"
-                                            onClick={() => onRemoveGoodFromSupplier(eq.id, sup.id)}
-                                            className="p-1 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20"
-                                            title="فك ارتباط البضاعة بهذا المورد"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
+                                        {canManageSuppliers && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingGoodKey(isEditingRow ? null : goodKey)}
+                                              className="p-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                                              title={isEditingRow ? 'إنهاء التعديل' : 'تعديل السعر والشروط'}
+                                            >
+                                              {isEditingRow ? (
+                                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                              ) : (
+                                                <Edit3 className="w-3.5 h-3.5" />
+                                              )}
+                                            </button>
+                                            {onRemoveGoodFromSupplier && (
+                                              <button
+                                                type="button"
+                                                onClick={() => onRemoveGoodFromSupplier(eq.id, sup.id)}
+                                                className="p-1 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20"
+                                                title="فك ارتباط البضاعة بهذا المورد"
+                                              >
+                                                <Trash2 className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
+                                          </>
                                         )}
                                       </div>
                                     </div>
 
-                                    {isEditingRow && (
+                                    {isEditingRow && canManageSuppliers && (
                                       <div className="flex flex-wrap items-center gap-2 text-[11px] pt-2 border-t border-slate-800">
                                         <label className="text-slate-400">السعر ({sym}):</label>
                                         <input
@@ -1269,24 +1446,28 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                         </div>
 
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenOpModal('purchase', sup.id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 text-[11px] font-bold flex items-center gap-1"
-                            >
-                              <ShoppingBag className="w-3.5 h-3.5" />
-                              + فاتورة شراء
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenOpModal('payment', sup.id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 text-[11px] font-bold flex items-center gap-1"
-                            >
-                              <Wallet className="w-3.5 h-3.5" />
-                              تسجيل سداد
-                            </button>
-                          </div>
+                          {canManageSuppliers ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenOpModal('purchase', sup.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                                + فاتورة شراء
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenOpModal('payment', sup.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <Wallet className="w-3.5 h-3.5 shrink-0" />
+                                تسجيل سداد
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-500">عرض الموردين</span>
+                          )}
 
                           <button
                             type="button"
@@ -1295,9 +1476,9 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                               setStmtToDate('');
                               setSelectedSupplierId(sup.id);
                             }}
-                            className="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-xs font-bold transition flex items-center gap-1.5"
+                            className="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap"
                           >
-                            <FileText className="w-3.5 h-3.5" />
+                            <FileText className="w-3.5 h-3.5 shrink-0" />
                             كشف الحساب ({(sup.transactions || []).length})
                           </button>
                         </div>
@@ -1489,9 +1670,9 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
       </div>
 
       {/* Add / Edit Supplier Modal */}
-      {isSupModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 no-print">
-          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-md w-full shadow-2xl p-6 space-y-4">
+      {isSupModalOpen && canManageSuppliers && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto no-print">
+          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-lg w-full shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-lg font-bold text-white">
                 {editingSupplier ? 'تعديل بيانات المورد والشركة' : 'إضافة مورد وشركة جديدة'}
@@ -1503,27 +1684,40 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
 
             <form onSubmit={handleSaveSupplier} className="space-y-3 text-xs">
               <div>
-                <label className="block text-slate-300 font-medium mb-1">اسم الشركة *</label>
+                <label className="block text-slate-300 font-medium mb-1">اسم المورد / الشركة *</label>
                 <input
                   type="text"
                   required
                   value={supForm.companyName}
                   onChange={(e) => setSupForm({ ...supForm, companyName: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                  placeholder="مثال: شركة النور للطاقة - الخليل"
+                  placeholder="مثال: ما تحت الشمس (التلاحمة)"
                 />
               </div>
 
-              <div>
-                <label className="block text-slate-300 font-medium mb-1">اسم المورد (الشخص المسؤول) *</label>
-                <input
-                  type="text"
-                  required
-                  value={supForm.contactPerson}
-                  onChange={(e) => setSupForm({ ...supForm, contactPerson: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                  placeholder="مثال: أ. سامر الجعبري"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">جهة الاتصال (الشخص المسؤول) *</label>
+                  <input
+                    type="text"
+                    required
+                    value={supForm.contactPerson}
+                    onChange={(e) => setSupForm({ ...supForm, contactPerson: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    placeholder="مثال: أ. سامر الجعبري"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">الحالة</label>
+                  <select
+                    value={supForm.status}
+                    onChange={(e) => setSupForm({ ...supForm, status: e.target.value as 'active' | 'archived' })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  >
+                    <option value="active">نشط</option>
+                    <option value="archived">مؤرشف</option>
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1539,13 +1733,16 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">المدينة / الموقع</label>
+                  <label className="block text-slate-300 font-medium mb-1">العنوان / المدينة</label>
                   <input
                     type="text"
                     required
-                    value={supForm.country}
-                    onChange={(e) => setSupForm({ ...supForm, country: e.target.value })}
+                    value={supForm.address}
+                    onChange={(e) =>
+                      setSupForm({ ...supForm, address: e.target.value, country: e.target.value })
+                    }
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    placeholder="فلسطين - الخليل"
                   />
                 </div>
               </div>
@@ -1598,6 +1795,17 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white disabled:opacity-50"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-300 font-medium mb-1">ملاحظات (اختياري)</label>
+                <textarea
+                  rows={2}
+                  value={supForm.notes}
+                  onChange={(e) => setSupForm({ ...supForm, notes: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                  placeholder="تفاصيل الشحن أو الوكالة أو ملاحظات التعامل..."
+                />
               </div>
 
               <div className="flex justify-end gap-3 pt-2">

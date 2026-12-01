@@ -137,6 +137,9 @@ export interface Supplier {
   contactPerson: string;
   phone: string;
   email: string;
+  address?: string;
+  notes?: string;
+  status?: 'active' | 'archived';
   balance: number;
   country: string;
   paymentTerm?: PaymentTermType;
@@ -411,8 +414,12 @@ export interface Product {
   minLimit: number;
   unit: string;
   serialNumbers: string[];
+  supplierId?: string;
   supplierName: string;
   supplierPrice: number;
+  profitPercentage?: number;
+  warranty?: string;
+  active?: boolean;
   imageUrl?: string;
   thumbnailUrl?: string;
   galleryImages?: string[];
@@ -1311,4 +1318,88 @@ export interface SolarKnowledgeArticle {
   keywords: string[];
   isPublished: boolean;
   sortOrder: number;
+}
+
+export type AuditEntityType =
+  | 'product'
+  | 'price'
+  | 'inventory'
+  | 'supplier'
+  | 'user'
+  | 'security';
+
+export type AuditOperationType =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'archive'
+  | 'price_change'
+  | 'stock_added'
+  | 'stock_deducted'
+  | 'stock_reserved'
+  | 'reservation_released'
+  | 'stock_reset'
+  | 'excel_import'
+  | 'role_change'
+  | 'permission_denied'
+  | 'validation_failed';
+
+export interface AuditLogRecord {
+  id: string;
+  entityType: AuditEntityType;
+  entityId: string;
+  entityName: string;
+  operationType: AuditOperationType;
+  fieldChanged?: string;
+  oldValue?: string;
+  newValue?: string;
+  oldPurchasePrice?: number;
+  newPurchasePrice?: number;
+  oldSalePrice?: number;
+  newSalePrice?: number;
+  oldProfitPercentage?: number;
+  newProfitPercentage?: number;
+  quantityDelta?: number;
+  supplierName?: string;
+  reason?: string;
+  performedBy: string;
+  performedByName?: string;
+  performedByRole?: string;
+  timestampIso: string;
+  status?: 'success' | 'failed';
+}
+
+export interface ExcelImportPreviewRow {
+  rowNumber: number;
+  supplierName: string;
+  supplierId?: string;
+  rawCategory: string;
+  category: Product['category'];
+  brand: string;
+  productName: string;
+  model: string;
+  purchasePrice: number;
+  profitPercentage: number;
+  sellingPrice: number;
+  quantity: number;
+  warranty: string;
+  status: 'valid' | 'warning' | 'error';
+  errors: string[];
+  warnings: string[];
+  isDuplicate: boolean;
+  existingProductId?: string;
+  missingSupplier: boolean;
+}
+
+export interface ExcelImportPreviewResult {
+  fileName: string;
+  totalRows: number;
+  validCount: number;
+  warningCount: number;
+  errorCount: number;
+  missingColumns: string[];
+  missingSupplierNames: string[];
+  fileError?: string;
+  rows: ExcelImportPreviewRow[];
+  canExecute: boolean;
 }

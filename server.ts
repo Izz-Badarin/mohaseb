@@ -24,6 +24,31 @@ import {
   sanitizeKbArticlesForAi,
 } from './server/energyConsultantGuard.js';
 import { buildRagConsultation } from './src/utils/solarKnowledgeEngine.js';
+import * as XLSX from 'xlsx';
+import { initialSuppliers, MATAHT_ALSHAMS_PRODUCTS } from './src/mockData.js';
+import {
+  calculateProfitPercentageFromPrices,
+  calculateSellingPriceFromPurchase,
+  getDefaultProfitPercentageForCategory,
+} from './src/utils/pricingPolicy.js';
+import {
+  buildProductsTemplateWorkbook,
+  parseAndValidateExcelBuffer,
+} from './src/utils/excelProductImport.js';
+import {
+  buildInventoryAuditLog,
+  buildPriceAuditLog,
+  buildProductLifecycleAuditLog,
+  buildSecurityOrUserAuditLog,
+  buildSupplierAuditLog,
+} from './src/services/auditService.js';
+import type {
+  AuditLogRecord,
+  ExcelImportPreviewRow,
+  Product,
+  Supplier,
+  UserRole,
+} from './src/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -625,6 +650,73 @@ const INQUIRY_RECIPIENTS_FILE = path.join(CACHE_DIR, 'inquiry-recipients.json');
 const AI_LOGS_FILE = path.join(CACHE_DIR, 'ai-logs.json');
 const AI_USAGE_LOGS_FILE = path.join(CACHE_DIR, 'ai-usage-logs.json');
 const SOLAR_KB_FILE = path.join(CACHE_DIR, 'solar-knowledge-base.json');
+const INVENTORY_API_STATE_FILE = path.join(CACHE_DIR, 'inventory-api-state.json');
+
+interface PersistedInventoryApiState {
+  suppliers: Supplier[];
+  products: Product[];
+  auditLogs: AuditLogRecord[];
+}
+
+function readInventoryApiState(): PersistedInventoryApiState {
+  try {
+    if (fs.existsSync(INVENTORY_API_STATE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(INVENTORY_API_STATE_FILE, 'utf8'));
+      if (parsed && Array.isArray(parsed.suppliers) && Array.isArray(parsed.products)) {
+        return {
+          suppliers: parsed.suppliers,
+          products: parsed.products,
+          auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+        };
+      }
+    }
+  } catch {
+    // Fallback to clean seed
+  }
+  return {
+    suppliers: [...initialSuppliers],
+    products: [...MATAHT_ALSHAMS_PRODUCTS],
+    auditLogs: [],
+  };
+}
+
+function writeInventoryApiState(state: PersistedInventoryApiState): void {
+  try {
+    ensureCacheDir();
+    fs.writeFileSync(
+      INVENTORY_API_STATE_FILE,
+      JSON.stringify({
+        suppliers: state.suppliers,
+        products: state.products,
+        auditLogs: state.auditLogs.slice(0, 1500),
+      }),
+      'utf8'
+    );
+  } catch {
+    // Ignore non-blocking disk write error
+  }
+}
+
+function resolveApiActor(req: Request): {
+  authenticated: boolean;
+  email: string;
+  displayName: string;
+  role: UserRole;
+} {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const headerEmail = String(req.headers['x-user-email'] || '').trim().toLowerCase();
+  const headerName = String(req.headers['x-user-name'] || '').trim();
+  const headerRole = String(req.headers['x-user-role'] || '').trim().toLowerCase() as UserRole;
+  const validRoles: UserRole[] = ['super_admin', 'admin', 'editor', 'viewer', 'user'];
+  const role: UserRole = validRoles.includes(headerRole) ? headerRole : 'viewer';
+  const authenticated = Boolean(authHeader.startsWith('Bearer ') && authHeader.length > 10) || Boolean(headerEmail);
+  return {
+    authenticated,
+    email: headerEmail || 'api-client@rawafid.ps',
+    displayName: headerName || headerEmail || 'API Client',
+    role,
+  };
+}
 
 let memoryPublicShowcase: Record<string, unknown> | null = null;
 const inquiryRateMap = new Map<string, number>();
@@ -1980,6 +2072,692 @@ async function startServer() {
         error: err?.message || 'حدث خطأ أثناء تحليل البيانات المالية عبر الذكاء الاصطناعي.',
       });
     }
+  });
+
+  // ------------------------------------------------------------------
+  // Inventory, Suppliers, Pricing Policy, Excel Import & Audit APIs
+  // ------------------------------------------------------------------
+  app.get('/api/openapi.yaml', (_req: Request, res: Response) => {
+    const specPath = path.resolve(__dirname, 'docs/openapi.yaml');
+    if (fs.existsSync(specPath)) {
+      res.setHeader('Content-Type', 'application/yaml; charset=utf-8');
+      res.sendFile(specPath);
+      return;
+    }
+    res.status(404).json({ ok: false, error: 'OpenAPI specification not found' });
+  });
+
+  app.get('/api/templates/products_import_template.xlsx', (_req: Request, res: Response) => {
+    const tplPath = path.resolve(__dirname, 'public/templates/products_import_template.xlsx');
+    if (fs.existsSync(tplPath)) {
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="products_import_template.xlsx"'
+      );
+      res.sendFile(tplPath);
+      return;
+    }
+    const wb = buildProductsTemplateWorkbook();
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="products_import_template.xlsx"'
+    );
+    res.send(buf);
+  });
+
+  app.get('/api/suppliers', (_req: Request, res: Response) => {
+    const state = readInventoryApiState();
+    const suppliersWithSummary = state.suppliers.map((sup) => {
+      const linked = state.products.filter(
+        (p) =>
+          p.supplierId === sup.id ||
+          p.supplierName.trim().toLowerCase() === sup.name.trim().toLowerCase()
+      );
+      const inventoryPurchaseValue = linked.reduce(
+        (sum, p) => sum + Number(p.costPrice || p.supplierPrice || 0) * Number(p.stockQty || 0),
+        0
+      );
+      return {
+        ...sup,
+        status: sup.status || 'active',
+        productCount: linked.length,
+        inventoryPurchaseValue: Number(inventoryPurchaseValue.toFixed(2)),
+      };
+    });
+    res.json({ ok: true, suppliers: suppliersWithSummary });
+  });
+
+  app.post('/api/suppliers', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      state.auditLogs.unshift(
+        buildSecurityOrUserAuditLog({
+          entityType: 'security',
+          entityId: 'api-suppliers-create',
+          entityName: 'إنشاء مورد جديد (API)',
+          operationType: 'permission_denied',
+          reason: `محاولة غير مصرح بها من الدور (${actor.role})`,
+          actor,
+        })
+      );
+      writeInventoryApiState(state);
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية إضافة موردين.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, any>;
+    const name = String(body.name || '').trim();
+    if (!name) {
+      res.status(400).json({ ok: false, error: 'اسم المورد مطلوب.' });
+      return;
+    }
+    const created: Supplier = {
+      id: String(body.id || `sup-${Date.now()}`),
+      name,
+      companyName: String(body.companyName || name),
+      contactPerson: String(body.contactPerson || 'مسؤول المبيعات'),
+      phone: String(body.phone || ''),
+      email: String(body.email || ''),
+      address: String(body.address || ''),
+      notes: String(body.notes || ''),
+      status: body.status === 'archived' ? 'archived' : 'active',
+      balance: Number(body.balance) || 0,
+      country: String(body.country || body.address || 'فلسطين'),
+      paymentTerm: body.paymentTerm || 'credit',
+      paymentDays: Number(body.paymentDays) || 30,
+      transactions: [],
+    };
+    state.suppliers.unshift(created);
+    state.auditLogs.unshift(
+      buildSupplierAuditLog({
+        supplier: created,
+        operationType: 'create',
+        reason: 'إضافة مورد جديد عبر API',
+        actor,
+      })
+    );
+    writeInventoryApiState(state);
+    res.status(201).json({ ok: true, supplier: created });
+  });
+
+  app.patch('/api/suppliers/:id', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      state.auditLogs.unshift(
+        buildSecurityOrUserAuditLog({
+          entityType: 'security',
+          entityId: req.params.id,
+          entityName: 'تعديل مورد (API)',
+          operationType: 'permission_denied',
+          reason: `محاولة تعديل مورد من الدور (${actor.role})`,
+          actor,
+        })
+      );
+      writeInventoryApiState(state);
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية تعديل الموردين.' });
+      return;
+    }
+    const idx = state.suppliers.findIndex((s) => s.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ ok: false, error: 'المورد غير موجود.' });
+      return;
+    }
+    const prev = state.suppliers[idx];
+    const body = (req.body || {}) as Record<string, any>;
+    const updated: Supplier = {
+      ...prev,
+      ...body,
+      id: prev.id,
+    };
+    state.suppliers[idx] = updated;
+    const isStatusFlip = body.status && body.status !== (prev.status || 'active');
+    state.auditLogs.unshift(
+      buildSupplierAuditLog({
+        supplier: updated,
+        operationType: isStatusFlip ? 'archive' : 'update',
+        fieldChanged: isStatusFlip ? 'status' : 'details',
+        oldValue: isStatusFlip ? prev.status || 'active' : prev.name,
+        newValue: isStatusFlip ? updated.status : updated.name,
+        reason: String(body.reason || (isStatusFlip ? 'تغيير حالة المورد' : 'تحديث بيانات المورد')),
+        actor,
+      })
+    );
+    writeInventoryApiState(state);
+    res.json({ ok: true, supplier: updated });
+  });
+
+  app.delete('/api/suppliers/:id', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    if (actor.role !== 'super_admin') {
+      state.auditLogs.unshift(
+        buildSecurityOrUserAuditLog({
+          entityType: 'security',
+          entityId: req.params.id,
+          entityName: 'حذف مورد (API)',
+          operationType: 'permission_denied',
+          reason: `حذف المورد مقتصر على مدير النظام الرئيسي فقط (${actor.role})`,
+          actor,
+        })
+      );
+      writeInventoryApiState(state);
+      res.status(403).json({ ok: false, error: 'حذف المورد مسموح فقط لمدير النظام الرئيسي (Super Admin).' });
+      return;
+    }
+    const target = state.suppliers.find((s) => s.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'المورد غير موجود.' });
+      return;
+    }
+    state.suppliers = state.suppliers.filter((s) => s.id !== target.id);
+    state.auditLogs.unshift(
+      buildSupplierAuditLog({
+        supplier: target,
+        operationType: 'delete',
+        reason: String(req.body?.reason || 'حذف المورد نهائياً'),
+        actor,
+      })
+    );
+    writeInventoryApiState(state);
+    res.json({ ok: true, deletedId: target.id });
+  });
+
+  app.get('/api/products', (req: Request, res: Response) => {
+    const state = readInventoryApiState();
+    const supplierId = String(req.query.supplierId || '').trim();
+    const category = String(req.query.category || '').trim();
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const activeOnly = req.query.activeOnly === 'true';
+
+    const filtered = state.products.filter((p) => {
+      if (supplierId && p.supplierId !== supplierId) return false;
+      if (category && p.category !== category) return false;
+      if (activeOnly && p.active === false) return false;
+      if (search) {
+        const hay = `${p.name} ${p.brand} ${p.model} ${p.sku || ''} ${p.supplierName}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    const totalPurchaseValue = filtered.reduce(
+      (sum, p) => sum + Number(p.costPrice || p.supplierPrice || 0) * Number(p.stockQty || 0),
+      0
+    );
+    const totalSellingValue = filtered.reduce(
+      (sum, p) => sum + Number(p.sellingPrice || 0) * Number(p.stockQty || 0),
+      0
+    );
+    res.json({
+      ok: true,
+      products: filtered,
+      kpis: {
+        totalProducts: filtered.length,
+        totalSuppliers: state.suppliers.length,
+        totalPurchaseValue: Number(totalPurchaseValue.toFixed(2)),
+        totalSellingValue: Number(totalSellingValue.toFixed(2)),
+        expectedProfit: Number((totalSellingValue - totalPurchaseValue).toFixed(2)),
+      },
+    });
+  });
+
+  app.post('/api/products', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      state.auditLogs.unshift(
+        buildSecurityOrUserAuditLog({
+          entityType: 'security',
+          entityId: 'api-products-create',
+          entityName: 'إضافة منتج (API)',
+          operationType: 'permission_denied',
+          reason: `محاولة غير مصرح بها من الدور (${actor.role})`,
+          actor,
+        })
+      );
+      writeInventoryApiState(state);
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية إضافة منتجات.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, any>;
+    const category = (body.category || 'accessories') as Product['category'];
+    const costPrice = Math.max(0, Number(body.costPrice ?? body.purchasePrice) || 0);
+    const defaultPct = getDefaultProfitPercentageForCategory(category);
+    let profitPercentage =
+      body.profitPercentage !== undefined ? Number(body.profitPercentage) : defaultPct;
+    let sellingPrice =
+      body.sellingPrice !== undefined && Number(body.sellingPrice) > 0
+        ? Number(body.sellingPrice)
+        : calculateSellingPriceFromPurchase(costPrice, profitPercentage);
+    if (body.sellingPrice !== undefined && body.profitPercentage === undefined && costPrice > 0) {
+      profitPercentage = calculateProfitPercentageFromPrices(costPrice, sellingPrice);
+    }
+
+    const prod: Product = {
+      id: String(body.id || `prd-${Date.now()}`),
+      sku: String(body.sku || `SKU-${Date.now().toString().slice(-5)}`),
+      name: String(body.name || '').trim(),
+      category,
+      brand: String(body.brand || ''),
+      model: String(body.model || ''),
+      specs: body.specs ? String(body.specs) : undefined,
+      costPrice,
+      supplierPrice: costPrice,
+      profitPercentage,
+      sellingPrice,
+      stockQty: Math.max(0, Number(body.stockQty) || 0),
+      minLimit: Math.max(0, Number(body.minLimit) || 5),
+      unit: String(body.unit || 'قطعة'),
+      warranty: String(body.warranty || '5 سنوات'),
+      active: body.active !== false,
+      serialNumbers: Array.isArray(body.serialNumbers) ? body.serialNumbers : [],
+      supplierId: body.supplierId ? String(body.supplierId) : undefined,
+      supplierName: String(body.supplierName || 'ما تحت الشمس (التلاحمة)'),
+      connectionType: body.connectionType || 'هجين',
+      stockAvailability: Number(body.stockQty) > 0 ? 'متوفر' : 'غير متوفر',
+    };
+    if (!prod.name) {
+      res.status(400).json({ ok: false, error: 'اسم المنتج مطلوب.' });
+      return;
+    }
+    state.products.unshift(prod);
+    const auditLog = buildProductLifecycleAuditLog({
+      product: prod,
+      operationType: 'create',
+      reason: String(body.reason || 'إضافة منتج جديد'),
+      actor,
+    });
+    state.auditLogs.unshift(auditLog);
+    writeInventoryApiState(state);
+    res.status(201).json({ ok: true, product: prod, auditLog });
+  });
+
+  app.patch('/api/products/:id', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      state.auditLogs.unshift(
+        buildSecurityOrUserAuditLog({
+          entityType: 'security',
+          entityId: req.params.id,
+          entityName: 'تعديل منتج (API)',
+          operationType: 'permission_denied',
+          reason: `محاولة تعديل منتج/أسعار من الدور (${actor.role})`,
+          actor,
+        })
+      );
+      writeInventoryApiState(state);
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية تعديل المنتجات أو الأسعار.' });
+      return;
+    }
+    const idx = state.products.findIndex((p) => p.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ ok: false, error: 'المنتج غير موجود.' });
+      return;
+    }
+    const prev = state.products[idx];
+    const body = (req.body || {}) as Record<string, any>;
+    const oldCost = Number(prev.costPrice ?? prev.supplierPrice ?? 0);
+    const oldSale = Number(prev.sellingPrice ?? 0);
+    const oldPct =
+      prev.profitPercentage ?? calculateProfitPercentageFromPrices(oldCost, oldSale);
+
+    const nextCost =
+      body.costPrice !== undefined || body.purchasePrice !== undefined
+        ? Math.max(0, Number(body.costPrice ?? body.purchasePrice))
+        : oldCost;
+    let nextPct =
+      body.profitPercentage !== undefined ? Number(body.profitPercentage) : oldPct;
+    let nextSale =
+      body.sellingPrice !== undefined
+        ? Math.max(0, Number(body.sellingPrice))
+        : body.profitPercentage !== undefined || body.costPrice !== undefined || body.purchasePrice !== undefined
+          ? calculateSellingPriceFromPurchase(nextCost, nextPct)
+          : oldSale;
+    if (body.sellingPrice !== undefined && body.profitPercentage === undefined && nextCost > 0) {
+      nextPct = calculateProfitPercentageFromPrices(nextCost, nextSale);
+    }
+
+    const priceChanged =
+      nextCost !== oldCost || nextSale !== oldSale || nextPct !== oldPct;
+    const reason = String(body.reason || '').trim();
+    if (priceChanged && !reason) {
+      state.auditLogs.unshift(
+        buildSecurityOrUserAuditLog({
+          entityType: 'security',
+          entityId: prev.id,
+          entityName: prev.name,
+          operationType: 'validation_failed',
+          fieldChanged: 'reason',
+          reason: 'محاولة تعديل السعر بدون إدخال سبب التعديل الإلزامي',
+          actor,
+        })
+      );
+      writeInventoryApiState(state);
+      res.status(400).json({ ok: false, error: 'سبب تعديل السعر إلزامي عند تغيير الأسعار أو هامش الربح.' });
+      return;
+    }
+
+    const updated: Product = {
+      ...prev,
+      ...body,
+      id: prev.id,
+      costPrice: nextCost,
+      supplierPrice: nextCost,
+      profitPercentage: nextPct,
+      sellingPrice: nextSale,
+    };
+    state.products[idx] = updated;
+
+    if (priceChanged) {
+      state.auditLogs.unshift(
+        buildPriceAuditLog({
+          product: updated,
+          oldPurchasePrice: oldCost,
+          newPurchasePrice: nextCost,
+          oldSalePrice: oldSale,
+          newSalePrice: nextSale,
+          oldProfitPercentage: oldPct,
+          newProfitPercentage: nextPct,
+          reason,
+          actor,
+        })
+      );
+    } else {
+      state.auditLogs.unshift(
+        buildProductLifecycleAuditLog({
+          product: updated,
+          operationType: 'update',
+          reason: reason || 'تحديث بيانات المنتج',
+          actor,
+        })
+      );
+    }
+    writeInventoryApiState(state);
+    res.json({ ok: true, product: updated });
+  });
+
+  app.delete('/api/products/:id', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية حذف المنتجات.' });
+      return;
+    }
+    const target = state.products.find((p) => p.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'المنتج غير موجود.' });
+      return;
+    }
+    state.products = state.products.filter((p) => p.id !== target.id);
+    state.auditLogs.unshift(
+      buildProductLifecycleAuditLog({
+        product: target,
+        operationType: 'delete',
+        reason: String(req.body?.reason || 'حذف المنتج من المستودع'),
+        actor,
+      })
+    );
+    writeInventoryApiState(state);
+    res.json({ ok: true, deletedId: target.id });
+  });
+
+  app.get('/api/products/:id/price-history', (req: Request, res: Response) => {
+    const state = readInventoryApiState();
+    const history = state.auditLogs.filter(
+      (l) => l.entityId === req.params.id && l.operationType === 'price_change'
+    );
+    res.json({ ok: true, productId: req.params.id, history });
+  });
+
+  app.patch('/api/products/:id/stock', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية تعديل المخزون.' });
+      return;
+    }
+    const idx = state.products.findIndex((p) => p.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ ok: false, error: 'المنتج غير موجود.' });
+      return;
+    }
+    const nextQty = Number(req.body?.stockQty);
+    if (!Number.isFinite(nextQty) || nextQty < 0) {
+      res.status(400).json({ ok: false, error: 'الكمية غير صالحة.' });
+      return;
+    }
+    const prev = state.products[idx];
+    const updated: Product = {
+      ...prev,
+      stockQty: nextQty,
+      stockAvailability: nextQty > 0 ? 'متوفر' : 'غير متوفر',
+    };
+    state.products[idx] = updated;
+    state.auditLogs.unshift(
+      buildInventoryAuditLog({
+        product: updated,
+        operationType: nextQty === 0 ? 'stock_reset' : nextQty >= prev.stockQty ? 'stock_added' : 'stock_deducted',
+        oldQty: prev.stockQty,
+        newQty: nextQty,
+        reason: String(req.body?.reason || 'تحديث المخزون عبر API'),
+        actor,
+      })
+    );
+    writeInventoryApiState(state);
+    res.json({ ok: true, product: updated });
+  });
+
+  app.post('/api/products/import/preview', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية استيراد ملفات Excel.' });
+      return;
+    }
+    const fileName = String(req.body?.fileName || 'import.xlsx');
+    const base64 = String(req.body?.base64 || '');
+    if (!base64) {
+      res.status(400).json({ ok: false, error: 'محتوى ملف Excel مفقود.' });
+      return;
+    }
+    const nodeBuf = Buffer.from(base64, 'base64');
+    const arrayBuf = nodeBuf.buffer.slice(nodeBuf.byteOffset, nodeBuf.byteOffset + nodeBuf.byteLength);
+    const state = readInventoryApiState();
+    const preview = parseAndValidateExcelBuffer(
+      arrayBuf,
+      fileName,
+      state.products,
+      state.suppliers
+    );
+    res.json({ ok: true, preview });
+  });
+
+  app.post('/api/products/import/execute', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية تنفيذ استيراد Excel.' });
+      return;
+    }
+    const rows = Array.isArray(req.body?.rows) ? (req.body.rows as ExcelImportPreviewRow[]) : [];
+    const createMissingSuppliers = req.body?.createMissingSuppliers !== false;
+    const duplicateStrategy = req.body?.duplicateStrategy === 'skip' ? 'skip' : 'update';
+    if (rows.length === 0 || rows.some((r) => r.status === 'error')) {
+      res.status(400).json({ ok: false, error: 'لا يمكن تنفيذ الاستيراد لوجود أخطاء أو صفوف فارغة.' });
+      return;
+    }
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    const supByName = new Map(state.suppliers.map((s) => [s.name.trim().toLowerCase(), s]));
+
+    for (const row of rows) {
+      let sup = supByName.get(row.supplierName.trim().toLowerCase());
+      if (!sup && createMissingSuppliers && row.supplierName.trim()) {
+        sup = {
+          id: `sup-imp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          name: row.supplierName.trim(),
+          companyName: row.supplierName.trim(),
+          contactPerson: 'مسؤول المبيعات',
+          phone: '',
+          email: '',
+          status: 'active',
+          balance: 0,
+          country: 'فلسطين',
+          paymentTerm: 'credit',
+          paymentDays: 30,
+        };
+        state.suppliers.unshift(sup);
+        supByName.set(sup.name.toLowerCase(), sup);
+        state.auditLogs.unshift(
+          buildSupplierAuditLog({
+            supplier: sup,
+            operationType: 'create',
+            reason: 'إنشاء مورد تلقائي أثناء استيراد Excel',
+            actor,
+          })
+        );
+      }
+
+      if (row.existingProductId) {
+        if (duplicateStrategy === 'skip') continue;
+        const pIdx = state.products.findIndex((p) => p.id === row.existingProductId);
+        if (pIdx >= 0) {
+          const prev = state.products[pIdx];
+          const updated: Product = {
+            ...prev,
+            supplierId: sup?.id || prev.supplierId,
+            supplierName: sup?.name || row.supplierName,
+            costPrice: row.purchasePrice,
+            supplierPrice: row.purchasePrice,
+            profitPercentage: row.profitPercentage,
+            sellingPrice: row.sellingPrice,
+            stockQty: prev.stockQty + row.quantity,
+            warranty: row.warranty || prev.warranty,
+          };
+          state.products[pIdx] = updated;
+          updatedCount += 1;
+          state.auditLogs.unshift(
+            buildProductLifecycleAuditLog({
+              product: updated,
+              operationType: 'excel_import',
+              reason: 'تحديث منتج مكرر عبر استيراد Excel',
+              actor,
+            })
+          );
+          continue;
+        }
+      }
+
+      const created: Product = {
+        id: `prd-imp-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+        sku: `IMP-${row.rowNumber}-${Date.now().toString().slice(-4)}`,
+        name: row.productName,
+        category: row.category,
+        brand: row.brand,
+        model: row.model,
+        costPrice: row.purchasePrice,
+        supplierPrice: row.purchasePrice,
+        profitPercentage: row.profitPercentage,
+        sellingPrice: row.sellingPrice,
+        stockQty: row.quantity,
+        minLimit: 5,
+        unit: row.category === 'panels' ? 'لوح' : row.category === 'batteries' ? 'بطارية' : 'جهاز',
+        warranty: row.warranty || '5 سنوات',
+        active: true,
+        serialNumbers: [],
+        supplierId: sup?.id,
+        supplierName: sup?.name || row.supplierName,
+        connectionType: 'هجين',
+        stockAvailability: row.quantity > 0 ? 'متوفر' : 'غير متوفر',
+      };
+      state.products.unshift(created);
+      createdCount += 1;
+      state.auditLogs.unshift(
+        buildProductLifecycleAuditLog({
+          product: created,
+          operationType: 'excel_import',
+          reason: 'استيراد منتج جديد من ملف Excel',
+          actor,
+        })
+      );
+    }
+
+    writeInventoryApiState(state);
+    res.json({ ok: true, createdCount, updatedCount });
+  });
+
+  app.get('/api/audit-logs', (req: Request, res: Response) => {
+    const actor = resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      return;
+    }
+    if (actor.role !== 'super_admin' && actor.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'مركز التدقيق مخصص للمدراء فقط.' });
+      return;
+    }
+    const state = readInventoryApiState();
+    const entityType = String(req.query.entityType || '').trim();
+    const operationType = String(req.query.operationType || '').trim();
+    const entityId = String(req.query.entityId || '').trim();
+
+    const logs = state.auditLogs.filter((l) => {
+      if (actor.role !== 'super_admin' && (l.entityType === 'user' || l.entityType === 'security')) {
+        return false;
+      }
+      if (entityType && l.entityType !== entityType) return false;
+      if (operationType && l.operationType !== operationType) return false;
+      if (entityId && l.entityId !== entityId) return false;
+      return true;
+    });
+    res.json({ ok: true, logs });
   });
 
   if (!isProduction) {

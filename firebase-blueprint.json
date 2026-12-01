@@ -108,8 +108,14 @@
         "workspaceId": { "type": "string" },
         "name": { "type": "string" },
         "category": { "type": "string" },
-        "stockQty": { "type": "number" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "costPrice": { "type": "number" },
+        "profitPercentage": { "type": "number" },
         "sellingPrice": { "type": "number" },
+        "stockQty": { "type": "number" },
+        "warranty": { "type": "string" },
+        "active": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -139,6 +145,9 @@
         "id": { "type": "string" },
         "workspaceId": { "type": "string" },
         "name": { "type": "string" },
+        "address": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "archived"] },
         "balance": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -303,6 +312,50 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ErpAuditLog": {
+      "title": "ErpAuditLog",
+      "description": "Immutable ERP audit trail log for prices, inventory, suppliers, products, users, and security events",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "entityType": { "type": "string", "enum": ["product", "price", "inventory", "supplier", "user", "security"] },
+        "entityId": { "type": "string" },
+        "entityName": { "type": "string" },
+        "operationType": { "type": "string" },
+        "fieldChanged": { "type": "string" },
+        "oldValue": { "type": "string" },
+        "newValue": { "type": "string" },
+        "oldPurchasePrice": { "type": "number" },
+        "newPurchasePrice": { "type": "number" },
+        "oldSalePrice": { "type": "number" },
+        "newSalePrice": { "type": "number" },
+        "oldProfitPercentage": { "type": "number" },
+        "newProfitPercentage": { "type": "number" },
+        "quantityDelta": { "type": "number" },
+        "supplierName": { "type": "string" },
+        "reason": { "type": "string" },
+        "performedBy": { "type": "string" },
+        "performedByName": { "type": "string" },
+        "performedByRole": { "type": "string" },
+        "timestampIso": { "type": "string" },
+        "status": { "type": "string", "enum": ["success", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "entityType",
+        "entityId",
+        "entityName",
+        "operationType",
+        "performedBy",
+        "timestampIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -429,6 +482,10 @@
     "/solar_knowledge_base/{docId}": {
       "schema": { "$ref": "#/entities/SolarKnowledgeArticle" },
       "description": "Published solar engineering knowledge base articles (Deye, Jinko, HV Batteries, Solar articles, FAQs)"
+    },
+    "/erp_audit_logs/{docId}": {
+      "schema": { "$ref": "#/entities/ErpAuditLog" },
+      "description": "Immutable ERP audit logs (no update or delete allowed)"
     }
   }
 }

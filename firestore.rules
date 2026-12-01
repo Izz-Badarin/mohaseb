@@ -231,12 +231,17 @@ service cloud.firestore {
         && d.keys().hasOnly([
           'id', 'workspaceId', 'name', 'category', 'brand', 'model', 'connectionType',
           'stockAvailability', 'costPrice', 'sellingPrice', 'stockQty', 'minLimit', 'unit',
-          'serialNumbers', 'supplierName', 'supplierPrice', 'imageUrl', 'thumbnailUrl',
-          'galleryImages', 'specs', 'sku', 'updatedBy', 'createdAt', 'updatedAt'
+          'serialNumbers', 'supplierId', 'supplierName', 'supplierPrice', 'profitPercentage',
+          'warranty', 'active', 'imageUrl', 'thumbnailUrl', 'galleryImages', 'specs', 'sku',
+          'updatedBy', 'createdAt', 'updatedAt'
         ])
         && isNonEmptyStr(d.name, 220)
         && d.category in ['panels', 'inverters', 'batteries', 'wind', 'breakers', 'cables', 'mounting', 'accessories']
-        && isFiniteNum(d.stockQty, 0, 10000000);
+        && isFiniteNum(d.stockQty, 0, 10000000)
+        && (!('profitPercentage' in d) || isFiniteNum(d.profitPercentage, -100, 1000))
+        && (!('active' in d) || d.active is bool)
+        && (!('warranty' in d) || isOptStr(d.warranty, 200))
+        && (!('supplierId' in d) || isOptStr(d.supplierId, 120));
     }
 
     function isValidClient(d) {
@@ -254,11 +259,40 @@ service cloud.firestore {
       return d.keys().hasAll(['id', 'workspaceId', 'name', 'createdAt', 'updatedAt'])
         && d.keys().hasOnly([
           'id', 'workspaceId', 'name', 'companyName', 'contactPerson', 'phone', 'email',
-          'balance', 'country', 'paymentTerm', 'paymentDays', 'transactions',
-          'updatedBy', 'createdAt', 'updatedAt'
+          'address', 'notes', 'status', 'balance', 'country', 'paymentTerm', 'paymentDays',
+          'transactions', 'updatedBy', 'createdAt', 'updatedAt'
         ])
         && isNonEmptyStr(d.name, 180)
+        && (!('status' in d) || d.status in ['active', 'archived'])
+        && (!('address' in d) || isOptStr(d.address, 240))
+        && (!('notes' in d) || isOptStr(d.notes, 800))
         && (!('balance' in d) || isFiniteNum(d.balance, -100000000, 100000000));
+    }
+
+    function isValidAuditLog(d, docId) {
+      return isValidId(docId)
+        && d.keys().hasAll([
+          'id', 'workspaceId', 'entityType', 'entityId', 'entityName',
+          'operationType', 'performedBy', 'timestampIso', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'entityType', 'entityId', 'entityName', 'operationType',
+          'fieldChanged', 'oldValue', 'newValue', 'oldPurchasePrice', 'newPurchasePrice',
+          'oldSalePrice', 'newSalePrice', 'oldProfitPercentage', 'newProfitPercentage',
+          'quantityDelta', 'supplierName', 'reason', 'performedBy', 'performedByName',
+          'performedByRole', 'timestampIso', 'status', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && d.entityType in ['product', 'price', 'inventory', 'supplier', 'user', 'security']
+        && d.operationType in [
+          'create', 'update', 'delete', 'archive', 'price_change', 'stock_added',
+          'stock_deducted', 'stock_reserved', 'reservation_released', 'stock_reset',
+          'excel_import', 'role_change', 'permission_denied', 'validation_failed'
+        ]
+        && isNonEmptyStr(d.entityId, 160)
+        && isNonEmptyStr(d.entityName, 260)
+        && isNonEmptyStr(d.performedBy, 160)
+        && isNonEmptyStr(d.timestampIso, 64)
+        && (!('status' in d) || d.status in ['success', 'failed']);
     }
 
     function isValidInvoice(d) {
@@ -642,8 +676,16 @@ service cloud.firestore {
 
     match /erp_products/{docId} {
       allow get, list: if isViewerOrAbove();
-      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidProduct(incoming());
-      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidProduct(incoming());
+      allow create: if isAdminOrSuperAdmin() && hasErpEnvelopeCreate(incoming(), docId) && isValidProduct(incoming());
+      allow update: if hasErpEnvelopeUpdate(incoming(), docId)
+        && isValidProduct(incoming())
+        && (
+          isAdminOrSuperAdmin()
+          || (
+            isEditorOrAbove()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt', 'updatedBy'])
+          )
+        );
       allow delete: if isAdminOrSuperAdmin();
     }
 
@@ -656,9 +698,9 @@ service cloud.firestore {
 
     match /erp_suppliers/{docId} {
       allow get, list: if isViewerOrAbove();
-      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidSupplier(incoming());
-      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidSupplier(incoming());
-      allow delete: if isAdminOrSuperAdmin();
+      allow create: if isAdminOrSuperAdmin() && hasErpEnvelopeCreate(incoming(), docId) && isValidSupplier(incoming());
+      allow update: if isAdminOrSuperAdmin() && hasErpEnvelopeUpdate(incoming(), docId) && isValidSupplier(incoming());
+      allow delete: if isSuperAdmin();
     }
 
     match /erp_invoices/{docId} {
@@ -807,6 +849,16 @@ service cloud.firestore {
       allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidSolarKnowledgeArticle(incoming(), docId);
       allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidSolarKnowledgeArticle(incoming(), docId);
       allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /erp_audit_logs/{docId} {
+      allow get, list: if isAdminOrSuperAdmin();
+      allow create: if isViewerOrAbove()
+        && hasErpEnvelopeCreate(incoming(), docId)
+        && isValidAuditLog(incoming(), docId)
+        && (isAdminOrSuperAdmin() || incoming().performedBy.lower() == authEmail());
+      allow update: if false;
+      allow delete: if false;
     }
 
     // ------------------------------------------------------------------

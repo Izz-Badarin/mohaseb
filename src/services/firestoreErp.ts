@@ -55,6 +55,7 @@ export const ERP_COLLECTIONS = {
   dailyGoals: 'erp_daily_goals',
   quotations: 'erp_quotations',
   wizardTemplates: 'erp_wizard_templates',
+  auditLogs: 'erp_audit_logs',
 } as const;
 
 export type ErpCollectionName = (typeof ERP_COLLECTIONS)[keyof typeof ERP_COLLECTIONS];
