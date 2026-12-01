@@ -44,7 +44,7 @@ export const SITE_TYPE_META: Record<
 export const DEFAULT_ENERGY_SETTINGS: EnergySettings = {
   id: ENERGY_SETTINGS_DOC_ID,
   workspaceId: WORKSPACE_ID,
-  defaultKwhPrice: 0.666,
+  defaultKwhPrice: 0.75,
   defaultPanelWattage: 620,
   panelModels: [
     {
@@ -493,10 +493,14 @@ export function normalizeEnergySettings(raw?: Partial<EnergySettings> | null): E
         }))
       : base.batteryModels;
 
+  const rawDefaultKwhPrice = sanitizeNum(src.defaultKwhPrice, base.defaultKwhPrice, 0.05, 50);
+  const migratedDefaultKwhPrice =
+    Math.abs(rawDefaultKwhPrice - 0.666) < 0.0001 ? base.defaultKwhPrice : rawDefaultKwhPrice;
+
   return {
     id: ENERGY_SETTINGS_DOC_ID,
     workspaceId: WORKSPACE_ID,
-    defaultKwhPrice: sanitizeNum(src.defaultKwhPrice, base.defaultKwhPrice, 0.05, 50),
+    defaultKwhPrice: migratedDefaultKwhPrice,
     defaultPanelWattage: sanitizeNum(src.defaultPanelWattage, base.defaultPanelWattage, 50, 2000),
     panelModels: panels,
     inverterModels: inverters,

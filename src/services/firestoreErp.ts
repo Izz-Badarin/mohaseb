@@ -33,6 +33,7 @@ import {
   SolarSystemPackage,
   Supplier,
 } from '../types';
+import { shouldUpgradeCatalogImage } from '../utils/productThumbnails';
 
 export const ERP_COLLECTIONS = {
   projects: 'erp_projects',
@@ -797,14 +798,15 @@ export async function seedInitialWorkspaceDataIfNeeded(params: {
   }
 }
 
-export async function seedMissingMatahtAlshamsCatalog(params: {
+export async function seedMissingSupplierCatalog(params: {
   actorEmail: string;
   supplier: Supplier;
   products: Product[];
   forceMissingItems?: boolean;
-}): Promise<{ supplierAdded: boolean; productsAdded: number; error?: string }> {
+}): Promise<{ supplierAdded: boolean; productsAdded: number; productsUpdated?: number; error?: string }> {
   let supplierAdded = false;
   let productsAdded = 0;
+  let productsUpdated = 0;
 
   try {
     const [supSnap, prodSnap] = await Promise.all([
@@ -831,32 +833,75 @@ export async function seedMissingMatahtAlshamsCatalog(params: {
       (targetSupName && existingSupNames.has(targetSupName)) ||
       (targetSupCompany && existingSupNames.has(targetSupCompany));
 
-    const existingProdIds = new Set<string>();
-    const existingProdSkus = new Set<string>();
+    const existingProdById = new Map<string, { product: Product; createdAt?: Timestamp }>();
+    const existingProdBySku = new Map<string, { docId: string; product: Product; createdAt?: Timestamp }>();
 
     prodSnap.docs.forEach((d) => {
-      existingProdIds.add(d.id);
-      const data = d.data() as Record<string, unknown>;
-      const sku = String(data.sku || '').trim().toLowerCase();
-      if (sku) existingProdSkus.add(sku);
+      const raw = d.data() as Record<string, unknown>;
+      const deserialized = deserializeErpDocFromFirestore<Product>(
+        ERP_COLLECTIONS.products,
+        d.id,
+        raw
+      );
+      const createdAtTs = raw.createdAt instanceof Timestamp ? raw.createdAt : undefined;
+      existingProdById.set(d.id, { product: deserialized, createdAt: createdAtTs });
+      const sku = String(deserialized.sku || '').trim().toLowerCase();
+      if (sku) {
+        existingProdBySku.set(sku, { docId: d.id, product: deserialized, createdAt: createdAtTs });
+      }
     });
 
-    const missingProducts = params.products.filter((p) => {
-      const pId = normalizeDocId(p.id);
-      const pSku = (p.sku || '').trim().toLowerCase();
-      if (existingProdIds.has(pId)) return false;
-      if (pSku && existingProdSkus.has(pSku)) return false;
-      return true;
-    });
+    const missingProducts: Product[] = [];
+    const productsToUpgrade: Array<{ docId: string; product: Product; createdAt?: Timestamp }> = [];
 
-    if (hasSupplier && missingProducts.length === 0) {
-      return { supplierAdded: false, productsAdded: 0 };
+    for (const seedProd of params.products) {
+      const pId = normalizeDocId(seedProd.id);
+      const pSku = (seedProd.sku || '').trim().toLowerCase();
+      const matched =
+        existingProdById.get(pId) || (pSku ? existingProdBySku.get(pSku) : undefined);
+
+      if (!matched) {
+        missingProducts.push(seedProd);
+        continue;
+      }
+
+      const existing = matched.product;
+      const targetDocId = normalizeDocId(existing.id || pId);
+      const needsNameUpgrade = existing.name.trim() !== seedProd.name.trim();
+      const needsModelUpgrade =
+        Boolean(seedProd.model) && (existing.model || '').trim() !== seedProd.model.trim();
+      const needsSpecsUpgrade =
+        Boolean(seedProd.specs) && (existing.specs || '').trim() !== (seedProd.specs || '').trim();
+      const needsImageUpgrade = shouldUpgradeCatalogImage(existing.imageUrl, seedProd.imageUrl);
+
+      if (needsNameUpgrade || needsModelUpgrade || needsSpecsUpgrade || needsImageUpgrade) {
+        productsToUpgrade.push({
+          docId: targetDocId,
+          createdAt: matched.createdAt,
+          product: {
+            ...existing,
+            id: targetDocId,
+            name: seedProd.name,
+            model: seedProd.model || existing.model,
+            specs: seedProd.specs || existing.specs,
+            ...(needsImageUpgrade && seedProd.imageUrl
+              ? {
+                  imageUrl: seedProd.imageUrl,
+                  thumbnailUrl: seedProd.thumbnailUrl || seedProd.imageUrl,
+                }
+              : {}),
+          },
+        });
+      }
+    }
+
+    if (hasSupplier && missingProducts.length === 0 && productsToUpgrade.length === 0) {
+      return { supplierAdded: false, productsAdded: 0, productsUpdated: 0 };
     }
 
     const commitCatalogBatch = async (forceLegacy?: boolean) => {
-      const batch = writeBatch(db);
-      let sAdded = false;
-      let pAdded = 0;
+      const ops: Array<{ refId: string; col: ErpCollectionName; payload: Record<string, unknown>; kind: 'sup' | 'add' | 'upd' }> = [];
+
       if (!hasSupplier) {
         const { docId, payload } = serializeErpDocForFirestore(
           ERP_COLLECTIONS.suppliers,
@@ -866,8 +911,7 @@ export async function seedMissingMatahtAlshamsCatalog(params: {
           undefined,
           forceLegacy
         );
-        batch.set(doc(db, ERP_COLLECTIONS.suppliers, docId), payload);
-        sAdded = true;
+        ops.push({ refId: docId, col: ERP_COLLECTIONS.suppliers, payload, kind: 'sup' });
       }
 
       for (const prod of missingProducts) {
@@ -879,13 +923,43 @@ export async function seedMissingMatahtAlshamsCatalog(params: {
           undefined,
           forceLegacy
         );
-        batch.set(doc(db, ERP_COLLECTIONS.products, docId), payload);
-        pAdded += 1;
+        ops.push({ refId: docId, col: ERP_COLLECTIONS.products, payload, kind: 'add' });
       }
 
-      await batch.commit();
+      for (const upd of productsToUpgrade) {
+        const { docId, payload } = serializeErpDocForFirestore(
+          ERP_COLLECTIONS.products,
+          upd.docId,
+          upd.product as unknown as Record<string, unknown>,
+          params.actorEmail,
+          upd.createdAt,
+          forceLegacy
+        );
+        ops.push({ refId: docId, col: ERP_COLLECTIONS.products, payload, kind: 'upd' });
+      }
+
+      const CHUNK_SIZE = 400;
+      let sAdded = false;
+      let pAdded = 0;
+      let pUpdated = 0;
+
+      for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+        const slice = ops.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const op of slice) {
+          batch.set(doc(db, op.col, op.refId), op.payload);
+        }
+        await batch.commit();
+        for (const op of slice) {
+          if (op.kind === 'sup') sAdded = true;
+          else if (op.kind === 'add') pAdded += 1;
+          else if (op.kind === 'upd') pUpdated += 1;
+        }
+      }
+
       supplierAdded = sAdded;
       productsAdded = pAdded;
+      productsUpdated = pUpdated;
     };
 
     try {
@@ -901,12 +975,14 @@ export async function seedMissingMatahtAlshamsCatalog(params: {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn('Mataht Al-Shams catalog sync notice:', err);
-    return { supplierAdded: false, productsAdded: 0, error: msg };
+    console.warn(`Supplier catalog sync notice (${params.supplier.name}):`, err);
+    return { supplierAdded: false, productsAdded: 0, productsUpdated: 0, error: msg };
   }
 
-  return { supplierAdded, productsAdded };
+  return { supplierAdded, productsAdded, productsUpdated };
 }
+
+export const seedMissingMatahtAlshamsCatalog = seedMissingSupplierCatalog;
 
 export async function seedMissingSolarSystemsCatalog(params: {
   actorEmail: string;

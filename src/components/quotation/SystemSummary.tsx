@@ -1,7 +1,7 @@
 import React from 'react';
 import { BatteryCharging, Cpu, Shield, Sun } from 'lucide-react';
 import { Product, SavedQuotation } from '../../types';
-import { summarizeQuotationSystem } from '../../services/quotationWorkflow';
+import { computeSolarArrayKwp, summarizeQuotationSystem } from '../../services/quotationWorkflow';
 
 interface SystemSummaryProps {
   quotation: SavedQuotation;
@@ -86,8 +86,10 @@ export const SystemSummary: React.FC<SystemSummaryProps> = ({
 
               <div className="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300 pt-1.5 border-t border-slate-800/80">
                 <div>
-                  <span className="text-slate-400">القدرة: </span>
-                  <strong className="font-mono text-white">{offer.capacityKw} kWp</strong>
+                  <span className="text-slate-400">قدرة الألواح: </span>
+                  <strong className="font-mono text-white">
+                    {computeSolarArrayKwp(offer.panelCount, offer.panelPowerW, offer.capacityKw)} kWp
+                  </strong>
                 </div>
                 <div>
                   <span className="text-slate-400">الألواح: </span>

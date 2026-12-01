@@ -10,6 +10,7 @@ import {
   ContractType,
   ContractWarehouseProductLine,
 } from '../types';
+import { loadLocalEnergySettings } from '../services/energySettingsService';
 
 export const MOUNTING_SURFACE_META: Record<
   ContractMountingSurface,
@@ -712,14 +713,17 @@ export const estimateSolarProduction = (
   solarKwp: number,
   currency: ContractCurrencyCode = 'ILS',
   ilsPerUsd = 3.65,
-  ilsPerJod = 5.15
+  ilsPerJod = 5.15,
+  kwhTariffIls?: number
 ) => {
   // Average Peak Sun Hours in Palestine (Hebron / West Bank): ~5.1 kWh/kWp/day
   const kwp = Math.max(0, Number(solarKwp) || 0);
+  const configuredTariff = loadLocalEnergySettings().defaultKwhPrice || 0.75;
+  const tariff = Number(kwhTariffIls) > 0 ? Number(kwhTariffIls) : configuredTariff;
   const dailyKwh = Number((kwp * 5.1).toFixed(1));
   const monthlyKwh = Math.round(dailyKwh * 30);
   const annualKwh = Math.round(dailyKwh * 365);
-  const monthlySavingsIls = monthlyKwh * 0.62; // ~0.62 ILS/kWh average tariff
+  const monthlySavingsIls = monthlyKwh * tariff;
   const monthlySavings = Math.round(
     convertIlsToContractCurrency(monthlySavingsIls, currency, ilsPerUsd, ilsPerJod)
   );

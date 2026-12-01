@@ -92,6 +92,7 @@ import {
   SmartEnergyCenter,
   SmartEnergyWorkspace,
 } from './public/SmartEnergyCenter';
+import { loadLocalEnergySettings } from '../services/energySettingsService';
 
 export type PublicSectionId =
   | 'home'
@@ -1114,7 +1115,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
               {/* 1B. Interactive Monthly Bill Quick Estimator Bar (No Prices — Sizing & % Savings Only) */}
               {!hiddenSections.has('calculator') && (() => {
-                const estKwh = Math.round(quickBillIls / 0.62);
+                const publicKwhTariff = loadLocalEnergySettings().defaultKwhPrice || 0.75;
+                const estKwh = Math.round(quickBillIls / publicKwhTariff);
                 const estKw = Math.max(3, Math.ceil(estKwh / 135));
                 const estBatKwh = Math.max(5, Math.round(estKw * 1.6));
                 const estSavingPct = quickBillIls >= 1500 ? 85 : 80;

@@ -216,6 +216,7 @@ function sanitizeImageUrlServer(raw: unknown, maxChars: number): string | undefi
   const lower = trimmed.toLowerCase();
   if (
     trimmed.startsWith('/assets/') ||
+    trimmed.startsWith('/src/assets/') ||
     lower.startsWith('https://') ||
     lower.startsWith('http://') ||
     lower.startsWith('data:image/jpeg;') ||

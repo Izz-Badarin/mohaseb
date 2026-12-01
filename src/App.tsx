@@ -11,6 +11,8 @@ import {
   initialDailyGoals,
   MATAHT_ALSHAMS_SUPPLIER,
   MATAHT_ALSHAMS_PRODUCTS,
+  SHAMS_ALMADA_SUPPLIER,
+  SHAMS_ALMADA_PRODUCTS,
   READY_PRICED_SOLAR_SYSTEMS,
 } from './mockData';
 import {
@@ -99,7 +101,7 @@ import {
   seedEnergySettingsIfNeeded,
   subscribeEnergySettings,
 } from './services/energySettingsService';
-import { getCategoryFallbackImage } from './utils/productThumbnails';
+import { getCategoryFallbackImage, shouldUpgradeCatalogImage } from './utils/productThumbnails';
 import { isSvgFallbackImage } from './utils/imageCompress';
 import {
   appendErpAuditLog,
@@ -108,6 +110,7 @@ import {
   ErpCollectionName,
   seedInitialWorkspaceDataIfNeeded,
   seedMissingMatahtAlshamsCatalog,
+  seedMissingSupplierCatalog,
   seedMissingSolarSystemsCatalog,
   subscribeErpCollection,
   syncErpCollectionDiff,
@@ -327,20 +330,44 @@ function findMatchingSupplier(list: Supplier[], supplierId?: string, supplierNam
   );
 }
 
-function migrateInitialProducts(savedProducts: Product[]): Product[] {
+function upgradeSeededProductsInMemory(savedProducts: Product[]): Product[] {
   const byId = new Map(initialProducts.map((p) => [p.id, p]));
-  const updatedExisting = savedProducts.map((p) => {
-    const seed = byId.get(p.id);
-    const needsRealPhoto = !p.imageUrl || isSvgFallbackImage(p.imageUrl);
+  const bySku = new Map(
+    initialProducts
+      .filter((p) => Boolean(p.sku))
+      .map((p) => [p.sku!.trim().toLowerCase(), p])
+  );
+  return savedProducts.map((p) => {
+    const skuKey = (p.sku || '').trim().toLowerCase();
+    const seed = byId.get(p.id) || (skuKey ? bySku.get(skuKey) : undefined);
+    if (seed) {
+      const needsStudioPhoto =
+        !p.imageUrl || isSvgFallbackImage(p.imageUrl) || shouldUpgradeCatalogImage(p.imageUrl, seed.imageUrl);
+      const nextImg = needsStudioPhoto
+        ? seed.imageUrl || getCategoryFallbackImage(p.category, `${p.model || ''} ${p.brand || ''} ${p.name}`)
+        : p.imageUrl;
+      return {
+        ...p,
+        name: seed.name,
+        model: seed.model || p.model,
+        specs: seed.specs || p.specs,
+        sku: p.sku || seed.sku,
+        imageUrl: nextImg,
+        thumbnailUrl: needsStudioPhoto ? seed.thumbnailUrl || nextImg : p.thumbnailUrl,
+      };
+    }
+    const needsCustomFallback = !p.imageUrl || isSvgFallbackImage(p.imageUrl);
     return {
       ...p,
-      imageUrl: needsRealPhoto
-        ? seed?.imageUrl || getCategoryFallbackImage(p.category, p.brand || p.name)
+      imageUrl: needsCustomFallback
+        ? getCategoryFallbackImage(p.category, `${p.model || ''} ${p.brand || ''} ${p.name}`)
         : p.imageUrl,
-      specs: p.specs || seed?.specs,
-      sku: p.sku || seed?.sku,
     };
   });
+}
+
+function migrateInitialProducts(savedProducts: Product[]): Product[] {
+  const updatedExisting = upgradeSeededProductsInMemory(savedProducts);
   const existingIds = new Set(updatedExisting.map((p) => p.id));
   const missingSeeds = initialProducts.filter((p) => !existingIds.has(p.id));
   return [...updatedExisting, ...missingSeeds];
@@ -765,15 +792,32 @@ function AppContent() {
       bindCollection<Product>(ERP_COLLECTIONS.products, productsRef, setProducts, {
         keepDefaultsIfEmpty: true,
         transform: (items) => {
-          const onlyMatahtAndCustom = items.filter(
-            (p) => !isLegacyNonMatahtSupplier(p.supplierId, p.supplierName)
+          const onlyActiveCatalogAndCustom = upgradeSeededProductsInMemory(
+            items.filter((p) => !isLegacyNonMatahtSupplier(p.supplierId, p.supplierName))
           );
-          const existingIds = new Set(onlyMatahtAndCustom.map((p) => p.id));
-          const missing = MATAHT_ALSHAMS_PRODUCTS.filter((p) => !existingIds.has(p.id));
-          if (canManageSuppliers && !mtsLocalFallbackActiveRef.current && missing.length === 0) {
-            return onlyMatahtAndCustom;
+          const existingIds = new Set(onlyActiveCatalogAndCustom.map((p) => p.id));
+          const existingSkus = new Set(
+            onlyActiveCatalogAndCustom
+              .map((p) => (p.sku || '').trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const seededCombined = [...MATAHT_ALSHAMS_PRODUCTS, ...SHAMS_ALMADA_PRODUCTS];
+          const missing = seededCombined.filter(
+            (p) =>
+              !existingIds.has(p.id) &&
+              !(p.sku && existingSkus.has(p.sku.trim().toLowerCase()))
+          );
+          if (
+            canManageSuppliers &&
+            !mtsLocalFallbackActiveRef.current &&
+            !shamsLocalFallbackActiveRef.current &&
+            missing.length === 0
+          ) {
+            return onlyActiveCatalogAndCustom;
           }
-          return missing.length > 0 ? [...onlyMatahtAndCustom, ...missing] : onlyMatahtAndCustom;
+          return missing.length > 0
+            ? [...onlyActiveCatalogAndCustom, ...missing]
+            : onlyActiveCatalogAndCustom;
         },
       }),
       bindCollection<Client>(ERP_COLLECTIONS.clients, clientsRef, setClients),
@@ -783,13 +827,17 @@ function AppContent() {
           const clean = items.filter(
             (s) => !isLegacyNonMatahtSupplier(s.id, s.name, s.companyName)
           );
-          const hasMtsSup = clean.some(
-            (s) =>
-              s.id === MATAHT_ALSHAMS_SUPPLIER.id ||
-              s.name.trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim() ||
-              (s.companyName || '').trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim()
-          );
-          return hasMtsSup ? clean : [MATAHT_ALSHAMS_SUPPLIER, ...clean];
+          const hasSup = (target: Supplier) =>
+            clean.some(
+              (s) =>
+                s.id === target.id ||
+                s.name.trim() === target.name.trim() ||
+                (s.companyName || '').trim() === target.name.trim()
+            );
+          const extra: Supplier[] = [];
+          if (!hasSup(MATAHT_ALSHAMS_SUPPLIER)) extra.push(MATAHT_ALSHAMS_SUPPLIER);
+          if (!hasSup(SHAMS_ALMADA_SUPPLIER)) extra.push(SHAMS_ALMADA_SUPPLIER);
+          return extra.length > 0 ? [...extra, ...clean] : clean;
         },
       }),
       bindCollection<Invoice>(ERP_COLLECTIONS.invoices, invoicesRef, setInvoices),
@@ -923,6 +971,7 @@ function AppContent() {
   );
 
   const mtsLocalFallbackActiveRef = useRef(false);
+  const shamsLocalFallbackActiveRef = useRef(false);
 
   const runMatahtAlshamsCatalogSync = useCallback(
     async (forceMissingItems = false) => {
@@ -950,37 +999,38 @@ function AppContent() {
           return next;
         });
         setProducts((prev) => {
-          const existingIds = new Set(prev.map((p) => p.id));
+          const upgraded = upgradeSeededProductsInMemory(prev);
+          const existingIds = new Set(upgraded.map((p) => p.id));
           const missing = MATAHT_ALSHAMS_PRODUCTS.filter((p) => !existingIds.has(p.id));
-          const next = missing.length > 0 ? [...prev, ...missing] : prev;
+          const next = missing.length > 0 ? [...upgraded, ...missing] : upgraded;
           productsRef.current = next;
           return next;
         });
       } else {
         mtsLocalFallbackActiveRef.current = false;
         if (res.supplierAdded || res.productsAdded > 0) {
-        const logs: AuditLogRecord[] = [];
-        if (res.supplierAdded) {
-          logs.push(
-            buildSupplierAuditLog({
-              supplier: MATAHT_ALSHAMS_SUPPLIER,
-              operationType: 'create',
-              reason: 'مزامنة المورد الافتراضي المعتمد: ما تحت الشمس (التلاحمة)',
-              actor: auditActor,
-            })
-          );
-        }
-        if (res.productsAdded > 0) {
-          logs.push(
-            buildProductLifecycleAuditLog({
-              product: MATAHT_ALSHAMS_PRODUCTS[0],
-              operationType: 'create',
-              reason: `مزامنة كتالوج ما تحت الشمس في المستودع (${res.productsAdded} صنف)`,
-              actor: auditActor,
-            })
-          );
-        }
-        appendAuditLogs(logs);
+          const logs: AuditLogRecord[] = [];
+          if (res.supplierAdded) {
+            logs.push(
+              buildSupplierAuditLog({
+                supplier: MATAHT_ALSHAMS_SUPPLIER,
+                operationType: 'create',
+                reason: 'مزامنة المورد الافتراضي المعتمد: ما تحت الشمس (التلاحمة)',
+                actor: auditActor,
+              })
+            );
+          }
+          if (res.productsAdded > 0) {
+            logs.push(
+              buildProductLifecycleAuditLog({
+                product: MATAHT_ALSHAMS_PRODUCTS[0],
+                operationType: 'create',
+                reason: `مزامنة كتالوج ما تحت الشمس في المستودع (${res.productsAdded} صنف)`,
+                actor: auditActor,
+              })
+            );
+          }
+          appendAuditLogs(logs);
         }
       }
       return res;
@@ -988,7 +1038,86 @@ function AppContent() {
     [profile?.email, auditActor, appendAuditLogs]
   );
 
-  // Automatically insert Mataht Al-Shams supplier + 20-item catalog into existing Firestore workspaces if absent
+  const runShamsAlmadaCatalogSync = useCallback(
+    async (forceMissingItems = false) => {
+      if (!profile?.email) {
+        return { supplierAdded: false, productsAdded: 0, error: 'يرجى تسجيل الدخول أولاً' };
+      }
+      const res = await seedMissingSupplierCatalog({
+        actorEmail: profile.email,
+        supplier: SHAMS_ALMADA_SUPPLIER,
+        products: SHAMS_ALMADA_PRODUCTS,
+        forceMissingItems,
+      });
+
+      if (res.error) {
+        shamsLocalFallbackActiveRef.current = true;
+        setSuppliers((prev) => {
+          const hasSup = prev.some(
+            (s) =>
+              s.id === SHAMS_ALMADA_SUPPLIER.id ||
+              s.name.trim() === SHAMS_ALMADA_SUPPLIER.name.trim()
+          );
+          const next = hasSup ? prev : [SHAMS_ALMADA_SUPPLIER, ...prev];
+          suppliersRef.current = next;
+          return next;
+        });
+        setProducts((prev) => {
+          const upgraded = upgradeSeededProductsInMemory(prev);
+          const existingIds = new Set(upgraded.map((p) => p.id));
+          const missing = SHAMS_ALMADA_PRODUCTS.filter((p) => !existingIds.has(p.id));
+          const next = missing.length > 0 ? [...upgraded, ...missing] : upgraded;
+          productsRef.current = next;
+          return next;
+        });
+      } else {
+        shamsLocalFallbackActiveRef.current = false;
+        if (res.supplierAdded || res.productsAdded > 0) {
+          const logs: AuditLogRecord[] = [];
+          if (res.supplierAdded) {
+            logs.push(
+              buildSupplierAuditLog({
+                supplier: SHAMS_ALMADA_SUPPLIER,
+                operationType: 'create',
+                reason: 'مزامنة مورد شمس المدى للطاقة الشمسية (يوسف عليان)',
+                actor: auditActor,
+              })
+            );
+          }
+          if (res.productsAdded > 0) {
+            logs.push(
+              buildProductLifecycleAuditLog({
+                product: SHAMS_ALMADA_PRODUCTS[0],
+                operationType: 'create',
+                reason: `مزامنة كتالوج شمس المدى في المستودع (${res.productsAdded} صنف)`,
+                actor: auditActor,
+              })
+            );
+          }
+          appendAuditLogs(logs);
+        }
+      }
+      return res;
+    },
+    [profile?.email, auditActor, appendAuditLogs]
+  );
+
+  const runAllSupplierCatalogsSync = useCallback(
+    async (forceMissingItems = false) => {
+      const [mtsRes, shamsRes] = await Promise.all([
+        runMatahtAlshamsCatalogSync(forceMissingItems),
+        runShamsAlmadaCatalogSync(forceMissingItems),
+      ]);
+      return {
+        supplierAdded: mtsRes.supplierAdded || shamsRes.supplierAdded,
+        productsAdded: (mtsRes.productsAdded || 0) + (shamsRes.productsAdded || 0),
+        error: mtsRes.error || shamsRes.error,
+      };
+    },
+    [runMatahtAlshamsCatalogSync, runShamsAlmadaCatalogSync]
+  );
+
+  // Automatically insert Mataht Al-Shams & Shams Al-Mada suppliers + catalogs into Firestore if absent
   const mtsCatalogSyncedRef = useRef(false);
   useEffect(() => {
     if (!authReady || !isAuthorizedTeamMember || !canManageSuppliers || !profile?.email) return;
@@ -996,6 +1125,14 @@ function AppContent() {
     mtsCatalogSyncedRef.current = true;
     void runMatahtAlshamsCatalogSync(false);
   }, [authReady, isAuthorizedTeamMember, canManageSuppliers, profile?.email, runMatahtAlshamsCatalogSync]);
+
+  const shamsCatalogSyncedRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !isAuthorizedTeamMember || !canManageSuppliers || !profile?.email) return;
+    if (shamsCatalogSyncedRef.current) return;
+    shamsCatalogSyncedRef.current = true;
+    void runShamsAlmadaCatalogSync(false);
+  }, [authReady, isAuthorizedTeamMember, canManageSuppliers, profile?.email, runShamsAlmadaCatalogSync]);
 
   const solarSystemsSyncedRef = useRef(false);
   const runReadySolarSystemsSync = useCallback(async () => {
@@ -1127,10 +1264,11 @@ function AppContent() {
       (d) => !isLegacyNonMatahtSupplier(d.id, d.name, d.companyName)
     );
     const byId = new Map(base.map((d) => [d.id, d]));
-    const mtsDir = DEFAULT_CONTRACT_SUPPLIERS[0];
-    if (mtsDir && !byId.has(mtsDir.id)) {
-      byId.set(mtsDir.id, mtsDir);
-    }
+    DEFAULT_CONTRACT_SUPPLIERS.forEach((defDir) => {
+      if (!byId.has(defDir.id)) {
+        byId.set(defDir.id, defDir);
+      }
+    });
     suppliers
       .filter((sup) => !isLegacyNonMatahtSupplier(sup.id, sup.name, sup.companyName))
       .forEach((sup) => {
@@ -1887,25 +2025,28 @@ function AppContent() {
   };
 
   const handleReseedMissingProducts = (): number => {
-    const hasMtsSupplier = suppliersRef.current.some(
-      (s) =>
-        s.id === MATAHT_ALSHAMS_SUPPLIER.id ||
-        s.name.trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim() ||
-        (s.companyName || '').trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim()
-    );
-    if (!hasMtsSupplier && canManageSuppliers) {
-      handleAddSupplier(MATAHT_ALSHAMS_SUPPLIER);
-      const dirEntry = DEFAULT_CONTRACT_SUPPLIERS.find((d) => d.id === MATAHT_ALSHAMS_SUPPLIER.id);
-      if (dirEntry && canAccessSettings) {
-        setSuppliersDirectory((prev) => [dirEntry, ...prev.filter((d) => d.id !== dirEntry.id)]);
+    const defaultSuppliersToEnsure = [MATAHT_ALSHAMS_SUPPLIER, SHAMS_ALMADA_SUPPLIER];
+    defaultSuppliersToEnsure.forEach((defSup) => {
+      const exists = suppliersRef.current.some(
+        (s) =>
+          s.id === defSup.id ||
+          s.name.trim() === defSup.name.trim() ||
+          (s.companyName || '').trim() === defSup.name.trim()
+      );
+      if (!exists && canManageSuppliers) {
+        handleAddSupplier(defSup);
+        const dirEntry = DEFAULT_CONTRACT_SUPPLIERS.find((d) => d.id === defSup.id);
+        if (dirEntry && canAccessSettings) {
+          setSuppliersDirectory((prev) => [dirEntry, ...prev.filter((d) => d.id !== dirEntry.id)]);
+        }
       }
-    }
+    });
     const existingIds = new Set(products.map((p) => p.id));
     const missing = initialProducts.filter((p) => !existingIds.has(p.id));
     const migrated = migrateInitialProducts(products);
     updateProducts(migrated);
     if (canManageSuppliers) {
-      void runMatahtAlshamsCatalogSync(true);
+      void runAllSupplierCatalogsSync(true);
     }
     if (canEditRecords) {
       void runReadySolarSystemsSync();
@@ -3649,7 +3790,7 @@ function AppContent() {
                         onUpdateSerials={handleUpdateSerials}
                         onAddMissingSupplier={handleAddSupplierWithDirectory}
                         onSyncMatahtCatalog={
-                          canManageSuppliers ? () => runMatahtAlshamsCatalogSync(true) : undefined
+                          canManageSuppliers ? () => runAllSupplierCatalogsSync(true) : undefined
                         }
                         initialOnlyLowStock={inventoryOnlyLowStock}
                         initialSupplierFilter={inventorySupplierFilter}

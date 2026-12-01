@@ -542,6 +542,31 @@ export function calculateProfitMargin(profit: number, finalPrice: number): numbe
   return Number((((Number(profit) || 0) / total) * 100).toFixed(1));
 }
 
+export const DEFAULT_KWH_TARIFF_ILS = 0.75;
+export const MONTHLY_KWH_PER_KWP = 161.3;
+
+export function computeSolarArrayKwp(
+  panelCount?: number | null,
+  panelPowerW?: number | null,
+  fallbackCapacityKw = 0
+): number {
+  const count = Math.max(0, Number(panelCount) || 0);
+  if (count > 0) {
+    const watt = Math.max(100, Number(panelPowerW) || 620);
+    return Number(((count * watt) / 1000).toFixed(2));
+  }
+  return Math.max(0, Number(fallbackCapacityKw) || 0);
+}
+
+export function estimateMonthlyKwhFromPanels(
+  panelCount?: number | null,
+  panelPowerW?: number | null,
+  fallbackCapacityKw = 0
+): number {
+  const arrayKwp = computeSolarArrayKwp(panelCount, panelPowerW, fallbackCapacityKw);
+  return Math.round(arrayKwp * MONTHLY_KWH_PER_KWP);
+}
+
 export function summarizeQuotationSystem(
   quotation: Pick<
     SavedQuotation,
@@ -564,7 +589,7 @@ export function summarizeQuotationSystem(
   const tariffIls =
     typeof quotation.kwhTariffIls === 'number' && quotation.kwhTariffIls > 0
       ? quotation.kwhTariffIls
-      : 0.58;
+      : DEFAULT_KWH_TARIFF_ILS;
 
   if (!quotation.systemSpec && quotation.items.length === 0 && quotation.isComparisonOffer && quotation.comparisonOffers?.length) {
     const primary = getPrimaryComparisonOffer(quotation.comparisonOffers)!;
@@ -572,10 +597,18 @@ export function summarizeQuotationSystem(
     const profit = quotation.pricing?.profit ?? Math.round(finalPrice * 0.18);
     const totalCost = Math.max(0, finalPrice - profit);
     const marginPercent = finalPrice > 0 ? Math.round((profit / finalPrice) * 100) : 0;
-    const expectedMonthlyKwh = primary.expectedMonthlyKwh || Math.round((primary.capacityKw || 0) * 161.3);
+    const totalArrayKwp = computeSolarArrayKwp(
+      primary.panelCount,
+      primary.panelPowerW,
+      primary.capacityKw
+    );
+    const expectedMonthlyKwh = estimateMonthlyKwhFromPanels(
+      primary.panelCount,
+      primary.panelPowerW,
+      primary.capacityKw
+    );
     const expectedAnnualKwh = expectedMonthlyKwh * 12;
-    const expectedMonthlySavingsIls =
-      primary.expectedMonthlySavingsIls || Math.round(expectedMonthlyKwh * tariffIls);
+    const expectedMonthlySavingsIls = Math.round(expectedMonthlyKwh * tariffIls);
     const expectedAnnualSavingsIls = expectedMonthlySavingsIls * 12;
     const paybackYears =
       expectedAnnualSavingsIls > 0
@@ -586,7 +619,7 @@ export function summarizeQuotationSystem(
       panelCount: Math.max(0, Number(primary.panelCount) || 0),
       panelPower: Math.max(0, Number(primary.panelPowerW) || 620),
       panelLabel: `${primary.panelBrand || 'Jinko'} ${primary.panelPowerW ? `${primary.panelPowerW}W` : ''}`.trim(),
-      totalKwp: Math.max(0, Number(primary.capacityKw) || 0),
+      totalKwp: totalArrayKwp,
       inverterLabel: primary.inverterLabel || 'غير محدد',
       inverterBrand: '',
       inverterModel: primary.inverterLabel || '',
@@ -644,8 +677,8 @@ export function summarizeQuotationSystem(
     const profit = Math.round(revenueBeforeExclusiveVat - totalCost);
     const marginPercent = calculateProfitMargin(profit, revenueBeforeExclusiveVat);
 
-    const effectiveKwp = totalKwp > 0 ? totalKwp : spec.inverter?.powerKw || 0;
-    const expectedMonthlyKwh = Math.round(effectiveKwp * 161.3);
+    const effectiveKwp = computeSolarArrayKwp(panelCount, panelPower, spec.inverter?.powerKw || 0);
+    const expectedMonthlyKwh = estimateMonthlyKwhFromPanels(panelCount, panelPower, spec.inverter?.powerKw || 0);
     const expectedAnnualKwh = expectedMonthlyKwh * 12;
     const expectedMonthlySavingsIls = Math.round(expectedMonthlyKwh * tariffIls);
     const expectedAnnualSavingsIls = expectedMonthlySavingsIls * 12;
@@ -702,7 +735,7 @@ export function summarizeQuotationSystem(
   equipmentItems.forEach((it) => {
     const qty = Math.max(0, Number(it.qty) || 0);
     const prod = products.find((p) => p.id === it.productId);
-    const nameLower = `${it.name || ''} ${it.description || ''}`.toLowerCase();
+    const nameLower = `${it.name || ''} ${it.description || ''} ${prod?.model || ''} ${prod?.specs || ''}`.toLowerCase();
     const category = it.category || prod?.category || '';
 
     if (category === 'panels' || /لوح|ألواح|solar\s*panel|jinko|longi|trina|canadian/i.test(nameLower)) {
@@ -713,7 +746,9 @@ export function summarizeQuotationSystem(
         panelCount += qty;
       }
       if (!panelBrand) panelBrand = it.brand || prod?.brand || 'Jinko';
-      const wMatch = nameLower.match(/(\d{3,4})\s*(?:w|واط)/i);
+      const wMatch =
+        nameLower.match(/(\d{3,4})\s*(?:w|واط)/i) ||
+        nameLower.match(/(?:^|\s)([3-9]\d{2})(?:\s|$)/);
       if (wMatch && !panelPower) panelPower = Number(wMatch[1]);
     }
 
@@ -798,11 +833,8 @@ export function summarizeQuotationSystem(
     : Math.round(quotation.pricing?.profit ?? revenueBeforeExclusiveVat * 0.22);
   const marginPercent = calculateProfitMargin(profit, revenueBeforeExclusiveVat);
 
-  const totalKwp =
-    panelCount > 0
-      ? Number(((panelCount * (panelPower || 620)) / 1000).toFixed(2))
-      : inverterPowerKw;
-  const expectedMonthlyKwh = Math.round(totalKwp * 161.3);
+  const totalKwp = computeSolarArrayKwp(panelCount, panelPower || 620, inverterPowerKw);
+  const expectedMonthlyKwh = estimateMonthlyKwhFromPanels(panelCount, panelPower || 620, inverterPowerKw);
   const expectedAnnualKwh = expectedMonthlyKwh * 12;
   const expectedMonthlySavingsIls = Math.round(expectedMonthlyKwh * tariffIls);
   const expectedAnnualSavingsIls = expectedMonthlySavingsIls * 12;

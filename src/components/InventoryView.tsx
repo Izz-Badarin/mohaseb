@@ -55,7 +55,12 @@ import {
   getDefaultProfitPercentageForCategory,
 } from '../utils/pricingPolicy';
 import { AUDIT_OPERATION_LABELS } from '../services/auditService';
-import { MATAHT_ALSHAMS_PRODUCTS, MATAHT_ALSHAMS_SUPPLIER } from '../mockData';
+import {
+  MATAHT_ALSHAMS_PRODUCTS,
+  MATAHT_ALSHAMS_SUPPLIER,
+  SHAMS_ALMADA_PRODUCTS,
+  SHAMS_ALMADA_SUPPLIER,
+} from '../mockData';
 
 interface InventoryViewProps {
   products: Product[];
@@ -223,21 +228,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   }>({ running: false, done: 0, total: 0 });
   const [mtsSyncing, setMtsSyncing] = useState(false);
 
-  const hasMatahtSupplier = useMemo(
-    () =>
+  const hasMatahtSupplier = useMemo(() => {
+    const hasSup = (target: typeof MATAHT_ALSHAMS_SUPPLIER) =>
       suppliers.some(
         (s) =>
-          s.id === MATAHT_ALSHAMS_SUPPLIER.id ||
-          s.name.trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim() ||
-          (s.companyName || '').trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim()
-      ),
-    [suppliers]
-  );
+          s.id === target.id ||
+          s.name.trim() === target.name.trim() ||
+          (s.companyName || '').trim() === target.name.trim()
+      );
+    return hasSup(MATAHT_ALSHAMS_SUPPLIER) && hasSup(SHAMS_ALMADA_SUPPLIER);
+  }, [suppliers]);
 
   const missingMatahtCount = useMemo(() => {
     const existingIds = new Set(products.map((p) => p.id));
     const existingSkus = new Set(products.map((p) => (p.sku || '').trim().toLowerCase()).filter(Boolean));
-    return MATAHT_ALSHAMS_PRODUCTS.filter(
+    return [...MATAHT_ALSHAMS_PRODUCTS, ...SHAMS_ALMADA_PRODUCTS].filter(
       (p) => !existingIds.has(p.id) && !(p.sku && existingSkus.has(p.sku.trim().toLowerCase()))
     ).length;
   }, [products]);
@@ -888,7 +893,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <span>
                 {mtsSyncing
                   ? 'جاري المزامنة...'
-                  : `مزامنة كتالوج ما تحت الشمس (${missingMatahtCount > 0 ? missingMatahtCount : 1})`}
+                  : `مزامنة كتالوجات الموردين (${missingMatahtCount > 0 ? missingMatahtCount : 1})`}
               </span>
             </button>
           )}

@@ -353,7 +353,7 @@ export const EnergySettingsPanel: React.FC<EnergySettingsPanelProps> = ({
               className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-black text-white focus:outline-none focus:border-amber-500"
             />
             <p className="text-[11px] text-slate-400">
-              القيمة القياسية: 0.666 شيكل/كيلوواط ساعة. يُستخدم لتحويل فاتورة الكهرباء الشهرية إلى kWh تلقائياً.
+              القيمة القياسية: 0.75 شيكل/كيلوواط ساعة. يُستخدم لتحويل فاتورة الكهرباء الشهرية إلى kWh تلقائياً وحساب التوفير مع إمكانية تعديلها.
             </p>
           </div>
 

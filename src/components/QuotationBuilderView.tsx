@@ -79,8 +79,11 @@ import {
   calculateProfitMargin,
   computePricingFromBreakdown,
   computeQuotationInternalCosting,
+  computeSolarArrayKwp,
+  DEFAULT_KWH_TARIFF_ILS,
   DEFAULT_QUOTATION_NOTES,
   ensureQuotationVersionsInitialized,
+  estimateMonthlyKwhFromPanels,
   getPrimaryComparisonOffer,
   KANBAN_COLUMNS,
   NormalizedQuotationStatus,
@@ -94,6 +97,7 @@ import {
   summarizeQuotationSystem,
   validateQuotationTransition,
 } from '../services/quotationWorkflow';
+import { loadLocalEnergySettings } from '../services/energySettingsService';
 import { getProductAvailability } from '../services/inventoryReservation';
 import { QuotationDetailsDrawer } from './quotation/QuotationDetailsDrawer';
 import { VersionComparisonModal } from './quotation/VersionComparisonModal';
@@ -186,7 +190,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const [companyEmail, setCompanyEmail] = useState<string>('');
   const [companyWebsite, setCompanyWebsite] = useState<string>('https://rawafid-nu.vercel.app');
   const [systemDescription, setSystemDescription] = useState<string>('');
-  const [kwhTariffIls, setKwhTariffIls] = useState<number>(0.58);
+  const [kwhTariffIls, setKwhTariffIls] = useState<number>(
+    () => loadLocalEnergySettings().defaultKwhPrice || DEFAULT_KWH_TARIFF_ILS
+  );
   const [bmsCountOverride, setBmsCountOverride] = useState<string>('');
   const [cabinetCountOverride, setCabinetCountOverride] = useState<string>('');
   const [phaseTypeOverride, setPhaseTypeOverride] = useState<'' | '1-Phase' | '3-Phase'>('');
@@ -665,7 +671,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       companyEmail: companyEmail.trim() || undefined,
       companyWebsite: companyWebsite.trim() || undefined,
       systemDescription: systemDescription.trim() || undefined,
-      kwhTariffIls: kwhTariffIls > 0 ? kwhTariffIls : 0.58,
+      kwhTariffIls: kwhTariffIls > 0 ? kwhTariffIls : DEFAULT_KWH_TARIFF_ILS,
       bmsCountOverride: parsedBmsOverride,
       cabinetCountOverride: parsedCabinetOverride,
       phaseTypeOverride: phaseTypeOverride || undefined,
@@ -920,7 +926,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setCompanyEmail(q.companyEmail || '');
     setCompanyWebsite(q.companyWebsite || 'https://rawafid-nu.vercel.app');
     setSystemDescription(q.systemDescription || '');
-    setKwhTariffIls(q.kwhTariffIls || 0.58);
+    setKwhTariffIls(
+      q.kwhTariffIls || loadLocalEnergySettings().defaultKwhPrice || DEFAULT_KWH_TARIFF_ILS
+    );
     setBmsCountOverride(
       typeof q.bmsCountOverride === 'number' ? String(q.bmsCountOverride) : ''
     );
@@ -1109,7 +1117,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setCompanyEmail('');
     setCompanyWebsite('https://rawafid-nu.vercel.app');
     setSystemDescription('');
-    setKwhTariffIls(0.58);
+    setKwhTariffIls(loadLocalEnergySettings().defaultKwhPrice || DEFAULT_KWH_TARIFF_ILS);
     setBmsCountOverride('');
     setCabinetCountOverride('');
     setPhaseTypeOverride('');
@@ -1142,29 +1150,37 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   // COMPARISON MODE HANDLERS (100% live kWh / savings / discount syncing)
   // =========================================================================
   const handleAddCurrentBuilderSystemAsOffer = () => {
-    const capKw = currentSystemSummary.totalKwp || currentSystemSummary.inverterPowerKw || 10;
+    const capKw = computeSolarArrayKwp(
+      currentSystemSummary.panelCount,
+      currentSystemSummary.panelPower,
+      currentSystemSummary.totalKwp || currentSystemSummary.inverterPowerKw || 10
+    );
     const batKwh = currentSystemSummary.totalBatteryKwh || 0;
     const batLabel =
       batKwh > 0
         ? `${currentSystemSummary.batteryCount > 0 ? `${currentSystemSummary.batteryCount} بطارية · ` : ''}${batKwh} kWh`
         : 'بدون بطاريات';
     const nextIdx = comparisonOffers.length + 1;
-    const monthlyKwh = currentSystemSummary.expectedMonthlyKwh || Math.round(capKw * 161.3);
-    const tariff = kwhTariffIls || 0.58;
+    const monthlyKwh = estimateMonthlyKwhFromPanels(
+      currentSystemSummary.panelCount,
+      currentSystemSummary.panelPower,
+      capKw
+    );
+    const tariff = kwhTariffIls > 0 ? kwhTariffIls : DEFAULT_KWH_TARIFF_ILS;
     setIsComparisonOffer(true);
     setComparisonOffers((prev) => [
       ...prev,
       {
         id: `cmp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         label: `الخيار ${nextIdx}`,
-        title: `منظومة ${capKw}kW${batKwh > 0 ? ` · تخزين ${batKwh} kWh` : ''}`,
+        title: `منظومة ${capKw}kWp${batKwh > 0 ? ` · تخزين ${batKwh} kWh` : ''}`,
         systemType: (currentSystemSummary.systemType as 'On-Grid' | 'Hybrid' | 'Off-Grid') || 'Hybrid',
         phaseType: (currentSystemSummary.phaseType as '1-Phase' | '3-Phase') || '3-Phase',
         capacityKw: capKw,
         panelCount: currentSystemSummary.panelCount,
         panelPowerW: currentSystemSummary.panelPower || 620,
         panelBrand: currentSystemSummary.panelLabel || 'Jinko',
-        inverterLabel: currentSystemSummary.inverterLabel || `${capKw}kW`,
+        inverterLabel: currentSystemSummary.inverterLabel || `${currentSystemSummary.inverterPowerKw || capKw}kW`,
         batterySummary: batLabel,
         batteryKwh: batKwh,
         bmsCount: currentSystemSummary.bmsCount,
@@ -1180,10 +1196,10 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   };
 
   const handleAddPresetAsComparisonOffer = (preset: ReadyCapacityPreset) => {
-    const capKw = Number((((preset.panels * preset.panelW) / 1000)).toFixed(2)) || preset.kw;
+    const capKw = computeSolarArrayKwp(preset.panels, preset.panelW, preset.kw);
     const batKwh = preset.batteries * 5 + preset.cabinet * 16;
-    const monthlyKwh = Math.round(capKw * 161.3);
-    const tariff = kwhTariffIls || 0.58;
+    const monthlyKwh = estimateMonthlyKwhFromPanels(preset.panels, preset.panelW, preset.kw);
+    const tariff = kwhTariffIls > 0 ? kwhTariffIls : DEFAULT_KWH_TARIFF_ILS;
     const nextIdx = comparisonOffers.length + 1;
     setIsComparisonOffer(true);
     setComparisonOffers((prev) => [
@@ -1214,20 +1230,23 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
 
   const handleAddBlankComparisonOffer = () => {
     const nextIdx = comparisonOffers.length + 1;
-    const tariff = kwhTariffIls || 0.58;
-    const monthlyKwh = 1613;
+    const tariff = kwhTariffIls > 0 ? kwhTariffIls : DEFAULT_KWH_TARIFF_ILS;
+    const defaultPanels = 16;
+    const defaultPanelW = 620;
+    const capKw = computeSolarArrayKwp(defaultPanels, defaultPanelW, 10);
+    const monthlyKwh = estimateMonthlyKwhFromPanels(defaultPanels, defaultPanelW, 10);
     setIsComparisonOffer(true);
     setComparisonOffers((prev) => [
       ...prev,
       {
         id: `cmp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         label: `الخيار ${nextIdx}`,
-        title: `منظومة شمسية 10kW`,
+        title: `منظومة شمسية ${capKw}kWp`,
         systemType: 'Hybrid',
         phaseType: '1-Phase',
-        capacityKw: 10,
-        panelCount: 16,
-        panelPowerW: 620,
+        capacityKw: capKw,
+        panelCount: defaultPanels,
+        panelPowerW: defaultPanelW,
         panelBrand: 'Jinko',
         inverterLabel: 'Deye 10kW Hybrid',
         batterySummary: '10 kWh ليثيوم',
@@ -1244,12 +1263,14 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const handleAddSolarCatalogAsComparisonOffer = () => {
     const sys = solarSystems.find((s) => s.id === comparisonCatalogPickId);
     if (!sys) return;
-    const capKw = Number(sys.capacityKW) || 10;
-    const estPanels = Math.max(2, Math.round((capKw * 1000) / 620));
+    const invKw = Number(sys.capacityKW) || 10;
+    const estPanels = Math.max(2, Math.round((invKw * 1000) / 620));
+    const capKw = computeSolarArrayKwp(estPanels, 620, invKw);
     const batText = sys.components.find((c) => /بطاري|kwh|تخزين|battery/i.test(c)) || 'حسب الباقة';
     const kwhMatch = batText.match(/(\d+(?:\.\d+)?)\s*kwh/i);
     const batKwh = kwhMatch ? Number(kwhMatch[1]) : 10;
-    const monthlyKwh = Math.round(capKw * 161.3);
+    const monthlyKwh = estimateMonthlyKwhFromPanels(estPanels, 620, invKw);
+    const tariff = kwhTariffIls > 0 ? kwhTariffIls : DEFAULT_KWH_TARIFF_ILS;
     const nextIdx = comparisonOffers.length + 1;
 
     setIsComparisonOffer(true);
@@ -1260,17 +1281,17 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         label: `الخيار ${nextIdx}`,
         title: sys.name,
         systemType: 'Hybrid',
-        phaseType: capKw >= 20 ? '3-Phase' : '1-Phase',
+        phaseType: invKw >= 20 ? '3-Phase' : '1-Phase',
         capacityKw: capKw,
         panelCount: estPanels,
         panelPowerW: 620,
         panelBrand: 'Jinko',
-        inverterLabel: sys.components.find((c) => /انفيرتر|عاكس|deye|inverter/i.test(c)) || `Deye ${capKw}kW`,
+        inverterLabel: sys.components.find((c) => /انفيرتر|عاكس|deye|inverter/i.test(c)) || `Deye ${invKw}kW`,
         batterySummary: batText,
         batteryKwh: batKwh,
         warrantySummary: '12/25 سنة للألواح · 5 سنوات للانفيرتر والبطاريات',
         expectedMonthlyKwh: monthlyKwh,
-        expectedMonthlySavingsIls: Math.round(monthlyKwh * (kwhTariffIls || 0.58)),
+        expectedMonthlySavingsIls: Math.round(monthlyKwh * tariff),
         finalPriceIls: Math.max(0, Number(sys.price) || 0),
         isRecommended: nextIdx === 1,
       },
@@ -1283,7 +1304,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     idx: number,
     patch: Partial<QuotationComparisonOffer>
   ) => {
-    const tariff = kwhTariffIls || 0.58;
+    const tariff = kwhTariffIls > 0 ? kwhTariffIls : DEFAULT_KWH_TARIFF_ILS;
     setComparisonOffers((prev) =>
       prev.map((o, i) => {
         if (patch.isRecommended) {
@@ -1291,27 +1312,21 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         }
         if (i !== idx) return o;
         const merged = { ...o, ...patch };
-        // Auto-sync capacityKw -> kWh -> savings when panelCount or panelPowerW or capacityKw changes
-        if (
-          typeof patch.panelCount === 'number' ||
-          typeof patch.panelPowerW === 'number'
-        ) {
-          const calcKw = Number(
-            (((Number(merged.panelCount) || 0) * (Number(merged.panelPowerW) || 620)) / 1000).toFixed(2)
-          );
-          if (calcKw > 0) {
-            merged.capacityKw = calcKw;
-          }
-        }
-        if (
-          typeof patch.capacityKw === 'number' ||
-          typeof patch.panelCount === 'number' ||
-          typeof patch.panelPowerW === 'number'
-        ) {
-          const mKwh = Math.round((Number(merged.capacityKw) || 0) * 161.3);
-          merged.expectedMonthlyKwh = mKwh;
-          merged.expectedMonthlySavingsIls = Math.round(mKwh * tariff);
-        }
+        // Production MUST be computed strictly from Solar Panel DC Array Power (panelCount * panelPowerW),
+        // falling back to manual capacityKw only when panelCount === 0.
+        const arrayKwp = computeSolarArrayKwp(
+          merged.panelCount,
+          merged.panelPowerW,
+          merged.capacityKw
+        );
+        merged.capacityKw = arrayKwp;
+        const mKwh = estimateMonthlyKwhFromPanels(
+          merged.panelCount,
+          merged.panelPowerW,
+          merged.capacityKw
+        );
+        merged.expectedMonthlyKwh = mKwh;
+        merged.expectedMonthlySavingsIls = Math.round(mKwh * tariff);
         return merged;
       })
     );
@@ -3511,10 +3526,40 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                         <span>جدول مقارنة الأنظمة للعميل ({comparisonOffers.length} خيارات)</span>
                       </h3>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        تعديل عدد الألواح أو القدرة يحدّث الإنتاج الشهري والتوفير تلقائياً. ويمكنك تعديل السعر النهائي لكل خيار.
+                        تُحسب الإنتاجية تلقائياً على قدرة الألواح الشمسية (عدد الألواح × قدرة اللوح) وليس قدرة الانفيرتر.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1">
+                        <span className="text-[10px] text-slate-400 whitespace-nowrap">سعر الكيلو (₪/kWh):</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0.1}
+                          dir="ltr"
+                          value={kwhTariffIls}
+                          onChange={(e) => {
+                            const nextTariff = Math.max(0.1, Number(e.target.value) || DEFAULT_KWH_TARIFF_ILS);
+                            setKwhTariffIls(nextTariff);
+                            setComparisonOffers((prev) =>
+                              prev.map((o) => {
+                                const mKwh = estimateMonthlyKwhFromPanels(
+                                  o.panelCount,
+                                  o.panelPowerW,
+                                  o.capacityKw
+                                );
+                                return {
+                                  ...o,
+                                  capacityKw: computeSolarArrayKwp(o.panelCount, o.panelPowerW, o.capacityKw),
+                                  expectedMonthlyKwh: mKwh,
+                                  expectedMonthlySavingsIls: Math.round(mKwh * nextTariff),
+                                };
+                              })
+                            );
+                          }}
+                          className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-0.5 text-amber-300 font-mono font-bold text-center"
+                        />
+                      </div>
                       {items.length > 0 && (
                         <button
                           type="button"
@@ -3731,17 +3776,34 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               />
                             </div>
                             <div>
-                              <label className="block text-[10px] text-slate-400 mb-1">القدرة (kWp)</label>
+                              <label className="block text-[10px] text-slate-400 mb-1">
+                                {offer.panelCount > 0 ? 'قدرة الألواح (kWp — تلقائي)' : 'القدرة (kWp)'}
+                              </label>
                               <input
                                 type="number"
                                 step="0.1"
-                                value={offer.capacityKw}
-                                onChange={(e) =>
+                                readOnly={offer.panelCount > 0}
+                                value={computeSolarArrayKwp(
+                                  offer.panelCount,
+                                  offer.panelPowerW,
+                                  offer.capacityKw
+                                )}
+                                onChange={(e) => {
+                                  if (offer.panelCount > 0) return;
                                   handleUpdateBuilderComparisonOffer(idx, {
                                     capacityKw: Math.max(0, Number(e.target.value) || 0),
-                                  })
+                                  });
+                                }}
+                                title={
+                                  offer.panelCount > 0
+                                    ? 'تُحسب تلقائياً من عدد الألواح × قدرة اللوح لتعكس الإنتاجية الحقيقية'
+                                    : undefined
                                 }
-                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono tabular-nums"
+                                className={`w-full border rounded-lg px-2 py-1.5 font-mono tabular-nums ${
+                                  offer.panelCount > 0
+                                    ? 'bg-slate-950/60 border-slate-800 text-emerald-300 cursor-not-allowed'
+                                    : 'bg-slate-900 border-slate-700 text-white'
+                                }`}
                               />
                             </div>
                             <div>
@@ -3833,10 +3895,23 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               />
                             </div>
                             <div className="col-span-2 flex items-center justify-between bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px]">
-                              <span className="text-slate-400">الإنتاج والتوفير التقديري:</span>
+                              <span className="text-slate-400">الإنتاج والتوفير التقديري (حسب الألواح):</span>
                               <span className="font-mono text-emerald-300 font-bold tabular-nums">
-                                ≈ {offer.expectedMonthlyKwh.toLocaleString('en-US')} kWh ·{' '}
-                                {formatMoney(offer.expectedMonthlySavingsIls)}/شهر
+                                ≈ {estimateMonthlyKwhFromPanels(
+                                  offer.panelCount,
+                                  offer.panelPowerW,
+                                  offer.capacityKw
+                                ).toLocaleString('en-US')} kWh ·{' '}
+                                {formatMoney(
+                                  Math.round(
+                                    estimateMonthlyKwhFromPanels(
+                                      offer.panelCount,
+                                      offer.panelPowerW,
+                                      offer.capacityKw
+                                    ) * (kwhTariffIls > 0 ? kwhTariffIls : DEFAULT_KWH_TARIFF_ILS)
+                                  )
+                                )}
+                                /شهر
                               </span>
                             </div>
                           </div>
@@ -4245,15 +4320,24 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                           min={0.1}
                           value={kwhTariffIls}
                           onChange={(e) => {
-                            const nextTariff = Math.max(0.1, Number(e.target.value) || 0.58);
+                            const nextTariff = Math.max(0.1, Number(e.target.value) || DEFAULT_KWH_TARIFF_ILS);
                             setKwhTariffIls(nextTariff);
                             if (isComparisonOffer && comparisonOffers.length > 0) {
                               setComparisonOffers((prev) =>
                                 prev.map((o) => {
-                                  const mKwh =
-                                    o.expectedMonthlyKwh || Math.round((o.capacityKw || 0) * 161.3);
+                                  const mKwh = estimateMonthlyKwhFromPanels(
+                                    o.panelCount,
+                                    o.panelPowerW,
+                                    o.capacityKw
+                                  );
                                   return {
                                     ...o,
+                                    capacityKw: computeSolarArrayKwp(
+                                      o.panelCount,
+                                      o.panelPowerW,
+                                      o.capacityKw
+                                    ),
+                                    expectedMonthlyKwh: mKwh,
                                     expectedMonthlySavingsIls: Math.round(mKwh * nextTariff),
                                   };
                                 })

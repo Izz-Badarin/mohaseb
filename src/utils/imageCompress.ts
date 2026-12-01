@@ -9,7 +9,7 @@ export function isSafeImageUrl(url?: string | null): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('/assets/')) return true;
+  if (trimmed.startsWith('/assets/') || trimmed.startsWith('/src/assets/')) return true;
   const lower = trimmed.toLowerCase();
   if (lower.startsWith('https://') || lower.startsWith('http://')) {
     return true;

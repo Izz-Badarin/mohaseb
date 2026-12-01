@@ -1,7 +1,10 @@
 import React from 'react';
 import { AppSettings, Product, QuotationItem, QuotationTemplateType, SavedQuotation } from '../../types';
 import {
+  computeSolarArrayKwp,
+  DEFAULT_KWH_TARIFF_ILS,
   DEFAULT_QUOTATION_NOTES,
+  estimateMonthlyKwhFromPanels,
   hasLegacyServiceItems,
   resolveQuotationFinancials,
   sanitizeQuotationNotes,
@@ -991,10 +994,10 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
                         ),
                       },
                       {
-                        label: 'القدرة الإجمالية للنظام',
+                        label: 'قدرة الألواح الشمسية (kWp)',
                         render: (o: (typeof chunk)[number]) => (
                           <strong style={{ fontFamily: 'monospace', fontSize: '12px', color: '#06294e' }}>
-                            {o.capacityKw} kWp
+                            {computeSolarArrayKwp(o.panelCount, o.panelPowerW, o.capacityKw)} kWp
                           </strong>
                         ),
                       },
@@ -1039,17 +1042,28 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
                         label: 'الإنتاج الشهري المتوقع',
                         render: (o: (typeof chunk)[number]) => (
                           <strong style={{ fontFamily: 'monospace', color: '#047857' }}>
-                            ≈ {(o.expectedMonthlyKwh || Math.round(o.capacityKw * 161.3)).toLocaleString('en-US')} kWh
+                            ≈ {estimateMonthlyKwhFromPanels(o.panelCount, o.panelPowerW, o.capacityKw).toLocaleString('en-US')} kWh
                           </strong>
                         ),
                       },
                       {
                         label: 'التوفير الشهري التقديري',
-                        render: (o: (typeof chunk)[number]) => (
-                          <strong style={{ fontFamily: 'monospace', color: '#0369a1' }}>
-                            ≈ {formatMoney(o.expectedMonthlySavingsIls || Math.round((o.expectedMonthlyKwh || o.capacityKw * 161.3) * (quotation.kwhTariffIls || 0.58)))}
-                          </strong>
-                        ),
+                        render: (o: (typeof chunk)[number]) => {
+                          const monthlyKwh = estimateMonthlyKwhFromPanels(
+                            o.panelCount,
+                            o.panelPowerW,
+                            o.capacityKw
+                          );
+                          const tariff =
+                            typeof quotation.kwhTariffIls === 'number' && quotation.kwhTariffIls > 0
+                              ? quotation.kwhTariffIls
+                              : DEFAULT_KWH_TARIFF_ILS;
+                          return (
+                            <strong style={{ fontFamily: 'monospace', color: '#0369a1' }}>
+                              ≈ {formatMoney(Math.round(monthlyKwh * tariff))}
+                            </strong>
+                          );
+                        },
                       },
                       {
                         label: 'الكفالة المعتمدة',
