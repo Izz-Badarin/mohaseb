@@ -223,7 +223,7 @@
   .bg-slate-900\/70,
   .bg-slate-900\/60,
   .bg-slate-900\/50
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   background-color: var(--t-surface-90) !important;
 }
 
@@ -238,7 +238,7 @@
   .bg-slate-950\/60,
   .bg-slate-950\/50,
   .bg-slate-950\/40
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   background-color: var(--t-surface-deep-soft) !important;
 }
 
@@ -249,7 +249,7 @@
   .bg-slate-800\/70,
   .bg-slate-800\/60,
   .bg-slate-800\/50
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   background-color: var(--t-surface-hover) !important;
 }
 
@@ -260,7 +260,7 @@
   .border-slate-700,
   .border-slate-700\/80,
   .border-slate-700\/50
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   border-color: var(--t-border) !important;
 }
 
@@ -268,27 +268,27 @@
 [data-theme]:not([data-theme="slate"]) .theme-shell :is(
   .text-amber-400,
   .text-amber-300
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   color: var(--t-accent-text) !important;
 }
 
 [data-theme]:not([data-theme="slate"]) .theme-shell :is(
   .bg-amber-500,
   .from-amber-500
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   --tw-gradient-from: var(--t-accent) var(--tw-gradient-from-position) !important;
   background-color: var(--t-accent) !important;
   color: var(--t-on-accent) !important;
 }
 
-[data-theme]:not([data-theme="slate"]) .theme-shell .to-amber-600:not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+[data-theme]:not([data-theme="slate"]) .theme-shell .to-amber-600:not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   --tw-gradient-to: var(--t-accent-strong) var(--tw-gradient-to-position) !important;
 }
 
 [data-theme]:not([data-theme="slate"]) .theme-shell :is(
   .bg-amber-500\/10,
   .bg-amber-500\/20
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   background-color: var(--t-accent-soft) !important;
 }
 
@@ -296,7 +296,7 @@
   .border-amber-500\/30,
   .border-amber-500\/40,
   .border-amber-500\/20
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   border-color: var(--t-accent-border) !important;
 }
 
@@ -304,21 +304,21 @@
 [data-theme="light"] .theme-shell :is(
   .text-white,
   .text-slate-100
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.theme-nav-active):not(.bg-gradient-to-r):not(.bg-gradient-to-r *):not(.bg-gradient-to-l):not(.bg-gradient-to-l *):not([class*="bg-[#"]):not([class*="bg-[#"] *):not([class*="bg-teal-"]):not([class*="bg-teal-"] *):not([class*="bg-emerald-600"]):not([class*="bg-emerald-600"] *):not([class*="bg-emerald-700"]):not([class*="bg-emerald-700"] *):not([class*="bg-red-500"]):not([class*="bg-red-500"] *):not([class*="bg-red-600"]):not([class*="bg-red-600"] *):not([class*="bg-amber-500"]):not([class*="bg-amber-500"] *):not([class*="bg-amber-600"]):not([class*="bg-amber-600"] *):not([class*="bg-sky-600"]):not([class*="bg-sky-600"] *):not([class*="bg-blue-600"]):not([class*="bg-blue-600"] *):not([class*="bg-indigo-600"]):not([class*="bg-indigo-600"] *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *):not(.theme-nav-active):not(.bg-gradient-to-r):not(.bg-gradient-to-r *):not(.bg-gradient-to-l):not(.bg-gradient-to-l *):not([class*="bg-[#"]):not([class*="bg-[#"] *):not([class*="bg-teal-"]):not([class*="bg-teal-"] *):not([class*="bg-emerald-600"]):not([class*="bg-emerald-600"] *):not([class*="bg-emerald-700"]):not([class*="bg-emerald-700"] *):not([class*="bg-red-500"]):not([class*="bg-red-500"] *):not([class*="bg-red-600"]):not([class*="bg-red-600"] *):not([class*="bg-amber-500"]):not([class*="bg-amber-500"] *):not([class*="bg-amber-600"]):not([class*="bg-amber-600"] *):not([class*="bg-sky-600"]):not([class*="bg-sky-600"] *):not([class*="bg-blue-600"]):not([class*="bg-blue-600"] *):not([class*="bg-indigo-600"]):not([class*="bg-indigo-600"] *) {
   color: var(--t-text) !important;
 }
 
 [data-theme="light"] .theme-shell :is(
   .text-slate-300,
   .text-slate-200
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.bg-gradient-to-r *):not([class*="bg-[#"] *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *):not(.bg-gradient-to-r *):not([class*="bg-[#"] *) {
   color: var(--t-text-secondary) !important;
 }
 
 [data-theme="light"] .theme-shell :is(
   .text-slate-400,
   .text-slate-500
-):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *) {
+):not(.contract-a4-page):not(.contract-a4-page *):not(.official-a4-page):not(.official-a4-page *):not(.invoice-a4-page):not(.invoice-a4-page *) {
   color: var(--t-text-muted) !important;
 }
 
@@ -326,7 +326,7 @@
   .text-emerald-200,
   .text-emerald-300,
   .text-emerald-400
-):not(.contract-a4-page *):not(.official-a4-page *):not([class*="bg-emerald-600"] *) {
+):not(.contract-a4-page *):not(.official-a4-page *):not(.invoice-a4-page *):not([class*="bg-emerald-600"] *) {
   color: #047857 !important;
 }
 
@@ -337,7 +337,7 @@
   .text-blue-200,
   .text-blue-300,
   .text-blue-400
-):not(.contract-a4-page *):not(.official-a4-page *) {
+):not(.contract-a4-page *):not(.official-a4-page *):not(.invoice-a4-page *) {
   color: #0369a1 !important;
 }
 
@@ -345,11 +345,11 @@
   .text-red-200,
   .text-red-300,
   .text-red-400
-):not(.contract-a4-page *):not(.official-a4-page *):not([class*="bg-red-600"] *) {
+):not(.contract-a4-page *):not(.official-a4-page *):not(.invoice-a4-page *):not([class*="bg-red-600"] *) {
   color: #b91c1c !important;
 }
 
-[data-theme="light"] .theme-shell :is(input, select, textarea):not(.contract-a4-page *):not(.official-a4-page *):not(.bg-white) {
+[data-theme="light"] .theme-shell :is(input, select, textarea):not(.contract-a4-page *):not(.official-a4-page *):not(.invoice-a4-page *):not(.bg-white) {
   color: #0b1c33 !important;
   background-color: #f8fafc !important;
   border-color: #cbd5e1 !important;
@@ -452,6 +452,186 @@
   .print-only-container .official-a4-page:last-of-type {
     page-break-after: auto !important;
     break-after: auto !important;
+  }
+}
+
+/* =========================================================
+   INVOICE A4 PRINT & PDF EXPORT STYLESHEET
+   ========================================================= */
+.invoice-a4-page {
+  width: 210mm;
+  max-width: 100%;
+  min-height: 297mm;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 20px 50px rgba(2, 6, 23, 0.35);
+  padding: 13mm 15mm 14mm;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+  border-top: 6px solid #06294e;
+  overflow: hidden;
+  direction: rtl;
+  font-family: 'Cairo', system-ui, sans-serif;
+  line-height: 1.55;
+  margin-inline: auto;
+}
+
+.invoice-a4-accent-bar {
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(to left, #06294e 0%, #f37021 55%, #06294e 100%);
+  border-radius: 9999px;
+}
+
+.invoice-a4-num {
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.invoice-a4-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: #0f172a;
+}
+
+.invoice-a4-table thead th {
+  background-color: #f1f5f9;
+  color: #06294e;
+  font-weight: 800;
+  padding: 8px 10px;
+  border-top: 1px solid #cbd5e1;
+  border-bottom: 2px solid #06294e;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.invoice-a4-table tbody td {
+  padding: 8px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  vertical-align: top;
+}
+
+.invoice-a4-table tbody tr:nth-child(even) {
+  background-color: #f8fafc;
+}
+
+.invoice-watermark-canceled {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  font-size: 56px;
+  font-weight: 900;
+  color: #dc2626;
+  opacity: 0.11;
+  transform: rotate(-28deg);
+  z-index: 20;
+  letter-spacing: 0.08em;
+}
+
+@media print {
+  html,
+  body {
+    width: 210mm !important;
+    height: auto !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .theme-shell,
+  .theme-shell > div,
+  .theme-main,
+  .theme-main > div {
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    width: auto !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    background-image: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+  }
+
+  .invoice-print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 210mm !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    overflow: visible !important;
+  }
+
+  .invoice-print-shell {
+    position: static !important;
+    max-width: none !important;
+    width: 210mm !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .invoice-a4-page {
+    width: 210mm !important;
+    max-width: none !important;
+    min-height: 296mm !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 12mm 14mm 14mm !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  .invoice-a4-table thead {
+    display: table-header-group !important;
+  }
+
+  .invoice-a4-table tfoot {
+    display: table-footer-group !important;
+  }
+
+  .invoice-a4-table tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .invoice-avoid-break {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .invoice-a4-page h1,
+  .invoice-a4-page h2,
+  .invoice-a4-page h3 {
+    page-break-after: avoid !important;
+    break-after: avoid !important;
   }
 }
 

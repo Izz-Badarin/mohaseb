@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckRecord, Client, Currency, DailySale, Invoice, OfficialCurrencyCode } from '../types';
 import {
   FileText,
@@ -14,6 +14,8 @@ import {
   Edit3,
   Ban,
   Trash2,
+  Download,
+  Loader2,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import {
@@ -27,6 +29,8 @@ import {
 } from '../utils/settings';
 import { buildWhatsAppUrl } from '../utils/whatsapp';
 import { getNextInvoiceNumber } from '../utils/invoiceNumber';
+import { exportA4PagesToPdf } from '../utils/pdfExport';
+import { InvoiceA4PrintSheet } from './InvoiceA4PrintSheet';
 
 interface SalesViewProps {
   invoices: Invoice[];
@@ -58,6 +62,8 @@ export const SalesView: React.FC<SalesViewProps> = ({
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [waPanelOpen, setWaPanelOpen] = useState(false);
   const [waPhone, setWaPhone] = useState('');
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const invoicePrintRef = useRef<HTMLDivElement | null>(null);
 
   // Edit & Cancel modal states
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
@@ -136,6 +142,27 @@ export const SalesView: React.FC<SalesViewProps> = ({
     setWaPhone(matchedClient?.phone || '');
     setWaPanelOpen(false);
     setShareToast(null);
+  };
+
+  const handleExportInvoicePdf = async () => {
+    if (!selectedInvoice || !invoicePrintRef.current) return;
+    setIsExportingPdf(true);
+    try {
+      const savedName = await exportA4PagesToPdf(
+        invoicePrintRef.current,
+        `${selectedInvoice.invoiceNumber}.pdf`,
+        { pageSelector: '.invoice-a4-page' }
+      );
+      setShareToast(`تم تصدير الفاتورة بصيغة PDF (${savedName}) بنجاح.`);
+      setTimeout(() => setShareToast(null), 3500);
+    } catch (err) {
+      setShareToast(
+        err instanceof Error ? err.message : 'تعذر تصدير ملف PDF. يمكنك استخدام زر طباعة A4.'
+      );
+      setTimeout(() => setShareToast(null), 4000);
+    } finally {
+      setIsExportingPdf(false);
+    }
   };
 
   const buildInvoiceWaText = (inv: Invoice) => {
@@ -503,247 +530,195 @@ export const SalesView: React.FC<SalesViewProps> = ({
         </div>
       </div>
 
-      {/* Invoice Preview Modal */}
-      {selectedInvoice && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0">
-          <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-2xl w-full shadow-2xl p-6 space-y-6 print:border-slate-300 print:shadow-none print:max-w-none print:bg-white print:text-slate-900">
-            {/* Invoice Header inside modal */}
-            <div className="flex items-center justify-between border-b border-slate-800 pb-4 print:border-slate-300">
-              <div>
-                <h3 className="text-xl font-bold text-white print:text-slate-900">{settings.companyNameAr}</h3>
-                <p className="text-xs text-slate-400 print:text-slate-600">
-                  فاتورة ضريبية معتمدة (Tax Invoice) • {settings.locationAr} · العملة: {invoiceCurrency} ({currencySymbol})
-                </p>
-              </div>
-              <div className="text-left font-mono">
-                <p className="text-sm font-bold text-amber-400 print:text-slate-900">{selectedInvoice.invoiceNumber}</p>
-                <p className="text-xs text-slate-400 print:text-slate-600">التاريخ: {selectedInvoice.issueDate}</p>
-              </div>
-            </div>
-
-            {selectedInvoice.status === 'canceled' && (
-              <div className="bg-rose-950/40 border border-rose-500/45 rounded-xl px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2 print:bg-rose-50 print:text-rose-800 print:border-rose-300">
-                <Ban className="w-4 h-4 shrink-0" />
-                <span>
-                  هذه الفاتورة <strong>ملغاة / مرتجعة</strong>
-                  {selectedInvoice.cancelReason ? ` — السبب: ${selectedInvoice.cancelReason}` : ''}
-                </span>
-              </div>
-            )}
-
-            {/* Direct Invoice Currency Switcher (Preview & Print) */}
-            <div className="no-print bg-slate-950/80 border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-slate-300 font-bold flex items-center gap-1.5">
-                <Coins className="w-4 h-4 text-amber-400" />
-                العملة المعروضة والمطبوعة:
-              </span>
-              <div className="flex items-center gap-1">
-                {(['ILS', 'JOD', 'USD'] as OfficialCurrencyCode[]).map((code) => (
-                  <button
-                    key={`inv-cur-${code}`}
-                    type="button"
-                    onClick={() => setInvoiceCurrency(code)}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition tabular-nums ${
-                      invoiceCurrency === code
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
-                    }`}
-                  >
-                    {code} ({CURRENCY_META[code].symbol})
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Client info */}
-            <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 text-xs space-y-1 print:bg-slate-50 print:border-slate-300 print:text-slate-800">
-              <p><strong className="text-white print:text-slate-900">إلى العميل:</strong> {selectedInvoice.clientName}</p>
-              <p><strong className="text-white print:text-slate-900">تاريخ الاستحقاق:</strong> {selectedInvoice.dueDate}</p>
-              {selectedInvoice.notes && (
-                <p><strong className="text-white print:text-slate-900">ملاحظات:</strong> {selectedInvoice.notes}</p>
-              )}
-              {invoiceCurrency !== 'ILS' && (
-                <p className="font-mono text-[11px] text-amber-300 print:text-slate-600 tabular-nums">
-                  سعر الصرف المعتمد: 1 {invoiceCurrency} ={' '}
-                  {invoiceCurrency === 'USD' ? exchangeRates.ilsPerUsd : exchangeRates.ilsPerJod} ₪
-                </p>
-              )}
-            </div>
-
-            {/* Items table */}
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs text-slate-300 print:text-slate-900">
-                <thead className="bg-slate-950 text-slate-400 print:bg-slate-100 print:text-slate-700">
-                  <tr>
-                    <th className="p-3">الوصف</th>
-                    <th className="p-3">الكمية</th>
-                    <th className="p-3">السعر</th>
-                    <th className="p-3">الإجمالي</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800 print:divide-slate-300">
-                  {selectedInvoice.items.map((item, idx) => (
-                    <tr key={idx}>
-                      <td className="p-3 text-white print:text-slate-900">{item.description}</td>
-                      <td className="p-3 tabular-nums">{item.qty}</td>
-                      <td className="p-3 font-mono tabular-nums">{formatMoney(item.price)}</td>
-                      <td className="p-3 font-bold font-mono text-amber-400 print:text-slate-900 tabular-nums">
-                        {formatMoney(item.total)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Totals */}
-            {(() => {
-              const { paidAmount, remainingAmount } = computeInvoicePaymentBreakdown(selectedInvoice);
-              return (
-                <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-2 text-xs print:bg-slate-50 print:border-slate-300 print:text-slate-800">
-                  <div className="flex justify-between text-slate-300 print:text-slate-700">
-                    <span>المبلغ غير شامل الضريبة (Subtotal):</span>
-                    <span className="font-mono tabular-nums">{formatMoney(selectedInvoice.subTotal)}</span>
-                  </div>
-                  <div className="flex justify-between text-slate-300 print:text-slate-700">
-                    <span>ضريبة القيمة المضافة (VAT {settings.vatRate}%):</span>
-                    <span className="font-mono tabular-nums">{formatMoney(selectedInvoice.taxAmount)}</span>
-                  </div>
-                  <div className="flex justify-between text-white print:text-slate-900 font-bold text-sm pt-2 border-t border-slate-800 print:border-slate-300">
-                    <span>المبلغ الإجمالي ({invoiceCurrency}):</span>
-                    <span className="font-mono text-amber-400 print:text-slate-900 tabular-nums">
-                      {formatMoney(selectedInvoice.totalAmount)}
+      {/* Invoice Preview Modal (A4 Print & PDF Ready) */}
+      {selectedInvoice && (() => {
+        const { paidAmount, remainingAmount } = computeInvoicePaymentBreakdown(selectedInvoice);
+        const matchedClient =
+          clients.find((c) => selectedInvoice.clientId && c.id === selectedInvoice.clientId) ||
+          clients.find(
+            (c) => c.name.trim().toLowerCase() === selectedInvoice.clientName.trim().toLowerCase()
+          );
+        return (
+          <div className="invoice-print-backdrop fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-start justify-center p-3 sm:p-6 overflow-y-auto">
+            <div className="invoice-print-shell w-full max-w-[224mm] space-y-4 my-auto">
+              {/* Top Interactive Controls (Hidden on Print) */}
+              <div className="no-print bg-slate-900 border border-slate-700 rounded-2xl p-4 shadow-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-slate-300 font-bold flex items-center gap-1.5">
+                      <Coins className="w-4 h-4 text-amber-400" />
+                      العملة المعروضة والمطبوعة:
                     </span>
+                    <div className="flex items-center gap-1">
+                      {(['ILS', 'JOD', 'USD'] as OfficialCurrencyCode[]).map((code) => (
+                        <button
+                          key={`inv-cur-${code}`}
+                          type="button"
+                          onClick={() => setInvoiceCurrency(code)}
+                          className={`px-2.5 py-1 rounded-lg font-bold transition tabular-nums ${
+                            invoiceCurrency === code
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                          }`}
+                        >
+                          {code} ({CURRENCY_META[code].symbol})
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex justify-between text-emerald-400 print:text-emerald-700 font-bold">
-                    <span>المدفوع:</span>
-                    <span className="font-mono tabular-nums">{formatMoney(paidAmount)}</span>
-                  </div>
-                  <div className="flex justify-between text-amber-300 print:text-slate-900 font-bold">
-                    <span>المتبقي للتحصيل:</span>
-                    <span className="font-mono tabular-nums">{formatMoney(remainingAmount)}</span>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition"
+                    >
+                      <Printer className="w-4 h-4" /> طباعة A4
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isExportingPdf}
+                      onClick={() => void handleExportInvoicePdf()}
+                      className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 transition"
+                    >
+                      {isExportingPdf ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      )}
+                      <span>تصدير PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWaPanelOpen((prev) => !prev)}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 font-bold text-xs flex items-center gap-1.5 transition"
+                    >
+                      <Share2 className="w-4 h-4" /> واتساب
+                    </button>
+                    {onUpdateInvoiceStatus &&
+                      selectedInvoice.status !== 'paid' &&
+                      selectedInvoice.status !== 'canceled' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateInvoiceStatus(selectedInvoice.id, 'paid');
+                            setSelectedInvoice({ ...selectedInvoice, status: 'paid' });
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 font-bold text-xs flex items-center gap-1.5 transition"
+                        >
+                          <CheckCircle2 className="w-4 h-4" /> تحديد كمدفوعة
+                        </button>
+                      )}
+                    {selectedInvoice.status !== 'canceled' && onUpdateInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => openEditInvoiceModal(selectedInvoice)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 text-sky-300 hover:bg-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
+                      >
+                        <Edit3 className="w-4 h-4" /> تعديل
+                      </button>
+                    )}
+                    {selectedInvoice.status !== 'canceled' && onCancelInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancelTarget(selectedInvoice);
+                          setCancelReason('');
+                        }}
+                        className="px-3 py-2 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/35 hover:bg-rose-500/25 font-bold text-xs flex items-center gap-1.5 transition"
+                      >
+                        <Ban className="w-4 h-4" /> إلغاء
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedInvoice(null)}
+                      className="px-3.5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-xs"
+                    >
+                      إغلاق
+                    </button>
                   </div>
                 </div>
-              );
-            })()}
 
-            {shareToast && (
-              <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{shareToast}</span>
+                {shareToast && (
+                  <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{shareToast}</span>
+                  </div>
+                )}
+
+                {waPanelOpen && (
+                  <div className="bg-emerald-950/30 border border-emerald-500/35 rounded-xl p-3.5 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                        <Share2 className="w-4 h-4" /> إرسال تفاصيل الفاتورة عبر واتساب
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setWaPanelOpen(false)}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={waPhone}
+                        onChange={(e) => setWaPhone(e.target.value)}
+                        placeholder="رقم هاتف العميل (مثال: 0599123456)"
+                        className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                      />
+                      <a
+                        href={buildWhatsAppUrl(waPhone, buildInvoiceWaText(selectedInvoice))}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1.5 transition"
+                      >
+                        <ExternalLink className="w-4 h-4" /> فتح في واتساب
+                      </a>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(buildInvoiceWaText(selectedInvoice));
+                            setShareToast('تم نسخ ملخص الفاتورة إلى الحافظة بنجاح.');
+                          } catch {
+                            setShareToast('تعذر النسخ التلقائي — يمكنك استخدام زر فتح واتساب مباشرة.');
+                          }
+                          setTimeout(() => setShareToast(null), 3500);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center justify-center gap-1.5"
+                      >
+                        <Copy className="w-3.5 h-3.5" /> نسخ النص
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
 
-            {waPanelOpen && (
-              <div className="no-print bg-emerald-950/30 border border-emerald-500/35 rounded-xl p-4 space-y-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-emerald-300 flex items-center gap-1.5">
-                    <Share2 className="w-4 h-4" /> إرسال تفاصيل الفاتورة عبر واتساب
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setWaPanelOpen(false)}
-                    className="text-slate-400 hover:text-white"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={waPhone}
-                    onChange={(e) => setWaPhone(e.target.value)}
-                    placeholder="رقم هاتف العميل (مثال: 0599123456)"
-                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
-                  />
-                  <a
-                    href={buildWhatsAppUrl(waPhone, buildInvoiceWaText(selectedInvoice))}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1.5 transition"
-                  >
-                    <ExternalLink className="w-4 h-4" /> فتح في واتساب
-                  </a>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(buildInvoiceWaText(selectedInvoice));
-                        setShareToast('تم نسخ ملخص الفاتورة إلى الحافظة بنجاح.');
-                      } catch {
-                        setShareToast('تعذر النسخ التلقائي — يمكنك استخدام زر فتح واتساب مباشرة.');
-                      }
-                      setTimeout(() => setShareToast(null), 3500);
-                    }}
-                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center justify-center gap-1.5"
-                  >
-                    <Copy className="w-3.5 h-3.5" /> نسخ النص
-                  </button>
-                </div>
+              {/* A4 Printable Invoice Sheet */}
+              <div ref={invoicePrintRef} className="overflow-x-auto pb-2 print:overflow-visible print:pb-0">
+                <InvoiceA4PrintSheet
+                  invoice={selectedInvoice}
+                  client={matchedClient}
+                  settings={settings}
+                  invoiceCurrency={invoiceCurrency}
+                  currencySymbol={currencySymbol}
+                  exchangeRates={exchangeRates}
+                  paidAmount={paidAmount}
+                  remainingAmount={remainingAmount}
+                  formatMoney={formatMoney}
+                />
               </div>
-            )}
-
-            {/* Actions */}
-            <div className="no-print flex flex-wrap items-center justify-end gap-2.5 pt-2">
-              {selectedInvoice.status !== 'canceled' && onUpdateInvoice && (
-                <button
-                  type="button"
-                  onClick={() => openEditInvoiceModal(selectedInvoice)}
-                  className="px-3.5 py-2 rounded-xl bg-slate-800 text-sky-300 hover:bg-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
-                >
-                  <Edit3 className="w-4 h-4" /> تعديل الفاتورة
-                </button>
-              )}
-              {selectedInvoice.status !== 'canceled' && onCancelInvoice && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCancelTarget(selectedInvoice);
-                    setCancelReason('');
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/35 hover:bg-rose-500/25 font-bold text-xs flex items-center gap-1.5 transition"
-                >
-                  <Ban className="w-4 h-4" /> إلغاء / مرتجع
-                </button>
-              )}
-              {onUpdateInvoiceStatus && selectedInvoice.status !== 'paid' && selectedInvoice.status !== 'canceled' && (
-                <button
-                  onClick={() => {
-                    onUpdateInvoiceStatus(selectedInvoice.id, 'paid');
-                    setSelectedInvoice({ ...selectedInvoice, status: 'paid' });
-                  }}
-                  className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 hover:bg-amber-400 font-bold text-xs flex items-center gap-1.5 transition"
-                >
-                  <CheckCircle2 className="w-4 h-4" /> تحصيل وتحديد كمدفوعة
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setWaPanelOpen((prev) => !prev)}
-                className="px-4 py-2 rounded-xl bg-emerald-600 text-white hover:bg-emerald-500 font-medium text-xs flex items-center gap-1.5 transition"
-              >
-                <Share2 className="w-4 h-4" /> إرسال عبر واتساب
-              </button>
-              <button
-                onClick={() => window.print()}
-                className="px-4 py-2 rounded-xl bg-slate-800 text-amber-400 hover:bg-slate-700 font-medium text-xs flex items-center gap-1.5 transition"
-              >
-                <Printer className="w-4 h-4" /> طباعة PDF
-              </button>
-              <button
-                onClick={() => setSelectedInvoice(null)}
-                className="px-4 py-2 rounded-xl bg-slate-700 text-white font-medium text-xs"
-              >
-                إغلاق
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* New Invoice Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-md w-full shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-lg font-bold text-white">إصدار فاتورة ضريبية جديدة</h3>
@@ -854,7 +829,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
       {/* Edit Invoice Modal */}
       {editingInvoice && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-slate-900 border border-sky-500/40 rounded-2xl max-w-2xl w-full shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
@@ -1035,7 +1010,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
       {/* Cancel Invoice Modal ("بطلنا بايعين") */}
       {cancelTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-rose-500/40 rounded-2xl max-w-md w-full shadow-2xl p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-lg font-bold text-rose-300 flex items-center gap-2">

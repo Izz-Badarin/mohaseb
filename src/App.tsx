@@ -46,6 +46,7 @@ import {
   ManagedUserRole,
   EnergySettings,
   QuotationContractDraft,
+  AuditLogRecord,
 } from './types';
 import {
   AlertTriangle,
@@ -77,6 +78,7 @@ import { UserManagementView } from './components/UserManagementView';
 import { QuickActionsMenu } from './components/QuickActionsMenu';
 import { PublicShowcaseLanding } from './components/PublicShowcaseLanding';
 import { PublicSiteAdminView } from './components/PublicSiteAdminView';
+import { AuditCenterView } from './components/AuditCenterView';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
 import { useAuth } from './contexts/AuthContext';
 import { AuthErrorAlert } from './components/AuthErrorAlert';
@@ -139,6 +141,7 @@ const TAB_TO_PATH: Record<ActiveTab, string> = {
   partners: '/admin/reports',
   maintenance: '/admin/maintenance',
   'public-site': '/admin/public-site',
+  audit: '/admin/audit',
   users: '/admin/users',
   settings: '/admin/settings',
 };
@@ -178,6 +181,8 @@ function parseRoutePath(pathname: string): { isAdminRoute: boolean; tab: ActiveT
       return { isAdminRoute: true, tab: 'maintenance' };
     case 'public-site':
       return { isAdminRoute: true, tab: 'public-site' };
+    case 'audit':
+      return { isAdminRoute: true, tab: 'audit' };
     default:
       return { isAdminRoute: true, tab: 'dashboard' };
   }
@@ -349,6 +354,8 @@ function AppContent() {
     canManageUsers,
     canAccessSettings,
     canAccessReports,
+    canAccessAuditCenter,
+    canViewSecurityAuditLogs,
     canEditRecords,
     canDeleteRecords,
     isSigningIn,
@@ -358,6 +365,7 @@ function AppContent() {
     clearAuthError,
   } = useAuth();
   const [managedUsers, setManagedUsers] = useState<ManagedUserRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
   const uidSuffix = () => `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -720,6 +728,18 @@ function AppContent() {
       () => {}
     );
   }, [authReady, canManageUsers]);
+
+  useEffect(() => {
+    if (!authReady || !canAccessAuditCenter) {
+      setAuditLogs([]);
+      return;
+    }
+    return subscribeErpCollection<AuditLogRecord>(
+      ERP_COLLECTIONS.auditLogs,
+      (items) => setAuditLogs(items),
+      () => {}
+    );
+  }, [authReady, canAccessAuditCenter]);
 
   // Subscribe & seed EnergySettings (fallback smoothly to localStorage if rules aren't deployed yet)
   const seededEnergyRef = useRef(false);
@@ -2777,7 +2797,9 @@ function AppContent() {
         ? 'صفحة إعدادات النظام والعملة الحرجة مخصصة فقط لمدير النظام الرئيسي (Super Admin).'
         : activeTab === 'reports' && !canAccessReports
           ? 'صفحة التقارير المالية والشركاء مخصصة فقط لمدير النظام الرئيسي والمدراء.'
-          : null;
+          : activeTab === 'audit' && !canAccessAuditCenter
+            ? 'مركز التدقيق والرقابة مخصصة فقط لمدير النظام الرئيسي (Super Admin) والمدراء.'
+            : null;
 
   const activeSyncError = erpSyncError || settingsSyncError;
 
@@ -3107,6 +3129,14 @@ function AppContent() {
                         onUpdateProject={handleUpdateProject}
                         onDeleteProject={handleDeleteProject}
                         energySettings={energySettings}
+                      />
+                    )}
+                    {activeTab === 'audit' && (
+                      <AuditCenterView
+                        logs={auditLogs}
+                        products={products}
+                        suppliers={suppliers}
+                        canViewSecurityAuditLogs={canViewSecurityAuditLogs}
                       />
                     )}
                     {activeTab === 'users' && <UserManagementView />}
