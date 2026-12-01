@@ -69,6 +69,7 @@ import {
   PublicTestimonialConfig,
   PublicValueConfig,
   SolarSystemPackage,
+  EnergySettings,
 } from '../types';
 import { compressImageFileToDataUrl, isSvgFallbackImage } from '../utils/imageCompress';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
@@ -105,6 +106,7 @@ interface PublicSiteAdminViewProps {
   onAddProject: (proj: Project) => void;
   onUpdateProject: (proj: Project) => void;
   onDeleteProject: (id: string) => void;
+  energySettings?: EnergySettings;
 }
 
 const PRODUCT_CATEGORIES: Array<{ value: Product['category']; label: string }> = [
@@ -175,6 +177,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
   onAddProject,
   onUpdateProject,
   onDeleteProject,
+  energySettings,
 }) => {
   const { isSuperAdmin } = useAuth();
   const { settings, updateSettings, settingsSyncError, flushSettingsSave } = useAppSettings();
@@ -304,8 +307,9 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
         products,
         solarSystems,
         projects,
+        energySettings,
       }),
-    [settings, products, solarSystems, projects]
+    [settings, products, solarSystems, projects, energySettings]
   );
 
   const notify = (type: 'ok' | 'err', text: string) => {

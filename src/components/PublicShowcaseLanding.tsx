@@ -86,6 +86,7 @@ import { PublicCatalogSection } from './public/PublicCatalogSection';
 import { PublicInquiryDrawer, PublicInquiryItem } from './public/PublicInquiryDrawer';
 import {
   DEFAULT_SMART_CALC_STATE,
+  parseSmartCalcFromUrl,
   SmartCalculatorState,
   SmartCenterPanelTab,
   SmartEnergyCenter,
@@ -327,12 +328,24 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   // Unified Smart Energy Center state (public site only)
   const [smartCenterOpen, setSmartCenterOpen] = useState(false);
   const [smartCenterTab, setSmartCenterTab] = useState<SmartCenterPanelTab>('calculator');
-  const [smartCalcState, setSmartCalcState] = useState<SmartCalculatorState>(
-    DEFAULT_SMART_CALC_STATE
-  );
+  const [smartCalcState, setSmartCalcState] = useState<SmartCalculatorState>(() => {
+    const parsed = parseSmartCalcFromUrl();
+    return parsed.hasSharedParams
+      ? { ...DEFAULT_SMART_CALC_STATE, ...parsed.state }
+      : DEFAULT_SMART_CALC_STATE;
+  });
   const [smartConsultationResult, setSmartConsultationResult] =
     useState<EnergyConsultantResponse | null>(null);
   const [smartQuestionText, setSmartQuestionText] = useState('');
+
+  useEffect(() => {
+    const parsed = parseSmartCalcFromUrl();
+    if (!parsed.hasSharedParams) return;
+    setActiveSection('home');
+    window.setTimeout(() => {
+      document.getElementById('ai-energy-consultant')?.scrollIntoView({ behavior: 'smooth' });
+    }, 180);
+  }, []);
 
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
@@ -765,7 +778,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   return (
     <MotionConfig reducedMotion="user">
     <div dir="rtl" className={publicTheme === 'dark' ? 'dark' : ''}>
-      <div className="min-h-screen bg-white dark:bg-slate-950 text-[#06294e] dark:text-slate-100 flex flex-col transition-colors duration-200">
+      <div className="min-h-screen overflow-x-hidden bg-white dark:bg-slate-950 text-[#06294e] dark:text-slate-100 flex flex-col transition-colors duration-200">
         {/* Optional Promo Bar */}
         {siteConfig.promoEnabled && siteConfig.promoText && (
           <div className="bg-[#06294e] dark:bg-slate-900 text-white px-4 py-2 text-xs font-bold border-b border-[#0b396b] dark:border-slate-800">
@@ -790,20 +803,22 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
         {/* Strict 3-Zone Top Navigation Bar */}
         <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-8">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-[68px] sm:h-[72px] flex items-center justify-between gap-2 sm:gap-8">
             {/* Zone 1: Clean single-line Brand Wordmark */}
             <button
               type="button"
               onClick={() => switchSection('home')}
-              className="flex items-center gap-2.5 text-base sm:text-lg font-black text-[#06294e] dark:text-white whitespace-nowrap shrink-0"
+              className="flex items-center gap-2 sm:gap-2.5 text-sm sm:text-lg font-black text-[#06294e] dark:text-white min-w-0"
             >
               <RawafidLogo
                 variant="icon"
-                width={54}
-                height={36}
+                width={48}
+                height={32}
                 customSrc={company.logoDataUrl || undefined}
               />
-              <span>{company.companyNameAr || COMPANY_INFO.nameAr}</span>
+              <span className="truncate max-w-[160px] sm:max-w-none">
+                {company.companyNameAr || COMPANY_INFO.nameAr}
+              </span>
             </button>
 
             {/* Zone 2: 5 Clean Single-Line Nav Links */}
@@ -2288,12 +2303,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           </div>
         </footer>
 
-        {/* Compact Floating Inquiry Bag Trigger */}
-        {totalInquiryQty > 0 && !inquiryDrawerOpen && (
+        {/* Compact Floating Inquiry Bag Trigger OR Quick Mobile WhatsApp CTA */}
+        {totalInquiryQty > 0 && !inquiryDrawerOpen ? (
           <button
             type="button"
             onClick={() => setInquiryDrawerOpen(true)}
-            className="fixed bottom-4 left-4 z-40 px-4 py-3 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black shadow-xl flex items-center gap-2 transition"
+            className="fixed bottom-4 left-4 z-40 min-h-[48px] px-4 py-3 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black shadow-xl flex items-center gap-2 transition"
           >
             <ShoppingBag className="w-4 h-4 shrink-0" />
             <span>قائمة الاستفسار</span>
@@ -2301,6 +2316,23 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
               {totalInquiryQty}
             </span>
           </button>
+        ) : (
+          !smartCenterOpen &&
+          !inquiryDrawerOpen && (
+            <button
+              type="button"
+              onClick={() =>
+                openWhatsAppInquiry(
+                  `السلام عليكم، أود الاستفسار عن منظومات الطاقة الشمسية لدى ${company.companyNameAr || COMPANY_INFO.nameAr}`
+                )
+              }
+              aria-label="تواصل عبر واتساب"
+              className="no-print sm:hidden fixed bottom-4 left-4 z-40 min-h-[48px] px-3.5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-xl flex items-center gap-1.5 border border-white/20 transition"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>واتساب</span>
+            </button>
+          )
         )}
 
         {/* Slide-Over Inquiry List Drawer */}

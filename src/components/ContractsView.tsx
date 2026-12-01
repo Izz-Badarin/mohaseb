@@ -16,6 +16,7 @@ import {
   ContractType,
   ContractWarehouseProductLine,
   ContractWizardTemplate,
+  EnergySettings,
   Invoice,
   MaintenanceReason,
   PaymentMilestone,
@@ -220,6 +221,7 @@ interface ContractsViewProps {
   projects?: Project[];
   onAddContractAttachment?: (attachment: ContractAttachment) => void;
   onDeleteContractAttachment?: (attachmentId: string) => void;
+  energySettings?: EnergySettings;
 }
 
 const EQUIPMENT_CATEGORIES = [
@@ -234,14 +236,15 @@ const EQUIPMENT_CATEGORIES = [
 const DEFAULT_WIZARD_TEMPLATES: ContractWizardTemplate[] = [
   {
     id: 'tpl-villa-12kw',
-    name: 'باقة فيلا سكنية 12kW + تخزين 32kWh',
-    description: 'نظام هايبرد 3 فاز مع عاكس Deye 12kW و18 لوح 720W وبطاريتين ليثيوم 32kWh.',
+    name: 'باقة فيلا سكنية LV 12kW + تخزين 32kWh',
+    description: 'نظام هايبرد جهد منخفض LV (48V) 3 فاز مع عاكس Deye 12kW وبطاريتين ليثيوم 32kWh.',
     createdAt: '2026-01-01T00:00:00.000Z',
     isBuiltIn: true,
     contractType: 'turnkey',
     siteType: 'residential',
     targetKw: 12,
     phaseType: '3p',
+    voltageClass: 'LV',
     batteryOption: '32kwh',
     includeWind: false,
     includeProtectionAndMounting: true,
@@ -258,15 +261,68 @@ const DEFAULT_WIZARD_TEMPLATES: ContractWizardTemplate[] = [
     selectedItems: [],
   },
   {
+    id: 'tpl-hv-villa-16kw',
+    name: 'نظام فيلا / مشروع جهد عالي HV 16kW + Deye BOS-G HV',
+    description: 'نظام جهد عالي High Voltage بقدرة 16kW (3 فاز) مع بطاريات HV 30.7kWh وصندوق حماية BMS HV.',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    isBuiltIn: true,
+    contractType: 'turnkey',
+    siteType: 'residential',
+    targetKw: 16,
+    phaseType: '3p',
+    voltageClass: 'HV',
+    batteryOption: '32kwh',
+    includeWind: false,
+    includeProtectionAndMounting: true,
+    mountingSurface: 'concrete_roof',
+    priorityNeed: 'backup_power',
+    currency: 'ILS',
+    taxMode: 'inclusive',
+    downPaymentPercent: 50,
+    installmentsCount: 3,
+    executionDays: 12,
+    warrantyYears: 5,
+    paymentNotes: 'دفعة أولى 50% نقداً عند التوقيع، والباقي على 3 شيكات بنكية شهرية',
+    customTerms: 'منظومة جهد عالي HV تشمل كوابل Amphenol 1000V وقاطع فصل جهد عالي وتفعيل تطبيق المراقبة.',
+    selectedItems: [],
+  },
+  {
+    id: 'tpl-hv-industrial-50kw',
+    name: 'نظام مصنع / مزرعة جهد عالي HV 20kW–50kW',
+    description: 'منظومة صناعية جهد عالي HV مع عاكس Deye 50kW HV وبطاريات Deye GB-L / Dyness HV وحماية كاملة.',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    isBuiltIn: true,
+    contractType: 'turnkey',
+    siteType: 'industrial',
+    targetKw: 50,
+    phaseType: '3p',
+    voltageClass: 'HV',
+    batteryOption: '48kwh',
+    includeWind: false,
+    includeProtectionAndMounting: true,
+    mountingSurface: 'metal_roof',
+    priorityNeed: 'backup_power',
+    currency: 'USD',
+    taxMode: 'exclusive',
+    downPaymentPercent: 50,
+    installmentsCount: 4,
+    executionDays: 21,
+    warrantyYears: 5,
+    paymentNotes: 'دفعة أولى 50% عند التوقيع، 30% عند التوريد، و20% عند التشغيل التجريبي',
+    customTerms: 'شامل صندوق تجميع HV DC Combiner ونظام تأريض صناعي وفحص أحمال 3 فاز.',
+    selectedItems: [],
+  },
+  {
     id: 'tpl-commercial-24kw',
     name: 'مشروع تجاري 24kW بدون بطاريات (توفير نهار)',
-    description: 'محل أو شركة تجارية بقدرة 24kW لتخفيض فاتورة الكهرباء النهارية.',
+    description: 'محل أو شركة تجارية بقدرة 24kW لتخفيض فاتورة الكهرباء النهارية (On-Grid).',
     createdAt: '2026-01-01T00:00:00.000Z',
     isBuiltIn: true,
     contractType: 'turnkey',
     siteType: 'commercial',
     targetKw: 24,
     phaseType: '3p',
+    voltageClass: 'LV',
     batteryOption: 'none',
     includeWind: false,
     includeProtectionAndMounting: true,
@@ -284,14 +340,15 @@ const DEFAULT_WIZARD_TEMPLATES: ContractWizardTemplate[] = [
   },
   {
     id: 'tpl-hybrid-wind-offgrid',
-    name: 'نظام هجين مستقل (شمس + رياح + 48kWh)',
-    description: 'مزرعة أو منطقة نائية تحتاج استقلالية تامة عن الشبكة مع توربين رياح 3kW.',
+    name: 'نظام هجين مستقل HV (شمس + رياح + 48kWh)',
+    description: 'مزرعة أو منطقة نائية تحتاج استقلالية تامة عن الشبكة مع توربين رياح 3kW وتخزين HV.',
     createdAt: '2026-01-01T00:00:00.000Z',
     isBuiltIn: true,
     contractType: 'turnkey',
     siteType: 'agricultural',
     targetKw: 12,
     phaseType: '3p',
+    voltageClass: 'HV',
     batteryOption: '48kwh',
     includeWind: true,
     includeProtectionAndMounting: true,
@@ -448,6 +505,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   projects = [],
   onAddContractAttachment,
   onDeleteContractAttachment,
+  energySettings,
 }) => {
   const { settings, updateSettings } = useAppSettings();
   const [subTab, setSubTab] = useState<ContractsSubTab>(initialSubTab);
@@ -779,9 +837,14 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     lastHandledDraftNonceRef.current = incomingQuotationDraft.nonce;
 
     const newCatalogAdditions: ContractEquipmentItem[] = [];
+    const marginRatio = Math.max(0, energySettings?.profitRules?.targetMarginPercent ?? 18) / 100;
     const selectedFromQuote = incomingQuotationDraft.items.map((qi) => {
       const found = catalog.find(
-        (c) => c.linkedProductId === qi.productId || findLinkedProduct(c)?.id === qi.productId
+        (c) =>
+          c.id === qi.productId ||
+          c.linkedProductId === qi.productId ||
+          findLinkedProduct(c)?.id === qi.productId ||
+          c.name.trim().toLowerCase() === qi.name.trim().toLowerCase()
       );
       if (found) {
         return {
@@ -791,20 +854,34 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         };
       }
       const prod = products.find((p) => p.id === qi.productId);
-      const newEqId = `eq-qt-${qi.productId}-${Date.now()}`;
+      const inferCategoryFromName = (itemName: string): string => {
+        const t = itemName.toLowerCase();
+        if (t.includes('لوح') || t.includes('jinko') || t.includes('solar')) return 'ألواح شمسية';
+        if (t.includes('انفرتر') || t.includes('عاكس') || t.includes('deye sun-')) return 'عواكس (Inverters)';
+        if (t.includes('بطار') || t.includes('kwh') || t.includes('bos-g') || t.includes('gb-l')) return 'بطاريات (BESS)';
+        if (t.includes('قاطع') || t.includes('حماية') || t.includes('bms') || t.includes('spd')) return 'قواطع وحماية';
+        return 'هياكل وتركيب';
+      };
+      const newEqId = `eq-qt-${qi.productId}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+      const wattMatch = qi.name.match(/(\d{3,4})\s*w/i);
+      const kwMatch = qi.name.match(/(\d+(?:\.\d+)?)\s*kw\b/i);
       const createdEq: ContractEquipmentItem = {
         id: newEqId,
-        category: prod ? mapWarehouseCategoryToContractCategory(prod.category) : 'هياكل وتركيب',
+        category: prod ? mapWarehouseCategoryToContractCategory(prod.category) : inferCategoryFromName(qi.name),
         name: qi.name,
         warranty: '5 سنوات',
-        power: 0,
-        powerType: 'none',
+        power: wattMatch ? Number(wattMatch[1]) : kwMatch ? Number(kwMatch[1]) : 0,
+        powerType: wattMatch ? 'solar_w' : kwMatch ? 'inverter_kw' : 'none',
+        voltageClass: incomingQuotationDraft.voltageClass,
         linkedProductId: prod?.id,
         suppliers: [
           {
             supplierId: suppliersDirectory[0]?.id || 'sup-default',
             name: prod?.supplierName || suppliersDirectory[0]?.name || 'مورد',
-            cost: prod?.supplierPrice || prod?.costPrice || Number((qi.price * 0.78).toFixed(2)),
+            cost:
+              prod?.supplierPrice ||
+              prod?.costPrice ||
+              Number((qi.price / (1 + marginRatio)).toFixed(2)),
             term: 'credit',
             days: 30,
           },
@@ -824,6 +901,14 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
     const newContractNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
     const totalIls = Number(incomingQuotationDraft.totalAmountIls) || 0;
+    const draftNotes = [
+      incomingQuotationDraft.stringConfig ? `توزيع الألواح والسلاسل: ${incomingQuotationDraft.stringConfig}` : '',
+      incomingQuotationDraft.accessoriesSummary ? `ملخص الإكسسوارات: ${incomingQuotationDraft.accessoriesSummary}` : '',
+      incomingQuotationDraft.notes || '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
     const nextState: ContractState = {
       ...DEFAULT_CONTRACT_STATE,
       contractType: 'turnkey',
@@ -834,10 +919,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       clientId: incomingQuotationDraft.clientId || '',
       clientPhone: incomingQuotationDraft.clientPhone || '',
       clientAddress: incomingQuotationDraft.clientAddress || 'الخليل - فلسطين',
+      voltageClass: incomingQuotationDraft.voltageClass,
+      targetMarginPercent: energySettings?.profitRules?.targetMarginPercent ?? DEFAULT_CONTRACT_STATE.targetMarginPercent,
       contractTotal: Number(totalIls.toFixed(2)),
       downPayment: Number((totalIls * 0.5).toFixed(2)),
       installmentsCount: 2,
       clientNeedsSummary: incomingQuotationDraft.projectName,
+      customTerms: draftNotes || DEFAULT_CONTRACT_STATE.customTerms,
       selectedItems: selectedFromQuote,
       contractStatus: 'active',
       archivedAt: undefined,
@@ -848,7 +936,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     setState(nextState);
     persistContractRecord({ id: newId, updatedAt: new Date().toISOString(), state: nextState });
     setSubTab('editor');
-    showNotice(`تم تحويل عرض السعر لـ "${incomingQuotationDraft.clientName}" إلى عقد رسمي رقم ${newContractNum}.`);
+    showNotice(`تم تحويل توصية مركز الطاقة الذكي لـ "${incomingQuotationDraft.clientName}" إلى مسودة عقد رقم ${newContractNum}.`);
     onClearQuotationDraft?.();
   }, [incomingQuotationDraft]);
 

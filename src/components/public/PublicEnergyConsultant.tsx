@@ -22,6 +22,10 @@ import {
   buildRagConsultation,
   type EnergyConsultantResponse,
 } from '../../utils/solarKnowledgeEngine';
+import {
+  getOrCreateAiClientSessionId,
+  recordAiUsageLog,
+} from '../../services/aiUsageLogService';
 
 interface PublicEnergyConsultantProps {
   snapshot: PublicShowcaseSnapshot;
@@ -105,12 +109,15 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
     };
 
     const parsedBill = Number(monthlyKwh);
+    const clientSessionId = getOrCreateAiClientSessionId();
     const requestPayload = {
       question: qText,
       language: overrideLang ?? language,
       systemPreference,
       electricityBillKwh: Number.isFinite(parsedBill) && parsedBill > 0 ? parsedBill : undefined,
       catalogSnapshot: compactSnapshot,
+      clientSessionId,
+      mode: 'chat' as const,
     };
 
     try {
@@ -123,24 +130,51 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
       const contentType = resp.headers.get('content-type') || '';
       const data = contentType.includes('application/json') ? await resp.json().catch(() => null) : null;
 
-      if (resp.status === 400 && typeof data?.error === 'string') {
-        setErrorMsg(data.error);
+      if (!resp.ok) {
+        const errMsg =
+          typeof data?.error === 'string'
+            ? data.error
+            : 'تعذر إتمام الاستشارة الهندسية الآن. يرجى المحاولة بعد قليل.';
+        setErrorMsg(errMsg);
+        void recordAiUsageLog({
+          requestCount: Number(data?.usageMeta?.requestCountInHour) || 1,
+          charCount: qText.length,
+          status:
+            data?.status === 'cooldown' ||
+            data?.status === 'rate_limited' ||
+            data?.status === 'domain_blocked' ||
+            data?.status === 'validation_rejected'
+              ? data.status
+              : 'error',
+          provider: 'guard',
+          mode: 'chat',
+          errorReason: errMsg.slice(0, 220),
+          userLabel: clientSessionId,
+        });
         return;
       }
 
       if (resp.ok && data?.ok) {
-        setResult(data as EnergyConsultantResponse);
+        const resObj = data as EnergyConsultantResponse;
+        setResult(resObj);
+        void recordAiUsageLog({
+          requestCount: Number(resObj.usageMeta?.requestCountInHour) || 1,
+          charCount: qText.length,
+          status: resObj.providerId === 'local-knowledge-engine' ? 'fallback' : 'success',
+          provider: resObj.providerId,
+          mode: 'chat',
+          userLabel: clientSessionId,
+        });
         return;
       }
 
-      // Endpoint unavailable / non-JSON / unconfigured -> fall back smoothly to browser RAG + Knowledge Base
       const localRag = buildRagConsultation(requestPayload);
       setResult({
         ...localRag.result,
         aiNotice:
           localRag.result.language === 'ar'
-            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد (تعمل تلقائياً حتى عند عدم توفر خدمة الذكاء الاصطناعي على الخادم).'
-            : 'Analyzed directly via Al-Rawafid’s product catalog & engineering knowledge base (runs automatically without external AI service).',
+            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
+            : 'Analyzed directly via Al-Rawafid’s product catalog & engineering knowledge base.',
       });
     } catch {
       const localRag = buildRagConsultation(requestPayload);

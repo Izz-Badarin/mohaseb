@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import {
+  BatteryVoltageClass,
   Client,
   ContractAccessoryLine,
   ContractCurrencyCode,
@@ -147,6 +148,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
   const [mountingSurface, setMountingSurface] = useState<MountingSurface>('concrete_roof');
   const [targetKw, setTargetKw] = useState<number>(12);
   const [phaseType, setPhaseType] = useState<'1p' | '3p'>('3p');
+  const [voltageClass, setVoltageClass] = useState<BatteryVoltageClass>('LV');
   const [cableDistanceMeters, setCableDistanceMeters] = useState<number>(20);
 
   // Card 3: Storage, Wind, Protection & Maintenance
@@ -201,6 +203,36 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
 
   const sym = CONTRACT_CURRENCY_META[currency].symbol;
 
+  const inferItemVoltageClass = (eq: ContractEquipmentItem): BatteryVoltageClass | undefined => {
+    if (eq.voltageClass === 'HV' || eq.voltageClass === 'LV') return eq.voltageClass;
+    const text = `${eq.id} ${eq.name}`.toLowerCase();
+    if (
+      text.includes('-hv') ||
+      text.includes(' hv') ||
+      text.includes('جهد عالي') ||
+      text.includes('bos-g') ||
+      text.includes('gb-l') ||
+      text.includes('dyness') ||
+      text.includes('hp3')
+    ) {
+      return 'HV';
+    }
+    if (
+      text.includes('-lv') ||
+      text.includes(' lv') ||
+      text.includes('جهد منخفض') ||
+      text.includes('se-f16') ||
+      text.includes('rw-m6') ||
+      text.includes('lp1') ||
+      text.includes('lp3') ||
+      text.includes('48v') ||
+      text.includes('51.2v')
+    ) {
+      return 'LV';
+    }
+    return undefined;
+  };
+
   const recalculateAppendix2AndPricing = (params: {
     items: ContractSelectedItem[];
     cashPct?: number;
@@ -211,6 +243,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     customTaxMode?: 'inclusive' | 'exclusive';
     customChecksCount?: number;
     customContractType?: ContractType;
+    customVoltageClass?: BatteryVoltageClass;
   }) => {
     const activeSurface = params.customSurface ?? mountingSurface;
     const activeDist = params.customDist ?? cableDistanceMeters;
@@ -219,6 +252,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     const activeTax = params.customTaxMode ?? taxMode;
     const activeChecks = params.customChecksCount ?? installmentsCount;
     const activeType = params.customContractType ?? contractType;
+    const activeVoltage = params.customVoltageClass ?? voltageClass;
 
     // 1. Match suppliers according to client cash vs checks percentage
     const { matchedItems } = matchSuppliersByPayment({
@@ -237,6 +271,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
           inverterKw: counts.inverterKw,
           windKw: counts.windKw,
           batteryCount: counts.batteryCount,
+          voltageClass: activeVoltage,
           mountingSurface: activeSurface,
           cableDistanceMeters: activeDist,
           currency,
@@ -295,16 +330,32 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     }
   };
 
-  // Auto-build system equipment from answers in Cards 1-3
-  const autoGenerateSystem = (preservePrice = false) => {
+  // Auto-build system equipment from answers in Cards 1-3 (with HV/LV & closest kW intelligence)
+  const autoGenerateSystem = (preservePrice = false, overrideVoltage?: BatteryVoltageClass) => {
     const built: ContractSelectedItem[] = [];
+    const activeVolt = overrideVoltage ?? voltageClass;
 
-    // 1. Inverter(s)
-    const inverterEq =
-      catalog.find((c) => c.powerType === 'inverter_kw') || catalog.find((c) => c.category.includes('عواكس'));
+    // 1. Inverter(s) matching voltageClass + closest power to targetKw
+    const inverterCandidates = catalog.filter(
+      (c) => c.powerType === 'inverter_kw' || c.category.includes('عواكس')
+    );
+    const rankedInverters = [...inverterCandidates].sort((a, b) => {
+      const vA = inferItemVoltageClass(a);
+      const vB = inferItemVoltageClass(b);
+      const scoreA =
+        (vA === activeVolt ? 100 : vA === undefined ? 20 : 0) +
+        (Number(a.power) >= targetKw * 0.85 ? 40 : 0) -
+        Math.abs((Number(a.power) || 12) - targetKw);
+      const scoreB =
+        (vB === activeVolt ? 100 : vB === undefined ? 20 : 0) +
+        (Number(b.power) >= targetKw * 0.85 ? 40 : 0) -
+        Math.abs((Number(b.power) || 12) - targetKw);
+      return scoreB - scoreA;
+    });
+    const inverterEq = rankedInverters[0];
     if (inverterEq) {
       const invPower = Math.max(1, Number(inverterEq.power) || 12);
-      const invQty = Math.max(1, Math.ceil(targetKw / invPower));
+      const invQty = Math.max(1, Math.ceil((targetKw * 0.9) / invPower));
       built.push({
         eqId: inverterEq.id,
         qty: invQty,
@@ -312,11 +363,14 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       });
     }
 
-    // 2. Solar Panels
+    // 2. Solar Panels (prefer 620W standard if available, otherwise first solar panel)
+    const solarPanels = catalog.filter(
+      (c) => c.powerType === 'solar_w' || c.category.includes('ألواح')
+    );
     const panelEq =
-      catalog.find((c) => c.powerType === 'solar_w') || catalog.find((c) => c.category.includes('ألواح'));
+      solarPanels.find((c) => Number(c.power) === 620) || solarPanels[0];
     if (panelEq) {
-      const panelW = Math.max(100, Number(panelEq.power) || 720);
+      const panelW = Math.max(100, Number(panelEq.power) || 620);
       const panelQty = Math.max(4, Math.ceil((targetKw * 1000) / panelW));
       built.push({
         eqId: panelEq.id,
@@ -325,11 +379,24 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       });
     }
 
-    // 3. Batteries
+    // 3. Batteries (matching HV or LV class)
     if (batteryOption !== 'none') {
-      const batEq = catalog.find((c) => c.category.includes('بطاريات'));
+      const targetKwhNeeded = batteryOption === '16kwh' ? 16 : batteryOption === '32kwh' ? 32 : 48;
+      const batCandidates = catalog.filter((c) => c.category.includes('بطار'));
+      const rankedBats = [...batCandidates].sort((a, b) => {
+        const vA = inferItemVoltageClass(a);
+        const vB = inferItemVoltageClass(b);
+        const matchA = vA === activeVolt ? 100 : 0;
+        const matchB = vB === activeVolt ? 100 : 0;
+        if (matchA !== matchB) return matchB - matchA;
+        const capA = Number(a.power) || 15.36;
+        const capB = Number(b.power) || 15.36;
+        return Math.abs(capA - 15.5) - Math.abs(capB - 15.5);
+      });
+      const batEq = rankedBats[0];
       if (batEq) {
-        const batQty = batteryOption === '16kwh' ? 1 : batteryOption === '32kwh' ? 2 : 3;
+        const unitKwh = Math.max(5, Number(batEq.power) || 15.36);
+        const batQty = Math.max(1, Math.round(targetKwhNeeded / unitKwh));
         built.push({
           eqId: batEq.id,
           qty: batQty,
@@ -360,9 +427,13 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       }
     }
 
-    // 5. Protection breakers (detailed steel & cables are automatically placed in Appendix 2 for turnkey!)
+    // 5. Protection breakers matching HV vs LV
     if (includeProtectionAndMounting) {
-      const protItems = catalog.filter((c) => c.category.includes('قواطع'));
+      const protItems = catalog.filter((c) => {
+        if (!c.category.includes('قواطع')) return false;
+        const v = inferItemVoltageClass(c);
+        return v === undefined || v === activeVolt;
+      });
       protItems.forEach((pItem) => {
         built.push({
           eqId: pItem.id,
@@ -372,7 +443,11 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       });
     }
 
-    recalculateAppendix2AndPricing({ items: built, preservePrice });
+    recalculateAppendix2AndPricing({
+      items: built,
+      preservePrice,
+      customVoltageClass: activeVolt,
+    });
   };
 
   // Apply a saved template to the wizard
@@ -380,6 +455,8 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     const nextCashPct = tpl.clientCashPercent ?? tpl.downPaymentPercent ?? 50;
     const nextMargin = tpl.targetMarginPercent ?? 18;
     const nextDist = tpl.cableDistanceMeters ?? 20;
+    const nextVolt: BatteryVoltageClass =
+      tpl.voltageClass || (tpl.targetKw >= 15 ? 'HV' : 'LV');
 
     setContractType(tpl.contractType);
     if (tpl.freeMaintMonths === 12 || tpl.freeMaintMonths === 6) {
@@ -393,6 +470,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     setSiteType(tpl.siteType);
     setTargetKw(tpl.targetKw);
     setPhaseType(tpl.phaseType);
+    setVoltageClass(nextVolt);
     setBatteryOption(tpl.batteryOption);
     setIncludeWind(tpl.includeWind);
     setIncludeProtectionAndMounting(tpl.includeProtectionAndMounting);
@@ -422,15 +500,16 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
           customTaxMode: tpl.taxMode,
           customChecksCount: tpl.installmentsCount,
           customContractType: tpl.contractType,
+          customVoltageClass: nextVolt,
         });
       } else {
-        autoGenerateSystem(false);
+        autoGenerateSystem(false, nextVolt);
       }
     } else {
-      setTimeout(() => autoGenerateSystem(false), 0);
+      setTimeout(() => autoGenerateSystem(false, nextVolt), 0);
     }
 
-    setTemplateFeedback(`تم تطبيق القالب "${tpl.name}" بنجاح — أدخل بيانات الزبون أو راجع الخطوات.`);
+    setTemplateFeedback(`تم تطبيق القالب "${tpl.name}" بنجاح (${nextVolt === 'HV' ? 'جهد عالي HV' : 'جهد منخفض LV'}) — أدخل بيانات الزبون أو راجع الخطوات.`);
     setTimeout(() => setTemplateFeedback(null), 4500);
   };
 
@@ -450,9 +529,9 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       name: cleanName,
       description:
         templateDesc.trim() ||
-        `${SITE_LABELS[siteType]} • ${targetKw}kW (${phaseType === '3p' ? '3 فاز' : '1 فاز'}) • ${
-          batteryOption === 'none' ? 'بدون بطاريات' : `بطاريات ${batteryOption}`
-        }`,
+        `${SITE_LABELS[siteType]} • ${targetKw}kW (${phaseType === '3p' ? '3 فاز' : '1 فاز'} • ${
+          voltageClass === 'HV' ? 'جهد عالي HV' : 'جهد منخفض LV'
+        }) • ${batteryOption === 'none' ? 'بدون بطاريات' : `بطاريات ${batteryOption}`}`,
       createdAt: new Date().toISOString(),
       isBuiltIn: false,
       contractType,
@@ -461,6 +540,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       siteType,
       targetKw,
       phaseType,
+      voltageClass,
       batteryOption,
       includeWind,
       includeProtectionAndMounting,
@@ -532,6 +612,75 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     [systemCounts.solarKwp, currency, settings.ilsPerUsd, settings.ilsPerJod]
   );
 
+  const nearbyCompatibleEquipment = useMemo(() => {
+    const invs = catalog
+      .filter((c) => c.powerType === 'inverter_kw' || c.category.includes('عواكس'))
+      .sort((a, b) => {
+        const vA = inferItemVoltageClass(a);
+        const vB = inferItemVoltageClass(b);
+        const matchA = vA === voltageClass ? 0 : 1;
+        const matchB = vB === voltageClass ? 0 : 1;
+        if (matchA !== matchB) return matchA - matchB;
+        return Math.abs((Number(a.power) || 0) - targetKw) - Math.abs((Number(b.power) || 0) - targetKw);
+      });
+    const bats = catalog
+      .filter((c) => c.category.includes('بطار'))
+      .sort((a, b) => {
+        const vA = inferItemVoltageClass(a);
+        const vB = inferItemVoltageClass(b);
+        const matchA = vA === voltageClass ? 0 : 1;
+        const matchB = vB === voltageClass ? 0 : 1;
+        if (matchA !== matchB) return matchA - matchB;
+        return (Number(a.power) || 0) - (Number(b.power) || 0);
+      });
+    const prots = catalog.filter((c) => c.category.includes('قواطع'));
+    return { invs, bats, prots };
+  }, [catalog, voltageClass, targetKw]);
+
+  const handleSwapOrAddCatalogItem = (
+    eq: ContractEquipmentItem,
+    mode: 'replace_category' | 'add'
+  ) => {
+    let nextItems: ContractSelectedItem[];
+    const supId = eq.suppliers[0]?.supplierId || '';
+    const defaultQty =
+      eq.powerType === 'inverter_kw'
+        ? Math.max(1, Math.ceil((targetKw * 0.9) / Math.max(1, Number(eq.power) || 12)))
+        : eq.category.includes('بطار') && batteryOption !== 'none'
+          ? Math.max(
+              1,
+              Math.round(
+                (batteryOption === '16kwh' ? 16 : batteryOption === '32kwh' ? 32 : 48) /
+                  Math.max(5, Number(eq.power) || 15.36)
+              )
+            )
+          : 1;
+
+    if (mode === 'replace_category') {
+      const isInv = eq.powerType === 'inverter_kw' || eq.category.includes('عواكس');
+      const isBat = eq.category.includes('بطار');
+      const filtered = selectedItems.filter((it) => {
+        const existing = catalog.find((c) => c.id === it.eqId);
+        if (!existing) return true;
+        if (isInv) return !(existing.powerType === 'inverter_kw' || existing.category.includes('عواكس'));
+        if (isBat) return !existing.category.includes('بطار');
+        return existing.id !== eq.id;
+      });
+      nextItems = [...filtered, { eqId: eq.id, qty: defaultQty, supplierId: supId }];
+    } else {
+      const exists = selectedItems.some((i) => i.eqId === eq.id);
+      nextItems = exists
+        ? selectedItems.map((i) => (i.eqId === eq.id ? { ...i, qty: i.qty + 1 } : i))
+        : [...selectedItems, { eqId: eq.id, qty: defaultQty, supplierId: supId }];
+    }
+    const itemV = inferItemVoltageClass(eq);
+    if (itemV) setVoltageClass(itemV);
+    recalculateAppendix2AndPricing({
+      items: nextItems,
+      customVoltageClass: itemV || voltageClass,
+    });
+  };
+
   const handleApplyPaymentSplitAndRematch = (nextCashPct: number, nextChecks = installmentsCount) => {
     const safePct = Math.min(100, Math.max(0, nextCashPct));
     const safeChecks = safePct === 100 ? 0 : Math.max(1, nextChecks || 3);
@@ -597,8 +746,12 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
     const finalItems = selectedItems.length > 0 ? selectedItems : [];
     const needsSummary =
       contractType === 'supply'
-        ? `${SITE_LABELS[siteType]} • توريد معدات فقط (بدون تركيب) (${phaseType === '3p' ? '3 فاز' : '1 فاز'})`
-        : `${SITE_LABELS[siteType]} • الهدف: ${PRIORITY_NEED_LABELS[priorityNeed]} • التثبيت: ${MOUNTING_SURFACE_LABELS[mountingSurface]} (${phaseType === '3p' ? '3 فاز' : '1 فاز'})`;
+        ? `${SITE_LABELS[siteType]} • توريد معدات فقط (${phaseType === '3p' ? '3 فاز' : '1 فاز'} • ${
+            voltageClass === 'HV' ? 'جهد عالي HV' : 'جهد منخفض LV'
+          })`
+        : `${SITE_LABELS[siteType]} • الهدف: ${PRIORITY_NEED_LABELS[priorityNeed]} • التثبيت: ${MOUNTING_SURFACE_LABELS[mountingSurface]} (${phaseType === '3p' ? '3 فاز' : '1 فاز'} • ${
+            voltageClass === 'HV' ? 'جهد عالي HV' : 'جهد منخفض LV'
+          })`;
 
     const effectiveFreeMonths =
       contractType === 'turnkey' ? (freeMaintMonths === 12 ? 12 : 6) : 0;
@@ -636,6 +789,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
       maintRenew: paidMaintRenew,
       expiryDate: contractType === 'maintenance' ? paidMaintEnd : undefined,
       mountingSurface: contractType === 'supply' ? 'supply_only' : mountingSurface,
+      voltageClass,
       cableDistanceMeters,
       clientCashPercent,
       targetMarginPercent,
@@ -1236,8 +1390,8 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                   </div>
                 )}
 
-                <div className="flex items-center gap-2">
-                  <span className="text-slate-400 font-semibold">نوع الكهرباء:</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-400 font-semibold">نوع الكهرباء والجهد:</span>
                   <button
                     type="button"
                     onClick={() => setPhaseType('1p')}
@@ -1256,15 +1410,79 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
                   >
                     3 فاز
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoltageClass('LV')}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                      voltageClass === 'LV'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    جهد منخفض LV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoltageClass('HV')}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                      voltageClass === 'HV'
+                        ? 'bg-sky-400 text-slate-950'
+                        : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    جهد عالي HV
+                  </button>
                 </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* STEP 3: Batteries, Wind & Protection */}
+        {/* STEP 3: Batteries (HV vs LV), Wind & Protection */}
         {step === 3 && (
           <div className="space-y-5">
+            <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-sky-400 flex items-center gap-2">
+                  <Zap className="w-4 h-4" />
+                  فئة جهد البطاريات والانفرتر المعتمدة في الشغل (جهد عالي HV / جهد منخفض LV)
+                </h4>
+                <span className="text-[11px] text-slate-400">
+                  يحدد نوع الانفرتر والبطاريات وقواطع الـ BMS والكوابل في ملحق (2)
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setVoltageClass('LV')}
+                  className={`p-3.5 rounded-xl border-2 text-right transition ${
+                    voltageClass === 'LV'
+                      ? 'bg-emerald-500/15 border-emerald-500 text-white'
+                      : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-sm font-black text-emerald-400">جهد منخفض Low Voltage (48V / 51.2V)</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    مناسب للأنظمة المنزلية والتجارية المتوسطة (Deye 6kW–12kW LV + SE-F16 / RW-M6.1B)
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoltageClass('HV')}
+                  className={`p-3.5 rounded-xl border-2 text-right transition ${
+                    voltageClass === 'HV'
+                      ? 'bg-sky-500/15 border-sky-400 text-white'
+                      : 'bg-slate-900/90 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="text-sm font-black text-sky-400">جهد عالي High Voltage (150V – 800V)</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    تيارات أقل وكفاءة أعلى للفلل والمزارع والمصانع (Deye 12–50kW HV + BOS-G / GB-L / Dyness / Pylontech HV)
+                  </div>
+                </button>
+              </div>
+            </div>
+
             <div>
               <h4 className="text-sm font-bold text-amber-400 mb-3 flex items-center gap-2">
                 <BatteryCharging className="w-4 h-4" />
@@ -1273,9 +1491,21 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
                   { id: 'none' as BatteryOption, title: 'بدون بطاريات', desc: 'ربط شبكة نهاري فقط (On-Grid)' },
-                  { id: '16kwh' as BatteryOption, title: 'بطارية 16 kWh', desc: 'بطارية ليثيوم Deye SE-F16 واحدة' },
-                  { id: '32kwh' as BatteryOption, title: 'بطاريتين 32 kWh', desc: 'تخزين قياسي للمنازل والشركات' },
-                  { id: '48kwh' as BatteryOption, title: '3 بطاريات 48 kWh', desc: 'تخزين عالي واستقلالية طويلة' },
+                  {
+                    id: '16kwh' as BatteryOption,
+                    title: voltageClass === 'HV' ? 'برج HV ~15–16 kWh' : 'بطارية LV 16 kWh',
+                    desc: voltageClass === 'HV' ? 'Deye BOS-G / GB-L / Dyness HV وحدة واحدة' : 'بطارية Deye SE-F16 واحدة',
+                  },
+                  {
+                    id: '32kwh' as BatteryOption,
+                    title: voltageClass === 'HV' ? 'تخزين HV ~30–32 kWh' : 'بطاريتين LV 32 kWh',
+                    desc: voltageClass === 'HV' ? 'برجين HV متوازيين للمنازل والشركات' : 'تخزين قياسي للمنازل والشركات',
+                  },
+                  {
+                    id: '48kwh' as BatteryOption,
+                    title: voltageClass === 'HV' ? 'تخزين HV ~45–48 kWh' : '3 بطاريات LV 48 kWh',
+                    desc: 'تخزين عالي واستقلالية طويلة',
+                  },
                 ].map((opt) => (
                   <button
                     key={opt.id}
@@ -1526,6 +1756,167 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
               })}
             </div>
 
+            {/* Nearby Compatible Hardware Browser (HV & LV + Near Capacities) */}
+            <div className="bg-slate-950/80 border border-amber-500/25 rounded-2xl p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-black text-amber-300 flex items-center gap-2">
+                    <Zap className="w-4 h-4" />
+                    المعدات القريبة والمتوافقة مع الجهد المختار ({voltageClass === 'HV' ? 'جهد عالي HV' : 'جهد منخفض LV'})
+                  </h4>
+                  <p className="text-[11px] text-slate-400">
+                    كل الانفرترات القريبة من قدرة ({targetKw} kW) وجميع البطاريات والقواطع المتوافقة لتبديلها أو إضافتها بنقرة واحدة.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoltageClass('LV');
+                      autoGenerateSystem(false, 'LV');
+                    }}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                      voltageClass === 'LV' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    تحويل إلى LV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoltageClass('HV');
+                      autoGenerateSystem(false, 'HV');
+                    }}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                      voltageClass === 'HV' ? 'bg-sky-400 text-slate-950' : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    تحويل إلى HV
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {/* Nearby Inverters */}
+                <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="text-[11px] font-black text-sky-300">انفرترات قريبة ومتوفرة (مرتبة حسب التوافق مع {targetKw} kW):</div>
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                    {nearbyCompatibleEquipment.invs.map((inv) => {
+                      const vClass = inferItemVoltageClass(inv) || 'LV';
+                      const isInDraft = selectedItems.some((s) => s.eqId === inv.id);
+                      const minCost = inv.suppliers.reduce(
+                        (m, s) => (m === 0 ? s.cost : Math.min(m, s.cost)),
+                        0
+                      );
+                      return (
+                        <div
+                          key={inv.id}
+                          className={`p-2 rounded-lg border flex items-center justify-between gap-2 ${
+                            isInDraft
+                              ? 'bg-amber-500/15 border-amber-500/50'
+                              : 'bg-slate-950/70 border-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`text-[9px] px-1.5 py-0.5 rounded font-black ${
+                                  vClass === 'HV'
+                                    ? 'bg-sky-500/20 text-sky-300'
+                                    : 'bg-emerald-500/20 text-emerald-300'
+                                }`}
+                              >
+                                {vClass}
+                              </span>
+                              <span className="font-bold text-white truncate">{inv.name}</span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              القدرة: {inv.power} kW • أقل تكلفة: {minCost.toLocaleString()} {sym}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSwapOrAddCatalogItem(inv, 'replace_category')}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 ${
+                              isInDraft
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-slate-800 hover:bg-amber-500 hover:text-slate-950 text-amber-300'
+                            }`}
+                          >
+                            {isInDraft ? 'معتمد' : 'استبدال'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Nearby Batteries */}
+                <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div className="text-[11px] font-black text-emerald-300">بطاريات HV و LV المتوافقة والقريبة:</div>
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                    {nearbyCompatibleEquipment.bats.map((bat) => {
+                      const vClass = inferItemVoltageClass(bat) || 'LV';
+                      const isInDraft = selectedItems.some((s) => s.eqId === bat.id);
+                      const minCost = bat.suppliers.reduce(
+                        (m, s) => (m === 0 ? s.cost : Math.min(m, s.cost)),
+                        0
+                      );
+                      return (
+                        <div
+                          key={bat.id}
+                          className={`p-2 rounded-lg border flex items-center justify-between gap-2 ${
+                            isInDraft
+                              ? 'bg-emerald-500/15 border-emerald-500/50'
+                              : 'bg-slate-950/70 border-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`text-[9px] px-1.5 py-0.5 rounded font-black ${
+                                  vClass === 'HV'
+                                    ? 'bg-sky-500/20 text-sky-300'
+                                    : 'bg-emerald-500/20 text-emerald-300'
+                                }`}
+                              >
+                                {vClass}
+                              </span>
+                              <span className="font-bold text-white truncate">{bat.name}</span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              السعة: {bat.power || '—'} kWh • أقل تكلفة: {minCost.toLocaleString()} {sym}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleSwapOrAddCatalogItem(bat, 'replace_category')}
+                              className={`px-2 py-1 rounded-lg text-[10px] font-black ${
+                                isInDraft
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-emerald-300'
+                              }`}
+                            >
+                              {isInDraft ? 'معتمد' : 'استبدال'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSwapOrAddCatalogItem(bat, 'add')}
+                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold"
+                              title="إضافة وحدة إضافية"
+                            >
+                              +1
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* Add extra item manually */}
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800 text-xs">
               <select
@@ -1535,7 +1926,7 @@ export const ContractQuestionWizard: React.FC<ContractQuestionWizardProps> = ({
               >
                 {catalog.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.category}: {c.name}
+                    {c.category} {c.voltageClass ? `[${c.voltageClass}]` : ''}: {c.name}
                   </option>
                 ))}
               </select>

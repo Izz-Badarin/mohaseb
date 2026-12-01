@@ -18,8 +18,37 @@ export function normalizeWhatsAppPhone(phone?: string): string {
   return digits.replace(/^0+/, '');
 }
 
-export function buildWhatsAppUrl(phone: string | undefined, message: string): string {
+export interface WhatsAppContractTableInfo {
+  contractNumber?: string;
+  value?: string | number;
+  expiryDate?: string;
+  clientName?: string;
+}
+
+export function formatWhatsAppContractTable(info: WhatsAppContractTableInfo): string {
+  const rows: string[] = [];
+  if (info.clientName) rows.push(`| العميل | ${info.clientName} |`);
+  if (info.contractNumber) rows.push(`| رقم العقد | ${info.contractNumber} |`);
+  if (info.value !== undefined && info.value !== '') rows.push(`| القيمة | ${info.value} |`);
+  if (info.expiryDate) rows.push(`| تاريخ الانتهاء | ${info.expiryDate} |`);
+  if (rows.length === 0) return '';
+  return [
+    '━━━━━━━━━━━━━━',
+    '| البيان | التفاصيل |',
+    '|---|---|',
+    ...rows,
+    '━━━━━━━━━━━━━━',
+  ].join('\n');
+}
+
+export function buildWhatsAppUrl(
+  phone: string | undefined,
+  message: string,
+  contractInfo?: WhatsAppContractTableInfo
+): string {
   const normalized = normalizeWhatsAppPhone(phone);
-  const encoded = encodeURIComponent(message);
+  const tableBlock = contractInfo ? formatWhatsAppContractTable(contractInfo) : '';
+  const combined = tableBlock ? `${message.trim()}\n\n${tableBlock}` : message;
+  const encoded = encodeURIComponent(combined);
   return normalized ? `https://wa.me/${normalized}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }

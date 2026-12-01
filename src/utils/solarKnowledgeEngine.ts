@@ -2,6 +2,8 @@ export type ConsultantLanguage = 'ar' | 'en';
 
 export interface CalculatorContextPayload {
   systemType: 'hybrid' | 'ongrid' | 'offgrid' | 'pumping';
+  monthlyBillIls?: number;
+  kwhPrice?: number;
   dailyKwh: number;
   monthlyKwh: number;
   sunHours?: number;
@@ -10,8 +12,12 @@ export interface CalculatorContextPayload {
   estimatedKw: number;
   recommendedInverter: string;
   batteryKwh: number;
-  annualSavingsIls: number;
-  paybackYears: number;
+  hvModulesCount?: number;
+  bmsCount?: number;
+  storageCabinetsCount?: number;
+  coveragePercent?: number;
+  annualSavingsIls?: number;
+  paybackYears?: number;
   phase?: '1p' | '3p';
   dayKwh?: number;
   nightKwh?: number;
@@ -52,14 +58,31 @@ export interface ConsultantQuoteDraft {
   summaryItems: string[];
 }
 
+export interface ConsultantHistoryTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
 export interface EnergyConsultantRequest {
   question: string;
   language?: 'auto' | 'ar' | 'en';
   systemPreference?: 'hybrid' | 'ongrid' | 'offgrid' | 'auto';
   catalogSnapshot?: Record<string, unknown> | null;
   electricityBillKwh?: number;
-  attachmentSummary?: string;
   calculatorContext?: CalculatorContextPayload | null;
+  conversationHistory?: ConsultantHistoryTurn[];
+  clientSessionId?: string;
+  mode?: 'explain' | 'chat';
+}
+
+export interface EnergyConsultantUsageMeta {
+  charCount: number;
+  requestCountInHour: number;
+  dailyRequestCount: number;
+  status: 'success' | 'fallback';
+  userKey: string;
+  modelUsed: string;
+  mode: 'explain' | 'chat';
 }
 
 export interface EnergyConsultantResponse {
@@ -73,6 +96,7 @@ export interface EnergyConsultantResponse {
   quoteDraft: ConsultantQuoteDraft;
   disclaimer: string;
   aiNotice?: string;
+  usageMeta?: EnergyConsultantUsageMeta;
   capabilities: {
     supportsPdfAnalysisReady: boolean;
     supportsBillAnalysisReady: boolean;
@@ -714,27 +738,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
   const estDailyGen = expectedDailyProduction > 0
     ? Math.round(expectedDailyProduction)
     : Math.round(Number(pvKwRecommended) * PSH * PR);
-
-  // Economic ROI metrics (Palestine standard residential/commercial electricity tariff ~ 0.62 ILS/kWh)
   const annualYieldKwh = estDailyGen * 340;
-  const computedAnnualSavingsIls = Math.round(annualYieldKwh * 0.62);
-  const annualSavingsIls =
-    calcCtx?.annualSavingsIls && calcCtx.annualSavingsIls > 0
-      ? Math.round(calcCtx.annualSavingsIls)
-      : computedAnnualSavingsIls;
-  const basePaybackYears =
-    systemTypeKey === 'ongrid'
-      ? 3.4
-      : systemTypeKey === 'pumping'
-        ? 3.1
-        : systemTypeKey === 'offgrid'
-          ? 5.4
-          : 4.5;
-  const paybackYears =
-    calcCtx?.paybackYears && calcCtx.paybackYears > 0
-      ? Number(calcCtx.paybackYears.toFixed(1))
-      : Number(Math.max(2.6, basePaybackYears - Math.min(0.8, estimatedKw / 80)).toFixed(1));
-
   const usingCalcBaseline = Boolean(calcCtx && !intent.targetKw);
 
   let result: EnergyConsultantResponse;
@@ -750,22 +754,22 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         : '';
 
     const calcPrefix = usingCalcBaseline && calcCtx
-      ? `Based on your Smart Calculator results (day ${calcCtx.dayKwh ?? '-'} kWh, night ${calcCtx.nightKwh ?? '-'} kWh, ${calcCtx.dailyKwh} kWh/day total, ${calcCtx.backupHours ?? '-'} h backup, ~${calcCtx.estimatedKw} kWp array, ~${annualSavingsIls.toLocaleString()} ILS annual savings): `
+      ? `Based on your Smart Calculator sizing (day ${calcCtx.dayKwh ?? '-'} kWh, night ${calcCtx.nightKwh ?? '-'} kWh, ${calcCtx.dailyKwh} kWh/day design load, ${calcCtx.backupHours ?? '-'} h backup, ~${calcCtx.estimatedKw} kWp array): `
       : '';
 
     const summary = intent.targetKw
-      ? `For a ${estimatedKw} kW solar project using Jinko ${panelWatts}W panels and Deye inverter architecture, you need approximately ${minPanelsExact} to ${recommendedPanelsOversized} panels (${pvKwExact}–${pvKwRecommended} kWp) with ~${paybackYears} years estimated payback.`
+      ? `For a ${estimatedKw} kW solar project using Jinko ${panelWatts}W panels and Deye inverter architecture, you need approximately ${minPanelsExact} to ${recommendedPanelsOversized} panels (${pvKwExact}–${pvKwRecommended} kWp) producing ~${estDailyGen} kWh/day.`
       : intent.dailyKwh || usingCalcBaseline
-        ? `${calcPrefix}We recommend a ~${estimatedKw} kW ${systemTypeKey.toUpperCase()} system (${minPanelsExact}–${recommendedPanelsOversized} × Jinko ${panelWatts}W panels) paired with ${snappedBatteryKwh > 0 ? `${snappedBatteryKwh} kWh of Deye LiFePO4 storage` : 'grid-tied net-metering'}, generating ~${annualSavingsIls.toLocaleString()} ILS/year in electricity savings.`
+        ? `${calcPrefix}We recommend a ~${estimatedKw} kW ${systemTypeKey.toUpperCase()} system (${minPanelsExact}–${recommendedPanelsOversized} × Jinko ${panelWatts}W panels) paired with ${snappedBatteryKwh > 0 ? `${snappedBatteryKwh} kWh of Deye LiFePO4 storage` : 'grid-tied net-metering'}, generating ~${estDailyGen} kWh/day (~${annualYieldKwh.toLocaleString()} kWh/year).`
         : matchedProducts.length > 0
-          ? `Based on Al-Rawafid Energy’s product database (${matchedProducts[0].title}) and engineering sizing standards (~${estimatedKw} kW reference), here is your tailored catalog & system guide:`
+          ? `Based on Al-Rawafid Energy’s product database (${matchedProducts[0].title}) and engineering sizing standards (~${estimatedKw} kW reference), here is your tailored technical catalog & system guide:`
           : `Based on Al-Rawafid Energy’s engineering knowledge base with Jinko N-Type panels and Deye equipment, here is your preliminary technical sizing guide (~${estimatedKw} kW reference).`;
 
     result = {
       ok: true,
       language: 'en',
       providerId: 'local-knowledge-engine',
-      providerLabel: 'Al-Rawafid Catalog & Engineering KB (RAG · $0)',
+      providerLabel: 'Al-Rawafid Catalog & Engineering KB (RAG · Technical)',
       summary,
       sections: [
         {
@@ -775,7 +779,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `Minimum Jinko ${panelWatts}W Panels (1.0 DC/AC ratio): ${minPanelsExact} panels = ${pvKwExact} kWp.`,
             `Recommended Optimal Array (~1.08 DC/AC ratio for thermal & cable losses): ${recommendedPanelsOversized} panels = ${pvKwRecommended} kWp.`,
             `Estimated Daily Solar Yield (${PSH} Peak Sun Hours × 82% PR): ~${estDailyGen} kWh/day.`,
-            ...(calcCtx?.dayKwh !== undefined ? [`Day load ${calcCtx.dayKwh} kWh/day; night load ${calcCtx.nightKwh ?? 0} kWh/day; total ${calcCtx.dailyKwh} kWh/day.`] : []),
+            ...(calcCtx?.dayKwh !== undefined ? [`Design Day load ${calcCtx.dayKwh} kWh/day; night load ${calcCtx.nightKwh ?? 0} kWh/day; total ${calcCtx.dailyKwh} kWh/day.`] : []),
             ...(calcCtx?.solarSizingReason ? [calcCtx.solarSizingReason] : []),
           ],
         },
@@ -785,7 +789,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `Recommended Inverter: ${inverterRec}.`,
             snappedBatteryKwh > 0
               ? `Recommended Storage Bank: ${recommendedBatteryModulesLabel} (calculated for ${calcCtx?.nightKwh ?? dailyKwh} kWh/day night load, ${calcCtx?.backupHours ?? 'standard'} backup hours; ${calcCtx?.batteryRuntimeHours ?? '-'} estimated runtime hours).`
-              : 'Operation Mode: Grid-Tied (On-Grid) without batteries for maximum daytime bill reduction and fastest ROI.',
+              : 'Operation Mode: Grid-Tied (On-Grid) without batteries for maximum daytime generation.',
             ...(calcCtx?.batteryReason ? [calcCtx.batteryReason] : []),
             ...(calcCtx?.inverterReason ? [calcCtx.inverterReason] : []),
             catalogHighlight,
@@ -793,10 +797,10 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
           ],
         },
         {
-          title: '3. Financial Savings, Payback & Efficiency',
+          title: '3. Expected Yield, Protection & Operating Efficiency',
           bullets: [
-            `Estimated Annual Bill Savings: ~${annualSavingsIls.toLocaleString()} ILS/year (~$${Math.round(annualSavingsIls / 3.65).toLocaleString()} USD/year).`,
-            `Estimated Investment Payback Period: ~${paybackYears} years, followed by 20+ years of near-zero-cost energy production.`,
+            `Estimated Solar Generation: ~${estDailyGen} kWh/day (~${(estDailyGen * 30).toLocaleString()} kWh/month · ~${annualYieldKwh.toLocaleString()} kWh/year).`,
+            'Standard Protection Architecture: DC/AC SPD surge protection, isolated breakers, and certified copper earthing.',
             'Shift heavy daytime loads (water heaters, HVAC, industrial motors) to peak solar hours (10:00 AM – 3:30 PM) to maximize direct self-consumption.',
           ],
         },
@@ -809,14 +813,12 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         panelModelLabel: `Jinko ${panelWatts}W N-Type`,
         estimatedBatteryKwh: snappedBatteryKwh,
         recommendedInverter: inverterRec,
-        annualSavingsIls,
-        paybackYears,
         summaryItems: [
           `Smart Energy Center — ${systemTypeKey.toUpperCase()} (~${estimatedKw} kW)`,
           `${minPanelsExact}–${recommendedPanelsOversized} × Jinko ${panelWatts}W N-Type Panels`,
           inverterRec,
           ...(recommendedBatteryModulesLabel ? [recommendedBatteryModulesLabel] : []),
-          `Est. Annual Savings: ~${annualSavingsIls.toLocaleString()} ILS | Payback: ~${paybackYears} yrs`,
+          `Expected Yield: ~${estDailyGen} kWh/day (~${annualYieldKwh.toLocaleString()} kWh/year)`,
         ],
       },
       disclaimer: MANDATORY_DISCLAIMER_EN,
@@ -839,22 +841,24 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         : '';
 
     const calcPrefixAr = usingCalcBaseline && calcCtx
-      ? `بناءً على نتائج الحاسبة (نهاري ${calcCtx.dayKwh ?? '-'} kWh، ليلي ${calcCtx.nightKwh ?? '-'} kWh، الإجمالي ${calcCtx.dailyKwh} kWh/يوم، احتياطي ${calcCtx.backupHours ?? '-'} ساعة، قدرة ${estimatedKw} kWp، ونظام ${targetConnectionAr}): `
+      ? `استناداً إلى استهلاكك وفاتورتك الحالية${calcCtx.monthlyBillIls ? ` (${calcCtx.monthlyBillIls.toLocaleString()} ₪)` : ''} وتصميم التوسع الهندسي (${calcCtx.monthlyKwh} kWh/شهر): `
       : '';
 
-    const summary = intent.targetKw
-      ? `لمشروع بقدرة ${estimatedKw} كيلوواط (${targetConnectionAr}) باستخدام ألواح جينكو ${panelWatts} واط وانفرترات Deye، يلزم كحد أدنى ${minPanelsExact} لوحاً (${pvKwExact} kWp)، ويُوصى هندسياً بتركيب ${recommendedPanelsOversized} لوحاً (${pvKwRecommended} kWp) مع وفر سنوي تقديري ~${annualSavingsIls.toLocaleString()} ₪ وفترة استرداد ~${paybackYears} سنوات.`
-      : intent.dailyKwh || usingCalcBaseline
-        ? `${calcPrefixAr}يُنصح بمنظومة شمسية بقدرة تقارب ${estimatedKw} كيلوواط (${minPanelsExact}–${recommendedPanelsOversized} لوح Jinko ${panelWatts}W) مع ${snappedBatteryKwh > 0 ? `بنك بطاريات ليثيوم بسعة ${snappedBatteryKwh} kWh` : 'ربط شبكي On-Grid لتقليل الفاتورة'}، لتحقيق وفر سنوي يقدّر بـ ${annualSavingsIls.toLocaleString()} ₪ واسترداد رأسمالي خلال ~${paybackYears} سنوات.`
-        : matchedProducts.length > 0
-          ? `اعتماداً على قاعدة بيانات المنتجات في شركة الروافد (${matchedProducts[0].title}) والمعايير الهندسية المعتمدة، إليك التوصية المبدئية (لقدرة مرجعية ${estimatedKw} كيلوواط):`
-          : `وفق قاعدة المعرفة الهندسية لشركة الروافد ومنتجات Deye وJinko المعتمدة، إليك التوصية الهندسية الأولية وحساب الكميات المبدئي لقدرة مرجعية ${estimatedKw} كيلوواط:`;
+    const summary = usingCalcBaseline && calcCtx
+      ? `${calcPrefixAr}أوصينا بنظام ${targetConnectionAr} مكوّن من ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W (${calcCtx.estimatedKw} kWp) مع انفرتر ${inverterRec}${snappedBatteryKwh > 0 ? ` و${calcCtx.hvModulesCount ?? calcCtx.batteryCount ?? Math.max(1, Math.ceil(snappedBatteryKwh / 5))} بطارية High Voltage (${snappedBatteryKwh} kWh)${calcCtx.bmsCount ? ` + ${calcCtx.bmsCount} BMS` : ''}${calcCtx.storageCabinetsCount ? ` + ${calcCtx.storageCabinetsCount} خزانة تخزين` : ''}` : ''}${calcCtx.coveragePercent ? ` ليغطي نحو ${calcCtx.coveragePercent}% من احتياجك الشهري.` : '.'}`
+      : intent.targetKw
+        ? `لمشروع بقدرة ${estimatedKw} كيلوواط (${targetConnectionAr}) باستخدام ألواح جينكو ${panelWatts} واط وانفرترات Deye، يلزم كحد أدنى ${minPanelsExact} لوحاً (${pvKwExact} kWp)، ويُوصى هندسياً بتركيب ${recommendedPanelsOversized} لوحاً (${pvKwRecommended} kWp) بإنتاج متوقع ~${estDailyGen} kWh/يوم.`
+        : intent.dailyKwh
+          ? `يُنصح بمنظومة شمسية بقدرة تقارب ${estimatedKw} كيلوواط (${minPanelsExact}–${recommendedPanelsOversized} لوح Jinko ${panelWatts}W) مع ${snappedBatteryKwh > 0 ? `بنك بطاريات ليثيوم بسعة ${snappedBatteryKwh} kWh` : 'ربط شبكي On-Grid'}، بإنتاج شمسي متوقع ~${estDailyGen} kWh/يوم (~${annualYieldKwh.toLocaleString()} kWh/سنة).`
+          : matchedProducts.length > 0
+            ? `اعتماداً على قاعدة بيانات المنتجات في شركة الروافد (${matchedProducts[0].title}) والمعايير الهندسية المعتمدة، إليك التوصية الفنية المبدئية (لقدرة مرجعية ${estimatedKw} كيلوواط):`
+            : `وفق قاعدة المعرفة الهندسية لشركة الروافد ومنتجات Deye وJinko المعتمدة، إليك التوصية الهندسية الأولية وحساب الكميات المبدئي لقدرة مرجعية ${estimatedKw} كيلوواط:`;
 
     result = {
       ok: true,
       language: 'ar',
       providerId: 'local-knowledge-engine',
-      providerLabel: 'محرك المعرفة وقاعدة بيانات الروافد (RAG · مجاني 100%)',
+      providerLabel: 'محرك المعرفة الهندسي للروافد (RAG · تقني بدون أسعار)',
       summary,
       sections: [
         {
@@ -864,7 +868,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `العدد الأدنى لألواح Jinko ${panelWatts}W (نسبة DC/AC = 1.0): ${minPanelsExact} لوح شمسي بقدرة إجمالية ${pvKwExact} kWp.`,
             `العدد المُوصى به عملياً (نسبة تحميل ~1.08 لتعويض الحرارة والغبار): ${recommendedPanelsOversized} لوح شمسي بقدرة ${pvKwRecommended} kWp.`,
             `الإنتاج اليومي المتوقع (${PSH} ساعة ذروة × كفاءة 82%): قرابة ${estDailyGen} كيلوواط ساعة/يوم.`,
-            ...(calcCtx?.dayKwh !== undefined ? [`الاستهلاك النهاري ${calcCtx.dayKwh} kWh، والاستهلاك الليلي ${calcCtx.nightKwh ?? 0} kWh، بإجمالي ${calcCtx.dailyKwh} kWh/يوم.`] : []),
+            ...(calcCtx?.dayKwh !== undefined ? [`الاستهلاك التصميمي النهاري ${calcCtx.dayKwh} kWh، والليلي ${calcCtx.nightKwh ?? 0} kWh، بإجمالي ${calcCtx.dailyKwh} kWh/يوم.`] : []),
             ...(calcCtx?.solarSizingReason ? [calcCtx.solarSizingReason] : []),
           ],
         },
@@ -874,7 +878,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `الانفرتر المقترح: ${inverterRec}.`,
             snappedBatteryKwh > 0
               ? `سعة البطاريات المقترحة: ${recommendedBatteryModulesLabel} (للاستهلاك الليلي ${calcCtx?.nightKwh ?? dailyKwh} kWh/يوم واحتياطي ${calcCtx?.backupHours ?? 'مناسب'} ساعة؛ زمن التشغيل المتوقع ${calcCtx?.batteryRuntimeHours ?? '-'} ساعة).`
-              : 'نمط التشغيل المقترح: منظومة On-Grid متصلة بالشبكة بدون بطاريات لتحقيق أعلى وفر مالي وأسرع استرداد لرأس المال نهاراً.',
+              : 'نمط التشغيل المقترح: منظومة On-Grid متصلة بالشبكة بدون بطاريات لتحقيق أعلى إنتاج نهاري مباشر.',
             ...(calcCtx?.batteryReason ? [calcCtx.batteryReason] : []),
             ...(calcCtx?.inverterReason ? [calcCtx.inverterReason] : []),
             catalogHighlight,
@@ -882,10 +886,10 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
           ],
         },
         {
-          title: '3. التوفير السنوي وفترة الاسترداد وكفاءة التشغيل',
+          title: '3. الإنتاج المتوقع وكفاءة التشغيل والحماية',
           bullets: [
-            `التوفير السنوي المتوقع في فاتورة الكهرباء: نحو ${annualSavingsIls.toLocaleString()} ₪ سنوياً (قرابة $${Math.round(annualSavingsIls / 3.65).toLocaleString()}).`,
-            `فترة الاسترداد الاستثمارية التقديرية (ROI): حوالي ${paybackYears} سنوات، تليها أكثر من 20 سنة من الإنتاج الشمسي شبه المجاني.`,
+            `الإنتاج المتوقع للمنظومة: نحو ${estDailyGen} kWh/يوم (~${(estDailyGen * 30).toLocaleString()} kWh/شهر · ~${annualYieldKwh.toLocaleString()} kWh/سنة).`,
+            'تُجهز المنظومة بحماية كاملة DC/AC وقواطع عزل ومانعات صواعق SPD ونظام تأريض هندسي معتمد.',
             'جدولة الأحمال الثقيلة (سخانات المياه، التكييف، المضخات) نهاراً خلال ذروة الشمس (10 صباحاً – 3:30 عصراً) يرفع الكفاءة ويقلل الضغط على البطاريات.',
           ],
         },
@@ -898,14 +902,12 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         panelModelLabel: `Jinko ${panelWatts}W N-Type`,
         estimatedBatteryKwh: snappedBatteryKwh,
         recommendedInverter: inverterRec,
-        annualSavingsIls,
-        paybackYears,
         summaryItems: [
           `مركز الطاقة الذكي — نظام ${targetConnectionAr} بقدرة ~${estimatedKw} kW`,
           `الألواح: ${minPanelsExact} إلى ${recommendedPanelsOversized} × لوح Jinko ${panelWatts}W N-Type`,
           `الانفرتر: ${inverterRec}`,
           ...(recommendedBatteryModulesLabel ? [`البطاريات: ${recommendedBatteryModulesLabel}`] : []),
-          `التوفير السنوي المتوقع: ~${annualSavingsIls.toLocaleString()} ₪ | الاسترداد: ~${paybackYears} سنوات`,
+          `الإنتاج المتوقع: ~${estDailyGen} kWh/يوم (~${annualYieldKwh.toLocaleString()} kWh/سنة)`,
         ],
       },
       disclaimer: MANDATORY_DISCLAIMER_AR,
@@ -974,8 +976,6 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
       panelModel: result.quoteDraft.panelModelLabel,
       estimatedBatteryKwh: result.quoteDraft.estimatedBatteryKwh,
       recommendedInverter: result.quoteDraft.recommendedInverter,
-      annualSavingsIls: result.quoteDraft.annualSavingsIls,
-      paybackYears: result.quoteDraft.paybackYears,
       summary: result.summary,
     })}`,
   ]

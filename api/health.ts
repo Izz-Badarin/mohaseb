@@ -1,19 +1,21 @@
 import process from 'node:process';
+import {
+  isRealSecret,
+  resolveGeminiApiKey,
+  resolveOpenAiChatEndpoint,
+} from '../server/energyConsultant.js';
 
 export default function handler(_req: any, res: any) {
-  const emailConfigured = Boolean(
-    (process.env.SMTP_USER && process.env.SMTP_PASS) || process.env.RESEND_API_KEY
-  );
-  const emailProvider =
-    process.env.SMTP_USER && process.env.SMTP_PASS
-      ? 'smtp'
-      : process.env.RESEND_API_KEY
-        ? 'resend'
-        : 'none';
+  const smtpConfigured = Boolean(process.env.SMTP_USER?.trim() && isRealSecret(process.env.SMTP_PASS));
+  const resendConfigured = isRealSecret(process.env.RESEND_API_KEY);
+  const emailConfigured = smtpConfigured || resendConfigured;
+  const emailProvider = smtpConfigured ? 'smtp' : resendConfigured ? 'resend' : 'none';
 
   const aiConfigured = Boolean(
-    process.env.GEMINI_API_KEY?.trim() ||
-      (process.env.AI_CONSULTANT_API_URL?.trim() && process.env.AI_CONSULTANT_API_KEY?.trim())
+    resolveGeminiApiKey() ||
+      (resolveOpenAiChatEndpoint(process.env.AI_CONSULTANT_API_URL) &&
+        isRealSecret(process.env.AI_CONSULTANT_API_KEY) &&
+        process.env.AI_CONSULTANT_MODEL?.trim())
   );
 
   res.status(200).json({

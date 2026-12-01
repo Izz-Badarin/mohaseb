@@ -44,6 +44,8 @@ import {
   BackupRestoreScope,
   ManagedUserRecord,
   ManagedUserRole,
+  EnergySettings,
+  QuotationContractDraft,
 } from './types';
 import {
   AlertTriangle,
@@ -86,6 +88,12 @@ import {
   buildPublicShowcaseSnapshot,
   publishPublicShowcase,
 } from './services/publicCatalogSync';
+import {
+  loadLocalEnergySettings,
+  saveEnergySettings,
+  seedEnergySettingsIfNeeded,
+  subscribeEnergySettings,
+} from './services/energySettingsService';
 import { getCategoryFallbackImage } from './utils/productThumbnails';
 import { isSvgFallbackImage } from './utils/imageCompress';
 import {
@@ -514,6 +522,8 @@ function AppContent() {
   const [contractAttachments, setContractAttachments] = useState<ContractAttachment[]>([]);
   const [quotations, setQuotations] = useState<SavedQuotation[]>([]);
   const [wizardTemplates, setWizardTemplates] = useState<ContractWizardTemplate[]>([]);
+  const [energySettings, setEnergySettings] = useState<EnergySettings>(() => loadLocalEnergySettings());
+  const [pendingQuotationDraft, setPendingQuotationDraft] = useState<QuotationContractDraft | null>(null);
 
   const projectsRef = useRef(projects);
   const productsRef = useRef(products);
@@ -706,6 +716,24 @@ function AppContent() {
       () => {}
     );
   }, [authReady, canManageUsers]);
+
+  // Subscribe & seed EnergySettings (fallback smoothly to localStorage if rules aren't deployed yet)
+  const seededEnergyRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !isAuthorizedTeamMember) return;
+    return subscribeEnergySettings(
+      (nextSettings, meta) => {
+        setEnergySettings(nextSettings);
+        if (!meta.exists && meta.fromServer && canEditRecords && !seededEnergyRef.current) {
+          seededEnergyRef.current = true;
+          void seedEnergySettingsIfNeeded(profile?.email).catch(() => {});
+        }
+      },
+      (err) => {
+        console.warn('EnergySettings subscription fallback:', err.message);
+      }
+    );
+  }, [authReady, isAuthorizedTeamMember, canEditRecords, profile?.email]);
 
   // Optimistic local state + automatic Firestore diff sync helper
   const commitSynced = useCallback(
@@ -1050,6 +1078,54 @@ function AppContent() {
     updateWizardTemplates((prev) => prev.filter((x) => x.id !== id));
   };
 
+  const handleSaveEnergySettings = async (next: EnergySettings) => {
+    setEnergySettings(next);
+    let saved = next;
+    try {
+      saved = await saveEnergySettings(next, profile?.email);
+      setEnergySettings(saved);
+    } catch (err: any) {
+      console.warn('EnergySettings cloud save notice:', err?.message || err);
+    }
+    if (canEditRecords) {
+      const snapshot = buildPublicShowcaseSnapshot({
+        workspaceId: WORKSPACE_ID,
+        settings,
+        products: productsRef.current,
+        solarSystems: solarSystemsRef.current,
+        projects: projectsRef.current,
+        energySettings: saved,
+      });
+      void publishPublicShowcase(snapshot, settings.publicSiteConfig?.inquiryEmails);
+    }
+  };
+
+  const handleCreateQuotationDraftFromSmartCenter = (draft: QuotationContractDraft) => {
+    const todayIso = new Date().toISOString().split('T')[0];
+    const nowIso = new Date().toISOString();
+    const newQuote: SavedQuotation = {
+      id: `qt-smart-${Date.now()}`,
+      quotationNumber: `QT-${new Date().getFullYear()}-${String(quotationsRef.current.length + 101).padStart(3, '0')}`,
+      date: todayIso,
+      validityDays: 14,
+      clientId: draft.clientId,
+      clientName: draft.clientName,
+      clientPhone: draft.clientPhone || '',
+      clientAddress: draft.clientAddress || 'الخليل - فلسطين',
+      projectName: draft.projectName,
+      taxMode: 'inclusive',
+      discount: 0,
+      notes: [draft.stringConfig, draft.accessoriesSummary, draft.notes].filter(Boolean).join('\n'),
+      items: draft.items,
+      updatedAt: nowIso,
+    };
+    if (canEditRecords) {
+      handleSaveQuotation(newQuote);
+    }
+    setPendingQuotationDraft(draft);
+    navigateToTab('contracts');
+  };
+
   // Silent Zero-PII Public Website Projection Sync (only Editor/Admin/Super Admin can publish)
   useEffect(() => {
     if (!isAuthorizedTeamMember || !canEditRecords) return;
@@ -1062,12 +1138,13 @@ function AppContent() {
         products,
         solarSystems,
         projects,
+        energySettings,
       });
       void publishPublicShowcase(snapshot, settings.publicSiteConfig?.inquiryEmails);
     }, 900);
 
     return () => window.clearTimeout(timer);
-  }, [isAuthorizedTeamMember, canEditRecords, settings, products, solarSystems, projects]);
+  }, [isAuthorizedTeamMember, canEditRecords, settings, products, solarSystems, projects, energySettings]);
 
   // Helper: Deduct project BOM materials from warehouse stock & post COGS journal entry
   const applyProjectStockDeduction = (
@@ -2812,6 +2889,9 @@ function AppContent() {
                         }}
                         onConvertContractToPipeline={handleConvertContractToPipeline}
                         onAddSupplierWithDirectory={handleAddSupplierWithDirectory}
+                        incomingQuotationDraft={pendingQuotationDraft}
+                        onClearQuotationDraft={() => setPendingQuotationDraft(null)}
+                        energySettings={energySettings}
                       />
                     )}
                     {activeTab === 'suppliers' && (
@@ -2920,6 +3000,10 @@ function AppContent() {
                         onAddProject={handleAddProject}
                         initialSubTab={solarSubTab}
                         navNonce={navNonce}
+                        energySettings={energySettings}
+                        onSaveEnergySettings={canAccessSettings ? handleSaveEnergySettings : undefined}
+                        canManageEnergySettings={canAccessSettings}
+                        onCreateQuotationDraft={handleCreateQuotationDraftFromSmartCenter}
                       />
                     )}
                     {activeTab === 'maintenance' && (
@@ -2968,6 +3052,7 @@ function AppContent() {
                         onAddProject={handleAddProject}
                         onUpdateProject={handleUpdateProject}
                         onDeleteProject={handleDeleteProject}
+                        energySettings={energySettings}
                       />
                     )}
                     {activeTab === 'users' && <UserManagementView />}
@@ -2981,6 +3066,8 @@ function AppContent() {
                         onResetOperationalData={canDeleteRecords ? handleResetOperationalData : undefined}
                         backupSnapshot={erpBackupSnapshot}
                         onRestoreBackupSnapshot={handleRestoreBackupSnapshot}
+                        energySettings={energySettings}
+                        onSaveEnergySettings={handleSaveEnergySettings}
                       />
                     )}
                   </>

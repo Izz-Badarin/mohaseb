@@ -1,21 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
+  ArrowRight,
   BatteryCharging,
   Bot,
   Calculator,
+  Check,
   CheckCircle2,
   ClipboardCheck,
-  Compass,
   Cpu,
   Download,
+  Home,
   Languages,
+  Layers,
+  Link2,
   Loader2,
   Mail,
   MessageCircle,
   Minimize2,
+  Moon,
   Package,
+  Receipt,
+  RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -26,8 +34,26 @@ import {
   Zap,
 } from 'lucide-react';
 import { COMPANY_INFO } from '../../mockData';
+import {
+  AdvisoryEnergyRecommendation,
+  computeAdvisoryEnergyRecommendation,
+  DEFAULT_ENERGY_SETTINGS,
+  SITE_TYPE_META,
+} from '../../services/energySettingsService';
 import { submitPublicInquiry } from '../../services/publicCatalogSync';
-import { PublicShowcaseSnapshot } from '../../types';
+import {
+  getOrCreateAiClientSessionId,
+  recordAiUsageLog,
+} from '../../services/aiUsageLogService';
+import {
+  BatteryVoltageClass,
+  EnergySettings,
+  PublicEnergySettingsSnapshot,
+  PublicShowcaseSnapshot,
+  QuotationContractDraft,
+  SmartSiteType,
+  SmartSystemArchitecture,
+} from '../../types';
 import { exportA4PagesToPdf } from '../../utils/pdfExport';
 import {
   buildRagConsultation,
@@ -38,167 +64,295 @@ import { RawafidLogo } from '../RawafidLogo';
 
 export type SmartCenterPanelTab = 'calculator' | 'consultant' | 'lead';
 export type SmartSystemType = 'hybrid' | 'ongrid' | 'offgrid' | 'pumping';
+export type NightInputMode = 'bill_ils' | 'daily_ils' | 'monthly_kwh' | 'daily_kwh';
+
 export interface SmartCalculatorState {
-  dayKwh: number;
-  nightKwh: number;
-  backupHours: 4 | 8 | 12 | 24;
-  panelWatt: number;
+  monthlyBillIls: number;
+  kwhPrice?: number;
+  siteType: SmartSiteType;
   systemType: SmartSystemType;
-  phase: '1p' | '3p';
+  voltagePreference: 'auto' | BatteryVoltageClass;
+  backupHours: 4 | 8 | 12 | 24;
+  panelModelId?: string;
+  phase?: '1p' | '3p';
+  nightInputMode?: NightInputMode;
+  nightConsumptionValue?: number;
+  // Legacy-friendly mirrors for RAG/compatibility
+  dayKwh?: number;
+  nightKwh?: number;
+  panelWatt?: number;
 }
 
 export const DEFAULT_SMART_CALC_STATE: SmartCalculatorState = {
-  dayKwh: 35,
-  nightKwh: 25,
-  backupHours: 8,
-  panelWatt: 720,
+  monthlyBillIls: 1000,
+  kwhPrice: undefined,
+  siteType: 'home',
   systemType: 'hybrid',
+  voltagePreference: 'auto',
+  backupHours: 8,
+  panelModelId: undefined,
   phase: '3p',
+  nightInputMode: 'bill_ils',
+  nightConsumptionValue: 350,
 };
+
+const SMART_RESULT_STORAGE_KEY = 'rawafid_smart_energy_last_v2';
+
+export function parseSmartCalcFromUrl(): {
+  state: Partial<SmartCalculatorState>;
+  hasSharedParams: boolean;
+} {
+  if (typeof window === 'undefined') return { state: {}, hasSharedParams: false };
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawBill = params.get('se_bill');
+    if (!rawBill) return { state: {}, hasSharedParams: false };
+
+    const bill = Number(rawBill);
+    if (!Number.isFinite(bill) || bill <= 0) return { state: {}, hasSharedParams: false };
+
+    const kwh = Number(params.get('se_kwh'));
+    const ph = params.get('se_ph') === '1p' ? '1p' : '3p';
+    const rawMode = params.get('se_nm');
+    const nightMode: NightInputMode =
+      rawMode === 'daily_ils' ||
+      rawMode === 'monthly_kwh' ||
+      rawMode === 'daily_kwh' ||
+      rawMode === 'bill_ils'
+        ? rawMode
+        : 'bill_ils';
+    const nv = Number(params.get('se_nv'));
+    const rawSys = params.get('se_sys');
+    const sysType: SmartSystemType =
+      rawSys === 'ongrid' || rawSys === 'offgrid' || rawSys === 'hybrid'
+        ? rawSys
+        : 'hybrid';
+
+    return {
+      hasSharedParams: true,
+      state: {
+        monthlyBillIls: Math.max(50, Math.round(bill)),
+        ...(Number.isFinite(kwh) && kwh > 0.05 ? { kwhPrice: Number(kwh.toFixed(3)) } : {}),
+        phase: ph,
+        nightInputMode: nightMode,
+        nightConsumptionValue: Number.isFinite(nv) && nv >= 0 ? nv : Math.round(bill * 0.35),
+        systemType: sysType,
+      },
+    };
+  } catch {
+    return { state: {}, hasSharedParams: false };
+  }
+}
+
+export function buildShareableSmartEnergyUrl(
+  state: SmartCalculatorState,
+  defaultKwhPrice: number
+): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('se_bill', String(Math.round(state.monthlyBillIls || 1000)));
+    url.searchParams.set('se_kwh', String(Number((state.kwhPrice ?? defaultKwhPrice).toFixed(3))));
+    url.searchParams.set('se_ph', state.phase === '1p' ? '1p' : '3p');
+    url.searchParams.set('se_nm', state.nightInputMode || 'bill_ils');
+    url.searchParams.set('se_nv', String(Math.round((state.nightConsumptionValue ?? 350) * 10) / 10));
+    url.searchParams.set('se_sys', state.systemType || 'hybrid');
+    url.hash = 'ai-energy-consultant';
+    return url.toString();
+  } catch {
+    return '';
+  }
+}
+
+function saveSmartEnergyResult(state: SmartCalculatorState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      SMART_RESULT_STORAGE_KEY,
+      JSON.stringify({
+        savedAt: Date.now(),
+        state,
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadSavedSmartEnergyResult(): SmartCalculatorState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SMART_RESULT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { state?: Partial<SmartCalculatorState> };
+    if (!parsed?.state || typeof parsed.state.monthlyBillIls !== 'number') return null;
+    return {
+      ...DEFAULT_SMART_CALC_STATE,
+      ...parsed.state,
+    };
+  } catch {
+    return null;
+  }
+}
 
 const SYSTEM_TYPE_META: Record<
   SmartSystemType,
-  { ar: string; connectionAr: string; desc: string }
+  { ar: string; shortAr: string; customerTitle: string; arch: SmartSystemArchitecture; connectionAr: string; desc: string }
 > = {
-  hybrid: {
-    ar: 'هجين (Hybrid + بطاريات)',
-    connectionAr: 'هجين',
-    desc: 'توفير الفاتورة نهاراً + تخزين ليلي وحماية من الانقطاع',
-  },
   ongrid: {
-    ar: 'أون-جريد (On-Grid)',
+    ar: 'ربط على الشبكة (On-Grid)',
+    shortAr: 'On-Grid',
+    customerTitle: 'تخفيض فاتورة الكهرباء فقط',
+    arch: 'On-Grid',
     connectionAr: 'أون-جريد',
-    desc: 'ربط مباشر مع الشبكة بدون بطاريات بأسرع عائد استثماري',
+    desc: 'ربط مباشر مع شبكة الكهرباء بدون بطاريات لتخفيض الفاتورة الشهرية بأسرع عائد.',
   },
   offgrid: {
-    ar: 'أوف-جريد (مستقل)',
+    ar: 'نظام مع بطاريات للطوارئ (Off-Grid)',
+    shortAr: 'Off-Grid',
+    customerTitle: 'نظام مع بطاريات للطوارئ',
+    arch: 'Off-Grid',
     connectionAr: 'أوف-جريد',
-    desc: 'استقلالية كاملة للمناطق غير المخدومة بالشبكة',
+    desc: 'تشغيل مستقل وآمن للأحمال الليلية والطوارئ عبر بطاريات الجهد العالي 5kWh.',
+  },
+  hybrid: {
+    ar: 'نظام هجين متكامل (Hybrid)',
+    shortAr: 'Hybrid',
+    customerTitle: 'نظام هجين متكامل',
+    arch: 'Hybrid',
+    connectionAr: 'هجين',
+    desc: 'الجمع بين تخفيض الفاتورة نهاراً وتشغيل الليل وانقطاعات الكهرباء عبر تخزين ذكي.',
   },
   pumping: {
-    ar: 'ضخ زراعي (VFD)',
+    ar: 'ضخ زراعي (VFD / آبار)',
+    shortAr: 'ضخ زراعي',
+    customerTitle: 'ضخ زراعي (VFD / آبار)',
+    arch: 'On-Grid',
     connectionAr: 'أوف-جريد',
-    desc: 'تشغيل الآبار والمضخات الزراعية مباشرة من الطاقة الشمسية',
+    desc: 'تشغيل المضخات الزراعية والآبار مباشرة بالتيار الشمسي.',
   },
 };
 
 const QUICK_PROMPTS: Array<{ label: string; question: string; lang: 'ar' | 'en' }> = [
   {
-    label: 'ما النظام المناسب لي؟',
-    question: 'ما النظام المناسب لي بناءً على استهلاكي وحساباتي الحالية؟',
+    label: 'هل يناسبني الهجين أم الشبكة؟',
+    question: 'ما الفرق الهندسي والعملي بين النظام الهجين ونظام الربط على الشبكة لفاتورتي الحالية؟',
     lang: 'ar',
   },
   {
-    label: 'ما البطارية المناسبة لهذا الاستهلاك؟',
-    question: 'ما البطارية وسعة التخزين المناسبة لهذا الاستهلاك؟',
+    label: 'كيف تم حساب البطاريات؟',
+    question: 'اشرح لي كيف تم حساب عدد بطاريات الجهد العالي 5kWh وBMS وخزانة التخزين بناءً على استهلاكي الليلي؟',
     lang: 'ar',
   },
   {
-    label: 'هل أستخدم On-Grid أم Hybrid؟',
-    question: 'هل أستخدم نظام On Grid أم Hybrid لهذا المشروع وما الفرق في العائد؟',
+    label: 'لماذا ألواح Jinko 620W؟',
+    question: 'ما ميزة استخدام ألواح Jinko Solar 620W وتوزيع السلاسل المقترح مع انفرتر Deye؟',
     lang: 'ar',
   },
   {
-    label: 'ما الانفرتر المناسب لمشروعي؟',
-    question: 'ما الانفرتر المناسب من Deye وكم عدد ألواح Jinko المطلوبة؟',
-    lang: 'ar',
-  },
-  {
-    label: 'مشروع 50 كيلوواط Deye',
-    question: 'ما الانفرتر المناسب لمشروع 50 كيلوواط مع ألواح جينكو 720 واط؟',
+    label: 'العائد المالي وتوفير الفاتورة',
+    question: 'كم سأوفر شهرياً وعلى مدار 5 سنوات من فاتورة الكهرباء بهذا النظام؟',
     lang: 'ar',
   },
   {
     label: 'English Consultation',
-    question: 'What solar system, Jinko panel count, and Deye inverter fit my calculated energy consumption?',
+    question: 'Summarize my solar system sizing, phase selection, Deye inverter, and HV 5kWh battery modules.',
     lang: 'en',
   },
 ];
 
-export function computeSmartCalculation(state: SmartCalculatorState): CalculatorContextPayload {
-  const PSH = 5.2;
-  const performanceRatio = 0.82;
-  const dayKwh = Math.max(0, Math.min(2000, Number(state.dayKwh) || 0));
-  const nightKwh = Math.max(0, Math.min(2000, Number(state.nightKwh) || 0));
-  const dailyKwh = Math.max(1, Math.min(4000, dayKwh + nightKwh));
-  const monthlyKwh = Math.round(dailyKwh * 30);
-  const backupHours = [4, 8, 12, 24].includes(state.backupHours) ? state.backupHours : 8;
-  const requiredDcKw = Number(Math.max(3, dailyKwh / (PSH * performanceRatio)).toFixed(1));
-  const panelWatt = state.panelWatt || 720;
-  const panelsCount = Math.max(4, Math.ceil((requiredDcKw * 1060) / panelWatt));
-  const actualKwp = Number(((panelsCount * panelWatt) / 1000).toFixed(2));
-  const effectivePhase: '1p' | '3p' = requiredDcKw > 10 ? '3p' : state.phase;
+function resolveNightMonthlyKwh(
+  state: SmartCalculatorState,
+  kwhPrice: number,
+  monthlyDays: number,
+  monthlyBillIls: number
+): number {
+  const mode: NightInputMode = state.nightInputMode || 'bill_ils';
+  const rawVal =
+    typeof state.nightConsumptionValue === 'number' && Number.isFinite(state.nightConsumptionValue)
+      ? Math.max(0, state.nightConsumptionValue)
+      : Math.round(monthlyBillIls * 0.35);
 
-  let inverterCapacityKw = 5;
-  if (requiredDcKw > 50) inverterCapacityKw = Math.ceil(requiredDcKw / 50) * 50;
-  else if (requiredDcKw > 35) inverterCapacityKw = 50;
-  else if (requiredDcKw > 20) inverterCapacityKw = 30;
-  else if (requiredDcKw > 12) inverterCapacityKw = 20;
-  else if (requiredDcKw > 8) inverterCapacityKw = 12;
-  else if (requiredDcKw > 5) inverterCapacityKw = 8;
+  if (mode === 'monthly_kwh') return rawVal;
+  if (mode === 'daily_kwh') return rawVal * Math.max(1, monthlyDays);
+  if (mode === 'daily_ils') return (rawVal * Math.max(1, monthlyDays)) / Math.max(0.05, kwhPrice);
+  return rawVal / Math.max(0.05, kwhPrice);
+}
 
-  const recommendedInverter =
-    state.systemType === 'pumping'
-      ? `عاكس ضخ شمسي VFD بقدرة ${requiredDcKw <= 7.5 ? 7.5 : requiredDcKw <= 15 ? 15 : 22}kW (3 فاز)`
-      : state.systemType === 'ongrid'
-        ? `عاكس أون-جريد Deye ${inverterCapacityKw}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`
-        : state.systemType === 'offgrid'
-          ? `عاكس أوف-جريد Deye ${inverterCapacityKw}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`
-          : inverterCapacityKw > 50
-            ? `${Math.ceil(inverterCapacityKw / 50)} × عاكس هجين Deye 50kW صناعي (3 فاز)`
-            : `عاكس هجين Deye ${inverterCapacityKw}kW (${effectivePhase === '3p' ? '3 فاز' : '1 فاز'})`;
+export function computeSmartCalculation(
+  state: SmartCalculatorState,
+  energySettings?: EnergySettings | PublicEnergySettingsSnapshot
+): CalculatorContextPayload & { recommendation: AdvisoryEnergyRecommendation } {
+  const activeSettings = energySettings || DEFAULT_ENERGY_SETTINGS;
+  const sysMeta = SYSTEM_TYPE_META[state.systemType] || SYSTEM_TYPE_META.hybrid;
+  const effectiveKwhPrice = Math.max(
+    0.05,
+    Number(state.kwhPrice ?? activeSettings.defaultKwhPrice) || activeSettings.defaultKwhPrice
+  );
+  const monthlyBillIls = Math.max(0, Number(state.monthlyBillIls ?? 1000) || 0);
+  const monthlyDays = Math.max(1, activeSettings.production.monthlyDays || 30);
+  const nightMonthlyKwh = resolveNightMonthlyKwh(state, effectiveKwhPrice, monthlyDays, monthlyBillIls);
 
-  const needsStorage = state.systemType === 'hybrid' || state.systemType === 'offgrid';
-  const batteryUnitKwh = 5.12;
-  const batterySizingKwh = needsStorage && nightKwh > 0
-    ? (nightKwh * (backupHours / 24) * 1.15) / (0.9 * 0.92)
-    : 0;
-  const batteryCount = batterySizingKwh > 0 ? Math.max(1, Math.ceil(batterySizingKwh / batteryUnitKwh)) : 0;
-  const batteryKwh = Number((batteryCount * batteryUnitKwh).toFixed(2));
-  const batteryRuntimeHours = nightKwh > 0
-    ? Number(((batteryKwh * 0.9 * 0.92 / nightKwh) * 24).toFixed(1))
-    : 0;
-  const autonomyDays = Number((batteryRuntimeHours / 24).toFixed(2));
-  const expectedDailyProductionKwh = Number((actualKwp * PSH * performanceRatio).toFixed(1));
-  const annualProductionKwh = actualKwp * 1680;
-  const annualSavingsIls = Math.round(annualProductionKwh * 0.62);
-  const basePayback = state.systemType === 'ongrid' ? 3.3 : state.systemType === 'pumping' ? 3 : state.systemType === 'offgrid' ? 5.4 : 4.5;
-  const paybackYears = Number(Math.max(2.5, basePayback - Math.min(0.8, requiredDcKw / 80)).toFixed(1));
-  const panelRecommendation = `ألواح عالية الكفاءة بقدرة ${panelWatt}W (الخيار المحدد في الحاسبة)`;
-  const batteryRecommendation = batteryKwh > 0
-    ? `${batteryCount} × بطارية LiFePO4 اسمية 5.12 kWh (${batteryKwh} kWh إجمالي)`
-    : needsStorage
-      ? 'لا يلزم تخزين حسب قيمة الاستهلاك الليلي المدخلة'
-      : 'لا بطاريات — نظام أون-جريد';
-  const batteryReason = needsStorage
-    ? `احتُسبت السعة من استهلاك الليل ${nightKwh} kWh/يوم، واحتياطي ${backupHours} ساعة، وهامش أمان 15%، مع عمق تفريغ 90% وكفاءة تحويل 92%.`
-    : 'اختير نظام دون تخزين؛ لا يوفّر طاقة احتياطية عند انقطاع الشبكة.';
+  const recommendation = computeAdvisoryEnergyRecommendation(
+    {
+      monthlyBillIls,
+      kwhPrice: effectiveKwhPrice,
+      siteType: state.siteType || 'home',
+      systemType: sysMeta.arch,
+      phasePreference: state.phase === '1p' ? '1p' : '3p',
+      nightMonthlyKwh,
+      voltagePreference: state.voltagePreference || 'auto',
+      backupHours: state.backupHours || activeSettings.coefficients.defaultBackupHours,
+      panelModelId: state.panelModelId,
+    },
+    activeSettings
+  );
+
+  const dayKwh = Number(
+    (recommendation.dailyConsumptionKwh * (recommendation.daySharePercent / 100)).toFixed(1)
+  );
+  const nightKwh = Number(
+    (recommendation.dailyConsumptionKwh * (recommendation.nightSharePercent / 100)).toFixed(1)
+  );
+  const effectivePhase = recommendation.phaseResolved;
+
+  const batteryRecommendation =
+    recommendation.hvModulesCount > 0
+      ? `${recommendation.hvModulesCount} × بطارية High Voltage (${recommendation.hvModuleKwh} kWh) = ${recommendation.hvTotalKwh} kWh + ${recommendation.bmsCount} BMS + ${recommendation.storageCabinetsCount} خزانة تخزين`
+      : 'بدون بطاريات — نظام ربط على الشبكة (On-Grid)';
+
+  const recommendedInverterLabel =
+    recommendation.inverterCount > 1
+      ? `${recommendation.inverterCount} × ${recommendation.selectedInverter.model}`
+      : recommendation.selectedInverter.model;
 
   return {
     systemType: state.systemType,
-    dailyKwh: Number(dailyKwh.toFixed(1)),
-    monthlyKwh,
-    sunHours: PSH,
-    panelWatt,
-    panelsCount,
-    estimatedKw: actualKwp,
-    recommendedInverter,
-    batteryKwh,
-    annualSavingsIls,
-    paybackYears,
+    dailyKwh: recommendation.dailyConsumptionKwh,
+    monthlyKwh: Math.round(recommendation.monthlyConsumptionKwh),
+    sunHours: activeSettings.production.peakSunHours,
+    panelWatt: recommendation.selectedPanel.wattage,
+    panelsCount: recommendation.panelsCount,
+    estimatedKw: recommendation.actualKwp,
+    recommendedInverter: recommendedInverterLabel,
+    batteryKwh: recommendation.hvTotalKwh,
     phase: effectivePhase,
     dayKwh,
     nightKwh,
-    backupHours,
-    batteryCount,
-    batteryRuntimeHours,
-    autonomyDays,
-    expectedDailyProductionKwh,
-    panelRecommendation,
+    backupHours: state.backupHours || activeSettings.coefficients.defaultBackupHours,
+    batteryCount: recommendation.hvModulesCount,
+    batteryRuntimeHours: recommendation.batteryRuntimeHours,
+    autonomyDays: Number((recommendation.batteryRuntimeHours / 24).toFixed(2)),
+    expectedDailyProductionKwh: recommendation.expectedDailyProductionKwh,
+    panelRecommendation: `Jinko Solar ${recommendation.selectedPanel.wattage}W (${recommendation.panelsPerStringSummary})`,
     batteryRecommendation,
-    batteryReason,
-    solarSizingReason: `قُدرت قدرة الألواح من إجمالي الاستهلاك ${dailyKwh} kWh/يوم ÷ (${PSH} ساعة شمس ذروة × معامل أداء ${performanceRatio})، ثم أضيف هامش تصميم للألواح 6%.`,
-    inverterReason: `اختيرت قدرة انفرتر تقريبية ${inverterCapacityKw} kW على أساس حجم المنظومة؛ يلزم اعتمادها بعد مراجعة ذروة الأحمال وبدء المحركات والطور الكهربائي.`,
+    batteryReason:
+      recommendation.hvModulesCount > 0
+        ? `تم احتساب التخزين على أساس الاستهلاك الليلي المضاف إليه هامش نمو +${recommendation.consumptionBufferPercent}% (${recommendation.expandedNightDailyKwh} kWh/ليلة) باستخدام بطاريات HV قياسية 5 kWh مع ${recommendation.bmsCount} وحدة BMS و${recommendation.storageCabinetsCount} خزانة تخزين (تتسع حتى 13 بطارية / 65 kWh).`
+        : 'نظام مربوط مباشرة على الشبكة بدون بطاريات تخزين.',
+    solarSizingReason: `تحويل الفاتورة (${recommendation.monthlyBillIls.toLocaleString()} ₪) مع معامل النمو التلقائي +${recommendation.consumptionBufferPercent}% (${recommendation.adjustedMonthlyBillIls.toLocaleString()} ₪ ÷ ${recommendation.kwhPrice} = ${Math.round(recommendation.monthlyConsumptionKwh)} kWh/شهر) اعتماداً على ${activeSettings.production.peakSunHours} ساعات شمس فعالة يومياً.`,
+    inverterReason: `تم ترشيح ${recommendedInverterLabel} ليتوافق مع تغذية ${effectivePhase === '3p' ? '3 فاز' : 'فاز واحد'} وتوزيع ${recommendation.panelsPerStringSummary}.`,
+    recommendation,
   };
 }
 
@@ -244,6 +398,8 @@ interface SmartEnergyWorkspaceProps {
   variant?: 'drawer' | 'inline';
   sectionTitle?: string;
   sectionSubtitle?: string;
+  energySettingsOverride?: EnergySettings;
+  onCreateQuotationDraft?: (draft: QuotationContractDraft) => void;
 }
 
 export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
@@ -257,17 +413,47 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
   questionText,
   onChangeQuestionText,
   onSendWhatsApp,
-  onJumpToCatalog,
   onCloseDrawer,
   variant = 'drawer',
   sectionTitle,
   sectionSubtitle,
+  energySettingsOverride,
+  onCreateQuotationDraft,
 }) => {
+  const initialUrlParsed = useMemo(() => parseSmartCalcFromUrl(), []);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [viewMode, setViewMode] = useState<'wizard' | 'results'>(() =>
+    initialUrlParsed.hasSharedParams ? 'results' : 'wizard'
+  );
+  const [savedSnapshotState, setSavedSnapshotState] = useState<SmartCalculatorState | null>(() =>
+    loadSavedSmartEnergyResult()
+  );
+  const [copyToast, setCopyToast] = useState(false);
+
   const [language, setLanguage] = useState<'auto' | 'ar' | 'en'>('auto');
   const [loadingAi, setLoadingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [cooldownRemainingSec, setCooldownRemainingSec] = useState(0);
+  const [chatMessages, setChatMessages] = useState<
+    Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      text: string;
+      result?: EnergyConsultantResponse;
+      timestampIso: string;
+    }>
+  >([]);
+  const clientSessionId = useMemo(() => getOrCreateAiClientSessionId(), []);
 
-  // Step 3: Smart Lead Conversion & Export
+  useEffect(() => {
+    if (cooldownRemainingSec <= 0) return;
+    const timer = window.setTimeout(() => {
+      setCooldownRemainingSec((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldownRemainingSec]);
+
+  // Lead & PDF state
   const [leadMode, setLeadMode] = useState<'quote' | 'site_visit' | 'email'>('quote');
   const [leadName, setLeadName] = useState('');
   const [leadPhone, setLeadPhone] = useState('');
@@ -281,8 +467,30 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
   const [pdfMessage, setPdfMessage] = useState<string | null>(null);
 
   const pdfReportRef = useRef<HTMLDivElement | null>(null);
+  const workspaceTopRef = useRef<HTMLDivElement | null>(null);
 
-  const calcResult = useMemo(() => computeSmartCalculation(calcState), [calcState]);
+  const activeEnergySettings = useMemo(
+    () => energySettingsOverride || snapshot.energySettings || DEFAULT_ENERGY_SETTINGS,
+    [energySettingsOverride, snapshot.energySettings]
+  );
+
+  const effectiveKwhPrice = calcState.kwhPrice ?? activeEnergySettings.defaultKwhPrice;
+  const nightMode: NightInputMode = calcState.nightInputMode || 'bill_ils';
+  const currentNightValue =
+    typeof calcState.nightConsumptionValue === 'number'
+      ? calcState.nightConsumptionValue
+      : Math.round((calcState.monthlyBillIls || 1000) * 0.35);
+
+  const calcResult = useMemo(
+    () => computeSmartCalculation(calcState, activeEnergySettings),
+    [calcState, activeEnergySettings]
+  );
+  const rec = calcResult.recommendation;
+
+  const billSavingsPercent = useMemo(() => {
+    if (rec.monthlyBillIls <= 0) return 0;
+    return Math.min(100, Math.max(0, Math.round((rec.expectedMonthlySavingsIls / rec.monthlyBillIls) * 100)));
+  }, [rec.monthlyBillIls, rec.expectedMonthlySavingsIls]);
 
   const matchedCatalogPreview = useMemo(() => {
     const targetConn = SYSTEM_TYPE_META[calcState.systemType].connectionAr;
@@ -302,15 +510,196 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
     return list.slice(0, 2);
   }, [snapshot.siteConfig?.servicesCards]);
 
-  const runConsultation = async (overrideQuestion?: string, overrideLang?: 'auto' | 'ar' | 'en') => {
+  // Hydrate shared link cleanly once
+  useEffect(() => {
+    if (initialUrlParsed.hasSharedParams) {
+      onChangeCalcState((prev) => ({
+        ...prev,
+        ...initialUrlParsed.state,
+      }));
+      setViewMode('results');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleFinishWizardToResults = () => {
+    saveSmartEnergyResult(calcState);
+    setSavedSnapshotState(calcState);
+    setViewMode('results');
+    workspaceTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleRestoreSavedResult = () => {
+    if (!savedSnapshotState) return;
+    onChangeCalcState(savedSnapshotState);
+    setViewMode('results');
+  };
+
+  const handleSwitchNightMode = (nextMode: NightInputMode) => {
+    if (nextMode === nightMode) return;
+    const monthlyDays = Math.max(1, activeEnergySettings.production.monthlyDays || 30);
+    // Convert current night value -> monthly kWh -> next mode value
+    let monthlyKwh = currentNightValue;
+    if (nightMode === 'bill_ils') {
+      monthlyKwh = currentNightValue / Math.max(0.05, effectiveKwhPrice);
+    } else if (nightMode === 'daily_ils') {
+      monthlyKwh = (currentNightValue * monthlyDays) / Math.max(0.05, effectiveKwhPrice);
+    } else if (nightMode === 'daily_kwh') {
+      monthlyKwh = currentNightValue * monthlyDays;
+    }
+
+    let converted = monthlyKwh;
+    if (nextMode === 'bill_ils') {
+      converted = Math.round(monthlyKwh * effectiveKwhPrice);
+    } else if (nextMode === 'daily_ils') {
+      converted = Number(((monthlyKwh * effectiveKwhPrice) / monthlyDays).toFixed(1));
+    } else if (nextMode === 'daily_kwh') {
+      converted = Number((monthlyKwh / monthlyDays).toFixed(1));
+    } else {
+      converted = Math.round(monthlyKwh);
+    }
+
+    onChangeCalcState((s) => ({
+      ...s,
+      nightInputMode: nextMode,
+      nightConsumptionValue: Math.max(0, converted),
+    }));
+  };
+
+  const handleCopyShareLink = async () => {
+    const shareUrl = buildShareableSmartEnergyUrl(calcState, activeEnergySettings.defaultKwhPrice);
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopyToast(true);
+      window.setTimeout(() => setCopyToast(false), 3000);
+    } catch {
+      // Clipboard blocked in restricted iframe: update browser URL query quietly
+      try {
+        window.history.replaceState(null, '', shareUrl);
+        setCopyToast(true);
+        window.setTimeout(() => setCopyToast(false), 3000);
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const handleCreateQuotationAction = () => {
+    const items = [
+      {
+        productId: rec.selectedPanel.id,
+        name: `ألواح شمسية Jinko Solar (${rec.selectedPanel.wattage}W) — ${rec.panelsPerStringSummary}`,
+        qty: rec.panelsCount,
+        price: rec.selectedPanel.sellingPrice || Math.round(rec.selectedPanel.wattage * 0.66),
+      },
+      {
+        productId: rec.selectedInverter.id,
+        name: `انفرتر ${rec.selectedInverter.model} (${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'})`,
+        qty: rec.inverterCount,
+        price: rec.selectedInverter.sellingPrice || rec.selectedInverter.powerKw * 650,
+      },
+      ...(rec.selectedBattery && rec.hvModulesCount > 0
+        ? [
+            {
+              productId: rec.selectedBattery.id,
+              name: `بطاريات High Voltage (5 kWh / وحدة) — إجمالي ${rec.hvTotalKwh} kWh`,
+              qty: rec.hvModulesCount,
+              price: Math.round(
+                (rec.selectedBattery.sellingPrice / Math.max(1, rec.selectedBattery.capacityKwh)) *
+                  rec.hvModuleKwh
+              ),
+            },
+          ]
+        : []),
+      ...rec.accessoriesList.map((acc, idx) => ({
+        productId: `acc-smart-${idx + 1}`,
+        name: acc.name,
+        qty: acc.qty,
+        price: acc.unitPriceIls,
+      })),
+    ];
+
+    if (onCreateQuotationDraft) {
+      onCreateQuotationDraft({
+        clientName: leadName.trim() || `عميل (${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'})`,
+        clientPhone: leadPhone.trim(),
+        clientAddress: leadCity.trim() || snapshot.company.locationAr || 'الخليل - فلسطين',
+        projectName: `منظومة ${SYSTEM_TYPE_META[calcState.systemType].shortAr} ${rec.actualKwp} kWp (${rec.panelsCount}×${rec.selectedPanel.wattage}W Jinko) — فاتورة ${rec.monthlyBillIls}₪`,
+        totalAmountIls: rec.estimatedTotalSellingPriceIls,
+        items,
+        voltageClass: rec.voltageClass === 'HV' ? 'HV' : 'LV',
+        systemType: SYSTEM_TYPE_META[calcState.systemType].arch,
+        stringConfig: rec.panelsPerStringSummary,
+        accessoriesSummary: rec.accessoriesList.map((a) => `${a.name} (${a.qty} ${a.unit})`),
+        notes: `الفاتورة المدخلة: ${rec.monthlyBillIls}₪ ← الحساب الهندسي (+${rec.consumptionBufferPercent}%): ${rec.adjustedMonthlyBillIls}₪ | تغذية: ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'} | الليلي التصميمي: ${rec.expandedNightMonthlyKwh} kWh/شهر | التخزين: ${rec.hvModulesCount}×5kWh (${rec.storageCabinetsCount} خزانة · ${rec.bmsCount} BMS)`,
+        nonce: Date.now(),
+      });
+      return;
+    }
+
+    setLeadMode('quote');
+    setLeadFeedback(null);
+    onChangeTab('lead');
+  };
+
+  const buildSanitizedConsultantCalcPayload = () => ({
+    systemType: calcResult.systemType,
+    monthlyBillIls: rec.monthlyBillIls,
+    kwhPrice: rec.kwhPrice,
+    dailyKwh: calcResult.dailyKwh,
+    monthlyKwh: calcResult.monthlyKwh,
+    sunHours: calcResult.sunHours,
+    panelWatt: calcResult.panelWatt,
+    panelsCount: calcResult.panelsCount,
+    estimatedKw: calcResult.estimatedKw,
+    recommendedInverter: calcResult.recommendedInverter,
+    batteryKwh: calcResult.batteryKwh,
+    hvModulesCount: rec.hvModulesCount,
+    bmsCount: rec.bmsCount,
+    storageCabinetsCount: rec.storageCabinetsCount,
+    coveragePercent: rec.energyCoveragePercent,
+    phase: calcResult.phase,
+    dayKwh: calcResult.dayKwh,
+    nightKwh: calcResult.nightKwh,
+    backupHours: calcResult.backupHours,
+    batteryCount: calcResult.batteryCount,
+    batteryRuntimeHours: calcResult.batteryRuntimeHours,
+    expectedDailyProductionKwh: calcResult.expectedDailyProductionKwh,
+    panelRecommendation: calcResult.panelRecommendation,
+    batteryRecommendation: calcResult.batteryRecommendation,
+    batteryReason: calcResult.batteryReason,
+    solarSizingReason: calcResult.solarSizingReason,
+    inverterReason: calcResult.inverterReason,
+  });
+
+  const runConsultation = async (
+    overrideQuestion?: string,
+    overrideLang?: 'auto' | 'ar' | 'en',
+    mode: 'explain' | 'chat' = 'chat'
+  ) => {
     const q = (overrideQuestion ?? questionText).trim();
     if (q.length < 3) {
       setAiError('يرجى كتابة سؤالك أولاً (3 أحرف على الأقل) أو اختيار أحد الأسئلة الجاهزة.');
       return;
     }
+    if (q.length > 550) {
+      setAiError('الرسالة طويلة جداً (الحد الأقصى 500 حرف). يرجى اختصار سؤالك.');
+      return;
+    }
+    if (cooldownRemainingSec > 0 && mode !== 'explain') {
+      setAiError(`يرجى الانتظار ${cooldownRemainingSec} ثوانٍ قبل إرسال سؤال جديد.`);
+      return;
+    }
 
     setLoadingAi(true);
     setAiError(null);
+
+    const sanitizedCalc = buildSanitizedConsultantCalcPayload();
+    const compactHistory = chatMessages.slice(-6).map((m) => ({
+      role: m.role,
+      text: m.text.slice(0, 500),
+    }));
 
     const requestPayload = {
       question: q,
@@ -318,8 +707,11 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
       systemPreference:
         calcState.systemType === 'pumping' ? ('auto' as const) : calcState.systemType,
       electricityBillKwh: calcResult.monthlyKwh,
-      calculatorContext: calcResult,
+      calculatorContext: sanitizedCalc,
       catalogSnapshot: buildCompactSnapshot(snapshot),
+      conversationHistory: compactHistory,
+      clientSessionId,
+      mode,
     };
 
     try {
@@ -329,34 +721,148 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
         body: JSON.stringify(requestPayload),
       });
       const contentType = resp.headers.get('content-type') || '';
-      const data = contentType.includes('application/json') ? await resp.json().catch(() => null) : null;
+      const rawText = await resp.text();
+      let data: any = null;
+      if (contentType.includes('application/json') || rawText.trim().startsWith('{')) {
+        try {
+          data = JSON.parse(rawText);
+        } catch (parseErr) {
+          console.error('[SmartEnergyCenter] Response JSON parse error:', {
+            status: resp.status,
+            contentType,
+            parseError: String(parseErr),
+            rawPreview: rawText.slice(0, 240),
+          });
+        }
+      }
 
-      if (resp.status === 400 && typeof data?.error === 'string') {
-        setAiError(data.error);
+      if (!resp.ok) {
+        const rawSnippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+        const errMsg =
+          typeof data?.error === 'string'
+            ? data.error
+            : `خطأ من الخادم (HTTP ${resp.status}${rawSnippet ? `: ${rawSnippet}` : ''}).`;
+        console.error('[SmartEnergyCenter] Consultant API HTTP error:', {
+          status: resp.status,
+          contentType,
+          error: errMsg,
+          rawPreview: rawText.slice(0, 300),
+        });
+        setAiError(errMsg);
+        if (resp.status === 429) {
+          setCooldownRemainingSec(Math.max(4, Number(data?.retryAfterSeconds) || 4));
+        }
+        const meta = data?.usageMeta;
+        void recordAiUsageLog({
+          requestCount: Number(meta?.requestCountInHour) || 1,
+          charCount: Number(meta?.charCount) || q.length,
+          status:
+            data?.status === 'cooldown' ||
+            data?.status === 'rate_limited' ||
+            data?.status === 'domain_blocked' ||
+            data?.status === 'validation_rejected'
+              ? data.status
+              : 'error',
+          provider: 'guard',
+          mode,
+          systemType: calcState.systemType,
+          errorReason: errMsg.slice(0, 220),
+          userLabel: clientSessionId,
+        });
         return;
       }
 
-      if (resp.ok && data?.ok) {
-        onChangeConsultationResult(data as EnergyConsultantResponse);
+      if (data?.ok || (typeof data?.summary === 'string' && Array.isArray(data?.sections))) {
+        const resObj = data as EnergyConsultantResponse;
+        onChangeConsultationResult(resObj);
+        setCooldownRemainingSec(4);
+        if (!overrideQuestion) {
+          onChangeQuestionText('');
+        }
+        setChatMessages((prev) => [
+          ...prev.slice(-10),
+          {
+            id: `u-${Date.now()}`,
+            role: 'user',
+            text: q,
+            timestampIso: new Date().toISOString(),
+          },
+          {
+            id: `a-${Date.now() + 1}`,
+            role: 'assistant',
+            text: resObj.summary,
+            result: resObj,
+            timestampIso: new Date().toISOString(),
+          },
+        ]);
+
+        const meta = resObj.usageMeta;
+        void recordAiUsageLog({
+          requestCount: Number(meta?.requestCountInHour) || 1,
+          charCount: Number(meta?.charCount) || q.length,
+          status:
+            resObj.providerId === 'local-knowledge-engine' ? 'fallback' : 'success',
+          provider: resObj.providerId,
+          mode,
+          systemType: calcState.systemType,
+          userLabel: clientSessionId,
+        });
         return;
       }
 
-      const localRag = buildRagConsultation(requestPayload);
-      onChangeConsultationResult({
-        ...localRag.result,
-        aiNotice:
-          localRag.result.language === 'ar'
-            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد (وضع العمل المحلي الآمن).'
-            : 'Analyzed via Al-Rawafid catalog & engineering knowledge base.',
+      const diagnosticReason = `استجابة غير مكتملة من خدمة المستشار الذكي (HTTP ${resp.status} · ${contentType || 'no-content-type'}).`;
+      console.error('[SmartEnergyCenter] Incomplete consultant payload:', {
+        status: resp.status,
+        contentType,
+        hasData: Boolean(data),
+        dataKeys: data && typeof data === 'object' ? Object.keys(data) : [],
+        rawPreview: rawText.slice(0, 300),
+      });
+      setAiError(diagnosticReason);
+      void recordAiUsageLog({
+        requestCount: 1,
+        charCount: q.length,
+        status: 'error',
+        provider: 'guard',
+        mode,
+        systemType: calcState.systemType,
+        errorReason: diagnosticReason.slice(0, 220),
+        userLabel: clientSessionId,
       });
     } catch {
       const localRag = buildRagConsultation(requestPayload);
-      onChangeConsultationResult({
+      const fallbackRes: EnergyConsultantResponse = {
         ...localRag.result,
         aiNotice:
           localRag.result.language === 'ar'
-            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
-            : 'Analyzed directly via Al-Rawafid catalog & engineering knowledge base.',
+            ? 'تم التحليل مؤقتاً عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
+            : 'Analyzed via Al-Rawafid catalog & engineering knowledge base.',
+      };
+      onChangeConsultationResult(fallbackRes);
+      setChatMessages((prev) => [
+        ...prev.slice(-10),
+        {
+          id: `u-${Date.now()}`,
+          role: 'user',
+          text: q,
+          timestampIso: new Date().toISOString(),
+        },
+        {
+          id: `a-${Date.now() + 1}`,
+          role: 'assistant',
+          text: fallbackRes.summary,
+          result: fallbackRes,
+          timestampIso: new Date().toISOString(),
+        },
+      ]);
+      void recordAiUsageLog({
+        requestCount: 1,
+        charCount: q.length,
+        status: 'fallback',
+        provider: 'local-knowledge-engine',
+        mode,
+        systemType: calcState.systemType,
+        userLabel: clientSessionId,
       });
     } finally {
       setLoadingAi(false);
@@ -364,34 +870,37 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
   };
 
   const handleTransitionToConsultant = () => {
-    const defaultQ = `حلّل لي النظام الأنسب بناءً على استهلاك نهاري ${calcResult.dayKwh} kWh وليلي ${calcResult.nightKwh} kWh (الإجمالي ${calcResult.dailyKwh} kWh/يوم)، واحتياطي ${calcResult.backupHours} ساعة. الحاسبة تقترح ${calcResult.estimatedKw} kWp، ${calcResult.panelsCount} لوحاً، وبطاريات ${calcResult.batteryKwh} kWh وانفرتر ${calcResult.recommendedInverter}. هل هذا مناسب وكيف يمكن تحسين التكلفة؟`;
-    onChangeQuestionText(defaultQ);
+    const explainPrompt = `اشرح لي نتائج النظام المقترح: فاتورة ${rec.monthlyBillIls} شيكل، تغذية ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'}، قدرة ${rec.actualKwp} kWp (${rec.panelsCount} لوح Jinko ${rec.selectedPanel.wattage}W)، انفرتر ${calcResult.recommendedInverter}${rec.hvModulesCount > 0 ? `، ${rec.hvModulesCount} بطارية HV 5kWh (${rec.bmsCount} BMS و${rec.storageCabinetsCount} خزانة)` : ''}، تغطية ${rec.energyCoveragePercent}%. ابدأ بعبارة: استناداً إلى استهلاكك وفاتورتك الحالية، أوصينا بنظام مكوّن من...`;
+    setChatMessages([]);
+    onChangeQuestionText('');
     onChangeTab('consultant');
-    void runConsultation(defaultQ, 'ar');
+    void runConsultation(explainPrompt.slice(0, 520), 'ar', 'explain');
   };
 
   const buildCombinedSummaryLines = () => {
     const lines = [
-      `نوع النظام: ${SYSTEM_TYPE_META[calcState.systemType].ar}`,
-      `الاستهلاك النهاري: ${calcResult.dayKwh} kWh/day · الاستهلاك الليلي: ${calcResult.nightKwh} kWh/day · الإجمالي: ${calcResult.dailyKwh} kWh/day (${calcResult.monthlyKwh} kWh/month)`,
-      `القدرة الشمسية المطلوبة: ${calcResult.estimatedKw} kWp (${calcResult.panelsCount} × ${calcResult.panelWatt}W؛ ${calcResult.panelRecommendation})`,
-      `الإنتاج الشمسي اليومي التقديري: ${calcResult.expectedDailyProductionKwh} kWh/day`,
-      `الانفرتر المقترح: ${calcResult.recommendedInverter}`,
-      calcResult.batteryKwh > 0
-        ? `البطاريات: ${calcResult.batteryRecommendation} · احتياطي ${calcResult.backupHours} ساعة · تشغيل متوقع ${calcResult.batteryRuntimeHours} ساعة (${calcResult.autonomyDays} يوم)`
-        : 'التخزين: بدون بطاريات (On-Grid)',
-      `مبرر التخزين: ${calcResult.batteryReason}`,
-      `مبرر الألواح: ${calcResult.solarSizingReason}`,
-      `مبرر الانفرتر: ${calcResult.inverterReason}`,
-      `التوفير السنوي المتوقع: ~${calcResult.annualSavingsIls.toLocaleString()} ₪ | الاسترداد: ~${calcResult.paybackYears} سنوات`,
+      `• الفاتورة الحالية: ${rec.monthlyBillIls.toLocaleString()} ₪ شهرياً | نوع التغذية: ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'}`,
+      `• الاستهلاك الفعلي: ${Math.round(rec.baseMonthlyConsumptionKwh).toLocaleString()} kWh ← المصمم (+${rec.consumptionBufferPercent}% توسع مستقبلي): ${Math.round(rec.monthlyConsumptionKwh).toLocaleString()} kWh/شهر`,
+      `• نوع النظام المقترح: ${SYSTEM_TYPE_META[calcState.systemType].ar}`,
+      `• قدرة النظام والألواح: ${rec.actualKwp} kWp (${rec.panelsCount} لوح Jinko Solar ${rec.selectedPanel.wattage}W — ${rec.panelsPerStringSummary})`,
+      `• الانفرتر: ${calcResult.recommendedInverter}`,
+      rec.hvModulesCount > 0
+        ? `• التخزين (HV): ${rec.hvModulesCount} بطارية × 5 kWh = ${rec.hvTotalKwh} kWh + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة تخزين`
+        : '• التخزين: بدون بطاريات (ربط مباشر على الشبكة)',
+      `• الإنتاج والتغطية: ~${rec.expectedMonthlyProductionKwh.toLocaleString()} kWh/شهر (تغطية ${rec.energyCoveragePercent}%)`,
+      `• التوفير المتوقع في الفاتورة: ~${rec.expectedMonthlySavingsIls.toLocaleString()} ₪/شهر (~${rec.expectedAnnualSavingsIls.toLocaleString()} ₪/سنة)`,
     ];
     if (consultationResult) {
-      lines.push(`توصية المستشار الذكي: ${consultationResult.summary}`);
+      lines.push(`• توصية المستشار الذكي: ${consultationResult.summary}`);
     }
     return lines;
   };
 
   const openLeadAction = (mode: 'quote' | 'site_visit' | 'email') => {
+    if (mode === 'quote' && onCreateQuotationDraft) {
+      handleCreateQuotationAction();
+      return;
+    }
     setLeadMode(mode);
     setLeadFeedback(null);
     onChangeTab('lead');
@@ -410,13 +919,13 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
 
     const modeTag =
       leadMode === 'quote'
-        ? 'طلب عرض سعر رسمي'
+        ? 'طلب عرض سعر رسمي (مركز الطاقة الذكي)'
         : leadMode === 'site_visit'
-          ? 'طلب استشارة هندسية / زيارة ميدانية'
+          ? 'طلب زيارة مهندس ومعاينة ميدانية'
           : 'إرسال تقرير الحسابات بالبريد';
 
     const companyMeta = [
-      `مشروع ${leadProjectType}`,
+      `تغذية: ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'} (${leadProjectType})`,
       leadEmail.trim() ? `بريد: ${leadEmail.trim()}` : '',
     ]
       .filter(Boolean)
@@ -426,7 +935,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
     const combinedNotes = [
       modeTag,
       leadNotes.trim(),
-      questionText.trim() ? `سؤال المستشار: ${questionText.trim().slice(0, 180)}` : '',
+      questionText.trim() ? `استفسار: ${questionText.trim().slice(0, 180)}` : '',
     ]
       .filter(Boolean)
       .join(' — ')
@@ -448,7 +957,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
         type: 'ok',
         text: res.emailDelivered
           ? 'تم تسجيل طلبك بنجاح وإرسال التقرير الهندسي إلى الفريق المختص — سنتواصل معك قريباً.'
-          : 'تم حفظ طلبك وتقرير الحسابات بنجاح في سجل الفريق الهندسي (إشعارات البريد الإلكتروني غير مفعّلة على الخادم حالياً؛ يمكنك أيضاً إرسال نسخة فورية عبر واتساب أو حفظ التقرير PDF).',
+          : 'تم حفظ طلبك وتقرير المنظومة بنجاح لدى الفريق الهندسي؛ يمكنك أيضاً إرسال نسخة فورية عبر واتساب أو حفظ التقرير PDF.',
       });
     } else {
       setLeadFeedback({
@@ -465,9 +974,9 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
     try {
       await exportA4PagesToPdf(
         pdfReportRef.current,
-        `rawafid-smart-energy-${calcResult.estimatedKw}kw.pdf`
+        `rawafid-smart-energy-${rec.actualKwp}kwp.pdf`
       );
-      setPdfMessage('تم تحميل ملف PDF للتقرير الهندسي والمالي بنجاح.');
+      setPdfMessage('تم تحميل ملف PDF للتقرير الهندسي ومواصفات المنظومة المقترحة بنجاح.');
     } catch (err: any) {
       setPdfMessage(err?.message || 'تعذر إنشاء ملف PDF، يرجى المحاولة مجدداً.');
     } finally {
@@ -476,7 +985,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
   };
 
   const handleSendViaWhatsApp = () => {
-    const header = `السلام عليكم، نتائج حساباتي واستشارتي من "مركز الطاقة الذكي" لدى ${
+    const header = `السلام عليكم، نتائج حساب منظومة الطاقة الشمسية عبر "مركز الطاقة الذكي" — ${
       snapshot.company.companyNameAr || COMPANY_INFO.nameAr
     }:`;
     const body = [header, ...buildCombinedSummaryLines()].join('\n');
@@ -485,13 +994,42 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
 
   const isDrawer = variant === 'drawer';
 
+  // Gauge SVG math
+  const gaugeRadius = 54;
+  const gaugeCircumference = 2 * Math.PI * gaugeRadius;
+  const gaugeDashOffset =
+    gaugeCircumference - (Math.min(100, Math.max(0, rec.energyCoveragePercent)) / 100) * gaugeCircumference;
+  const gaugeStrokeColor = rec.energyCoveragePercent >= 70 ? '#10b981' : '#f37021';
+
+  // Donut SVG math
+  const pieRadius = 42;
+  const pieCircumference = 2 * Math.PI * pieRadius;
+  const dayArc = (rec.daySharePercent / 100) * pieCircumference;
+  const nightArc = (rec.nightSharePercent / 100) * pieCircumference;
+
+  // Dynamic night bill presets proportional to user's bill
+  const nightBillPresets = useMemo(() => {
+    const b = Math.max(200, calcState.monthlyBillIls || 1000);
+    const vals = [Math.round(b * 0.25), Math.round(b * 0.35), Math.round(b * 0.5)];
+    return Array.from(new Set(vals)).map((v) => Math.max(50, Math.round(v / 10) * 10));
+  }, [calcState.monthlyBillIls]);
+
+  const nightDailyIlsPresets = useMemo(() => {
+    const days = Math.max(1, activeEnergySettings.production.monthlyDays || 30);
+    const vals = nightBillPresets.map((monthlyVal) => Math.max(1, Math.round(monthlyVal / days)));
+    return Array.from(new Set(vals));
+  }, [nightBillPresets, activeEnergySettings.production.monthlyDays]);
+
+  const maxFiveYearVal = Math.max(1, rec.fiveYearSavingsTimeline[4]?.cumulativeIls || 1);
+
   return (
     <div
+      ref={workspaceTopRef}
       dir="rtl"
       className={
         isDrawer
           ? 'flex flex-col h-full bg-[#f4f6f9] dark:bg-slate-950 text-slate-900 dark:text-slate-100'
-          : 'rounded-3xl bg-white dark:bg-slate-900/90 border border-[#cbd5e1] dark:border-slate-800 shadow-[0_10px_32px_-12px_rgba(6,41,78,0.12)] dark:shadow-none overflow-hidden'
+          : 'rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900/95 border border-[#cbd5e1] dark:border-slate-800 shadow-[0_10px_32px_-12px_rgba(6,41,78,0.12)] dark:shadow-none overflow-hidden'
       }
     >
       {/* Header Band */}
@@ -500,18 +1038,18 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
         style={isDrawer ? { paddingTop: 'max(1rem, env(safe-area-inset-top))' } : undefined}
       >
         <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-black text-[#ffb07a]">
               <Zap className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-              <span>مركز الطاقة الذكي · حاسبة + مستشار هندسي</span>
+              <span>مركز الطاقة الذكي · المستشار الهندسي التفاعلي</span>
             </div>
-            <h2 className="text-lg sm:text-xl font-black text-white leading-tight">
-              {sectionTitle || 'احسب منظومتك واستشر مهندس الطاقة الذكي'}
+            <h2 className="text-base sm:text-xl font-black text-white leading-snug break-words">
+              {sectionTitle || 'احصل على تصميم منظومتك الشمسية انطلاقاً من فاتورة الكهرباء'}
             </h2>
             {!isDrawer && (
               <p className="text-xs sm:text-sm text-slate-200 leading-relaxed max-w-3xl">
                 {sectionSubtitle ||
-                  'انتقل بسلاسة من حساب الأحمال والتوفير السنوي وفترة الاسترداد إلى استشارة فنية فورية معتمدة على مخزون الشركة الفعلي.'}
+                  '4 خطوات بسيطة تقودك إلى النظام الهندسي المتكامل، توزيع البطاريات والانفرتر، ومؤشرات التوفير خلال 5 سنوات.'}
               </p>
             )}
           </div>
@@ -520,7 +1058,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
             <button
               type="button"
               onClick={onCloseDrawer}
-              className="min-w-11 min-h-11 px-3 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-black flex items-center justify-center gap-1.5 transition shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+              className="min-w-12 min-h-12 px-3 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-black flex items-center justify-center gap-1.5 transition shrink-0"
               aria-label="إغلاق مركز الطاقة الذكي"
             >
               <X className="w-5 h-5" />
@@ -529,300 +1067,1179 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
           )}
         </div>
 
-        {/* 3-Step Unified Tabs */}
-        <div className="mt-4 grid grid-cols-3 gap-1.5 bg-white/10 p-1 rounded-xl border border-white/15 text-xs">
+        {/* 3-Tab Unified Workspace Switcher */}
+        <div className="mt-4 grid grid-cols-3 gap-1.5 bg-white/10 p-1 rounded-xl border border-white/15 text-[11px] sm:text-xs">
           <button
             type="button"
             onClick={() => onChangeTab('calculator')}
-            className={`py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+            className={`min-h-[44px] py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
               activeTab === 'calculator'
                 ? 'bg-[#f37021] text-white shadow-xs'
                 : 'text-slate-200 hover:text-white hover:bg-white/10'
             }`}
           >
             <Calculator className="w-3.5 h-3.5 shrink-0" />
-            <span>1. الحاسبة الذكية</span>
+            <span className="truncate">1. حاسبة الطاقة</span>
           </button>
           <button
             type="button"
             onClick={() => onChangeTab('consultant')}
-            className={`py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+            className={`min-h-[44px] py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
               activeTab === 'consultant'
                 ? 'bg-[#f37021] text-white shadow-xs'
                 : 'text-slate-200 hover:text-white hover:bg-white/10'
             }`}
           >
             <Bot className="w-3.5 h-3.5 shrink-0" />
-            <span>2. المستشار الذكي</span>
+            <span className="truncate">2. المستشار الذكي</span>
           </button>
           <button
             type="button"
             onClick={() => onChangeTab('lead')}
-            className={`py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+            className={`min-h-[44px] py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
               activeTab === 'lead'
                 ? 'bg-[#f37021] text-white shadow-xs'
                 : 'text-slate-200 hover:text-white hover:bg-white/10'
             }`}
           >
             <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
-            <span>3. عرض السعر والتصدير</span>
+            <span className="truncate">3. عرض السعر</span>
           </button>
         </div>
       </div>
 
       {/* Scrollable Body */}
-      <div className={isDrawer ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 pb-[env(safe-area-inset-bottom)] space-y-5' : 'p-5 sm:p-7 space-y-6'}>
-        {/* TAB 1: SMART CALCULATOR */}
+      <div
+        className={
+          isDrawer
+            ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-6 pb-[calc(env(safe-area-inset-bottom)+1rem)] space-y-5'
+            : 'p-3.5 sm:p-6 lg:p-7 space-y-5'
+        }
+      >
+        {/* TAB 1: CONVERSATIONAL 4-STEP WIZARD OR 9-SECTION VISUAL RESULTS */}
         {activeTab === 'calculator' && (
           <div className="space-y-5">
-            <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-              <div className="space-y-4">
-                <div>
-                  <div className="text-xs font-black text-[#06294e] dark:text-white mb-1">أدخل استهلاكك حسب وقت الاستخدام</div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">افصل الاستهلاك النهاري عن الليلي لتحسين تقدير البطاريات والإنتاج الشمسي.</p>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {([
-                    { key: 'dayKwh' as const, id: 'smart-day-kwh', title: 'الاستهلاك النهاري', icon: Sun, helper: 'خلال توفر الطاقة الشمسية' },
-                    { key: 'nightKwh' as const, id: 'smart-night-kwh', title: 'الاستهلاك الليلي', icon: BatteryCharging, helper: 'بعد غروب الشمس' },
-                  ]).map(({ key, id, title, icon: Icon, helper }) => (
-                    <label key={key} htmlFor={id} className="block rounded-xl border border-[#d5e0ec] dark:border-slate-800 bg-[#f8fafc] dark:bg-slate-950 p-3 space-y-2">
-                      <span className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
-                        <Icon className="w-4 h-4 text-[#f37021]" /> {title}
-                      </span>
-                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">{helper}</span>
-                      <span className="flex items-center gap-2">
-                        <input
-                          id={id}
-                          type="number"
-                          min={0}
-                          max={2000}
-                          step={1}
-                          inputMode="decimal"
-                          value={calcState[key]}
-                          onChange={(e) => onChangeCalcState((s) => ({ ...s, [key]: Math.max(0, Math.min(2000, Number(e.target.value) || 0)) }))}
-                          dir="ltr"
-                          className="min-w-0 flex-1 rounded-lg bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 px-3 py-2 text-sm font-mono font-black text-[#06294e] dark:text-white"
-                        />
-                        <span className="text-xs font-bold text-slate-500">kWh/day</span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-                <div className="space-y-2">
-                  <div className="text-xs font-bold text-slate-700 dark:text-slate-300">ساعات التشغيل الاحتياطي المطلوبة (Backup Hours)</div>
-                  <div className="grid grid-cols-4 gap-2">
-                    {([4, 8, 12, 24] as const).map((hours) => (
-                      <button
-                        key={hours}
-                        type="button"
-                        aria-pressed={calcState.backupHours === hours}
-                        onClick={() => onChangeCalcState((s) => ({ ...s, backupHours: hours }))}
-                        className={`py-2 rounded-lg border text-xs font-black transition ${calcState.backupHours === hours ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-[#d5e0ec] dark:border-slate-800 hover:border-[#f37021]'}`}
-                      >{hours} ساعة</button>
-                    ))}
+            {viewMode === 'wizard' ? (
+              <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-5 shadow-xs">
+                {/* Saved Previous Result Banner */}
+                {savedSnapshotState && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-xs">
+                    <span className="font-bold text-[#06294e] dark:text-slate-200">
+                      يوجد حساب سابق محفوظ ({savedSnapshotState.monthlyBillIls.toLocaleString()} ₪)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRestoreSavedResult}
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] text-white font-bold text-xs transition"
+                    >
+                      عرض النتيجة المحفوظة
+                    </button>
                   </div>
-                </div>
-                <div className="rounded-xl bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/20 px-3 py-2 text-xs font-bold text-sky-900 dark:text-sky-100">
-                  إجمالي الاستهلاك: <span className="font-mono">{calcResult.dailyKwh} kWh/day</span>
-                  <span className="mx-2 text-sky-500">·</span>
-                  المتوقع شهرياً: <span className="font-mono">{calcResult.monthlyKwh} kWh</span>
-                </div>
-              </div>
+                )}
 
-              {/* System Type & Panel Watt */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#e1eaf3] dark:border-slate-800">
-                <div>
-                  <div className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                    نوع النظام الكهربائي
+                {/* Progress Header */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-black">
+                    <span className="text-[#06294e] dark:text-white font-mono tabular-nums">
+                      الخطوة {wizardStep} من 4
+                    </span>
+                    <span className="text-[#d95d14] dark:text-[#ffb07a] font-mono tabular-nums">
+                      {wizardStep * 25}% مكتمل
+                    </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(Object.keys(SYSTEM_TYPE_META) as SmartSystemType[]).map((sysKey) => (
-                      <button
-                        key={sysKey}
-                        type="button"
-                        onClick={() => onChangeCalcState((s) => ({ ...s, systemType: sysKey }))}
-                        className={`px-2.5 py-2 rounded-xl text-[11px] font-bold border transition text-right ${
-                          calcState.systemType === sysKey
-                            ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]'
-                            : 'bg-[#f4f7fb] dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-[#d5e0ec] dark:border-slate-800'
-                        }`}
-                      >
-                        {SYSTEM_TYPE_META[sysKey].ar}
-                      </button>
-                    ))}
+                  <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-l from-[#f37021] to-[#ff944d] transition-all duration-300"
+                      style={{ width: `${wizardStep * 25}%` }}
+                    />
                   </div>
-                </div>
-
-                <div className="space-y-3">
-                  <div>
-                    <div className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      قدرة اللوح الشمسي (Jinko / LONGi)
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {[580, 585, 720].map((w) => (
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    {(
+                      [
+                        { step: 1, short: '1. الفاتورة' },
+                        { step: 2, short: '2. التغذية' },
+                        { step: 3, short: '3. الليلي' },
+                        { step: 4, short: '4. النظام' },
+                      ] as const
+                    ).map((item) => {
+                      const active = wizardStep === item.step;
+                      const done = wizardStep > item.step;
+                      return (
                         <button
-                          key={w}
+                          key={item.step}
                           type="button"
-                          onClick={() => onChangeCalcState((s) => ({ ...s, panelWatt: w }))}
-                          className={`py-2 rounded-xl text-xs font-mono font-bold tabular-nums border transition ${
-                            calcState.panelWatt === w
+                          onClick={() => setWizardStep(item.step)}
+                          className={`min-h-[44px] py-2 px-1.5 rounded-xl font-bold border text-[11px] sm:text-xs transition truncate ${
+                            active
                               ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]'
-                              : 'bg-[#f4f7fb] dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-[#d5e0ec] dark:border-slate-800'
+                              : done
+                                ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/35'
+                                : 'bg-[#f8fafc] dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-[#d5e0ec] dark:border-slate-800'
                           }`}
                         >
-                          {w}W
+                          {item.short}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* STEP 1: Monthly Electricity Bill & Editable Pre-filled kWh Price */}
+                {wizardStep === 1 && (
+                  <div className="space-y-4 pt-1">
+                    <div className="space-y-1">
+                      <h3 className="text-base sm:text-lg font-black text-[#06294e] dark:text-white flex items-center gap-2">
+                        <Receipt className="w-5 h-5 text-[#f37021] shrink-0" />
+                        <span>كم تدفع فاتورة كهرباء شهرياً تقريباً؟</span>
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                        لا تحتاج لمعرفة عدد الألواح — أدخل قيمة فاتورتك وسنحسب السعة الأنسب لمنزلك أو مشروعك.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {[500, 1000, 2000, 5000].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            const monthlyDays = Math.max(1, activeEnergySettings.production.monthlyDays || 30);
+                            onChangeCalcState((s) => ({
+                              ...s,
+                              monthlyBillIls: preset,
+                              nightConsumptionValue:
+                                (s.nightInputMode || 'bill_ils') === 'bill_ils'
+                                  ? Math.round(preset * 0.35)
+                                  : s.nightInputMode === 'daily_ils'
+                                    ? Number(((preset * 0.35) / monthlyDays).toFixed(1))
+                                    : s.nightConsumptionValue,
+                            }));
+                          }}
+                          className={`min-h-[52px] py-3 px-3 rounded-xl border text-sm sm:text-base font-mono font-black tabular-nums transition ${
+                            calcState.monthlyBillIls === preset
+                              ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021] shadow-sm'
+                              : 'bg-[#f8fafc] dark:bg-slate-950 text-[#06294e] dark:text-slate-200 border-[#cbd5e1] dark:border-slate-800 hover:border-[#f37021]'
+                          }`}
+                        >
+                          {preset.toLocaleString()} ₪
                         </button>
                       ))}
                     </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-[#f8fafc] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 rounded-xl p-3.5 space-y-2">
+                        <label
+                          htmlFor="smart-bill-input"
+                          className="block text-xs font-bold text-slate-700 dark:text-slate-200"
+                        >
+                          أو أدخل قيمة الفاتورة الشهرية (شيكل)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="smart-bill-input"
+                            type="number"
+                            inputMode="decimal"
+                            min={50}
+                            step={50}
+                            value={calcState.monthlyBillIls}
+                            onChange={(e) => {
+                              const nextBill = Math.max(0, Number(e.target.value) || 0);
+                              onChangeCalcState((s) => ({
+                                ...s,
+                                monthlyBillIls: nextBill,
+                              }));
+                            }}
+                            dir="ltr"
+                            className="min-w-0 flex-1 min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 px-3.5 py-2 text-lg font-mono font-black text-[#06294e] dark:text-white tabular-nums"
+                          />
+                          <span className="text-xs font-black text-slate-500 dark:text-slate-400 shrink-0">
+                            ₪ / شهر
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="bg-[#f8fafc] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 rounded-xl p-3.5 space-y-2">
+                        <label
+                          htmlFor="smart-kwh-price"
+                          className="block text-xs font-bold text-slate-700 dark:text-slate-200"
+                        >
+                          سعر الكيلوواط ساعة في فاتورتك (₪ / kWh)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="smart-kwh-price"
+                            type="number"
+                            inputMode="decimal"
+                            step="0.001"
+                            min="0.05"
+                            value={effectiveKwhPrice}
+                            onChange={(e) =>
+                              onChangeCalcState((s) => ({
+                                ...s,
+                                kwhPrice: Math.max(
+                                  0.05,
+                                  Number(e.target.value) || activeEnergySettings.defaultKwhPrice
+                                ),
+                              }))
+                            }
+                            dir="ltr"
+                            className="min-w-0 flex-1 min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 px-3.5 py-2 text-base font-mono font-black text-[#06294e] dark:text-white tabular-nums"
+                          />
+                          {calcState.kwhPrice !== undefined &&
+                            Math.abs(calcState.kwhPrice - activeEnergySettings.defaultKwhPrice) > 0.0005 && (
+                              <button
+                                type="button"
+                                onClick={() => onChangeCalcState((s) => ({ ...s, kwhPrice: undefined }))}
+                                className="min-h-[48px] px-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0"
+                                title="إعادة ضبط التعرفة"
+                              >
+                                <RotateCcw className="w-4 h-4" />
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 px-4 py-3 text-xs text-slate-700 dark:text-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold">
+                        الاستهلاك الشهري التقديري (مع هامش أمان وتوسع +{rec.consumptionBufferPercent}%):
+                      </span>
+                      <span className="font-mono font-black text-[#06294e] dark:text-amber-300 tabular-nums">
+                        {Math.round(rec.baseMonthlyConsumptionKwh).toLocaleString()} kWh ← يُصمم على{' '}
+                        {Math.round(rec.monthlyConsumptionKwh).toLocaleString()} kWh/شهر
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    {SYSTEM_TYPE_META[calcState.systemType].desc}
+                )}
+
+                {/* STEP 2: Electrical Phase (1 Phase vs 3 Phase) */}
+                {wizardStep === 2 && (
+                  <div className="space-y-4 pt-1">
+                    <div className="space-y-1">
+                      <h3 className="text-base sm:text-lg font-black text-[#06294e] dark:text-white flex items-center gap-2">
+                        <Zap className="w-5 h-5 text-[#f37021] shrink-0" />
+                        <span>ما نوع التغذية الكهربائية الموجودة حالياً؟</span>
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                        تساعدنا هذه المعلومة في اختيار الانفرتر المتوافق مع ساعة الكهرباء لديك بدون تعديلات مكلفة.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {(
+                        [
+                          {
+                            id: '1p',
+                            title: 'فاز واحد (Single Phase)',
+                            sub: 'مناسب عادةً للمنازل والشقق والأحمال الخفيفة والمتوسطة (220V).',
+                            tag: '1 Phase',
+                          },
+                          {
+                            id: '3p',
+                            title: '3 فاز (Three Phase)',
+                            sub: 'مناسب للبيوت الكبيرة والفلل والمنشآت التجارية والمحركات (380V).',
+                            tag: '3 Phase',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = (calcState.phase || '3p') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onChangeCalcState((s) => ({ ...s, phase: opt.id }))}
+                            className={`min-h-[96px] p-4 rounded-2xl border text-right transition flex flex-col justify-between gap-2 ${
+                              active
+                                ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021] shadow-md'
+                                : 'bg-[#f8fafc] dark:bg-slate-950 text-slate-900 dark:text-slate-100 border-[#cbd5e1] dark:border-slate-800 hover:border-[#f37021]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 w-full">
+                              <span className="text-sm sm:text-base font-black">{opt.title}</span>
+                              <span
+                                className={`text-[11px] font-mono font-black px-2 py-0.5 rounded-md ${
+                                  active
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {opt.tag}
+                              </span>
+                            </div>
+                            <p
+                              className={`text-xs leading-relaxed ${
+                                active ? 'text-slate-200' : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {opt.sub}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 3: Night Consumption (Monthly ILS, Daily ILS, Monthly kWh, or Daily kWh) */}
+                {wizardStep === 3 && (
+                  <div className="space-y-4 pt-1">
+                    <div className="space-y-1">
+                      <h3 className="text-base sm:text-lg font-black text-[#06294e] dark:text-white flex items-center gap-2">
+                        <Moon className="w-5 h-5 text-[#f37021] shrink-0" />
+                        <span>من فاتورتك الحالية، كم تقريباً تستهلك ليلاً؟</span>
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                        أدخل القيمة بالطريقة الأسهل لك (بالشيكل شهرياً أو يومياً أو بالكيلوواط شهرياً أو يومياً)، وسنحسب البطاريات تلقائياً.
+                      </p>
+                    </div>
+
+                    {/* Input Mode Toggle */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {(
+                        [
+                          { id: 'bill_ils', label: 'شيكل شهرياً (₪)' },
+                          { id: 'daily_ils', label: 'شيكل يومياً (₪)' },
+                          { id: 'monthly_kwh', label: 'كيلوواط شهرياً' },
+                          { id: 'daily_kwh', label: 'كيلوواط يومياً' },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => handleSwitchNightMode(m.id)}
+                          className={`min-h-[48px] px-2 py-2 rounded-xl border text-xs font-bold transition ${
+                            nightMode === m.id
+                              ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]'
+                              : 'bg-[#f8fafc] dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-[#cbd5e1] dark:border-slate-800 hover:border-[#f37021]'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Quick Presets */}
+                    {nightMode === 'bill_ils' && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {nightBillPresets.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() =>
+                              onChangeCalcState((s) => ({
+                                ...s,
+                                nightInputMode: 'bill_ils',
+                                nightConsumptionValue: preset,
+                              }))
+                            }
+                            className={`min-h-[48px] py-2.5 rounded-xl border text-sm font-mono font-black tabular-nums transition ${
+                              Math.round(currentNightValue) === preset
+                                ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]'
+                                : 'bg-[#f8fafc] dark:bg-slate-950 text-[#06294e] dark:text-slate-200 border-[#cbd5e1] dark:border-slate-800 hover:border-[#f37021]'
+                            }`}
+                          >
+                            {preset.toLocaleString()} ₪
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {nightMode === 'daily_ils' && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {nightDailyIlsPresets.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() =>
+                              onChangeCalcState((s) => ({
+                                ...s,
+                                nightInputMode: 'daily_ils',
+                                nightConsumptionValue: preset,
+                              }))
+                            }
+                            className={`min-h-[48px] py-2.5 rounded-xl border text-sm font-mono font-black tabular-nums transition ${
+                              Math.round(currentNightValue) === preset
+                                ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]'
+                                : 'bg-[#f8fafc] dark:bg-slate-950 text-[#06294e] dark:text-slate-200 border-[#cbd5e1] dark:border-slate-800 hover:border-[#f37021]'
+                            }`}
+                          >
+                            {preset.toLocaleString()} ₪/يوم
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="bg-[#f8fafc] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 rounded-xl p-3.5 space-y-2">
+                      <label
+                        htmlFor="smart-night-input"
+                        className="block text-xs font-bold text-slate-700 dark:text-slate-200"
+                      >
+                        {nightMode === 'bill_ils'
+                          ? 'مقدار الاستهلاك الليلي من الفاتورة الشهرية (شيكل)'
+                          : nightMode === 'daily_ils'
+                            ? 'مقدار الاستهلاك الليلي اليومي (شيكل / ليلة)'
+                            : nightMode === 'monthly_kwh'
+                              ? 'الاستهلاك الليلي الشهري (kWh)'
+                              : 'معدل الاستهلاك الليلي اليومي (kWh / ليلة)'}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="smart-night-input"
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          step={nightMode === 'daily_kwh' || nightMode === 'daily_ils' ? '0.5' : '10'}
+                          value={currentNightValue}
+                          onChange={(e) =>
+                            onChangeCalcState((s) => ({
+                              ...s,
+                              nightConsumptionValue: Math.max(0, Number(e.target.value) || 0),
+                            }))
+                          }
+                          dir="ltr"
+                          className="min-w-0 flex-1 min-h-[50px] rounded-xl bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 px-3.5 py-2 text-lg font-mono font-black text-[#06294e] dark:text-white tabular-nums"
+                        />
+                        <span className="text-xs font-black text-slate-500 dark:text-slate-400 shrink-0">
+                          {nightMode === 'bill_ils'
+                            ? '₪ / شهر'
+                            : nightMode === 'daily_ils'
+                              ? '₪ / ليلة'
+                              : nightMode === 'monthly_kwh'
+                                ? 'kWh / شهر'
+                                : 'kWh / ليلة'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-700 dark:text-slate-300">
+                        توزيع استهلاكك المحسوب:
+                      </span>
+                      <span className="font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                        نهاراً {rec.daySharePercent}% · ليلاً {rec.nightSharePercent}% (تخزين ليلي{' '}
+                        {rec.expandedNightDailyKwh} kWh/ليلة)
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 4: Preferred System Type */}
+                {wizardStep === 4 && (
+                  <div className="space-y-4 pt-1">
+                    <div className="space-y-1">
+                      <h3 className="text-base sm:text-lg font-black text-[#06294e] dark:text-white flex items-center gap-2">
+                        <Cpu className="w-5 h-5 text-[#f37021] shrink-0" />
+                        <span>ما نوع النظام الذي تفضله؟</span>
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                        اختر الهدف الأساسي من المنظومة وسنعرض لك النتيجة الهندسية الكاملة مع التوفير المتوقع.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {(['ongrid', 'hybrid', 'offgrid'] as const).map((sysKey) => {
+                        const meta = SYSTEM_TYPE_META[sysKey];
+                        const active = calcState.systemType === sysKey;
+                        return (
+                          <button
+                            key={sysKey}
+                            type="button"
+                            onClick={() => onChangeCalcState((s) => ({ ...s, systemType: sysKey }))}
+                            className={`min-h-[112px] p-4 rounded-2xl border text-right transition flex flex-col justify-between gap-2 ${
+                              active
+                                ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021] shadow-md'
+                                : 'bg-[#f8fafc] dark:bg-slate-950 text-slate-900 dark:text-slate-100 border-[#cbd5e1] dark:border-slate-800 hover:border-[#f37021]'
+                            }`}
+                          >
+                            <div className="space-y-1">
+                              <div className="text-sm font-black">{meta.customerTitle}</div>
+                              <div
+                                className={`text-[11px] font-mono font-bold ${
+                                  active ? 'text-[#ffb07a] dark:text-white' : 'text-[#f37021]'
+                                }`}
+                              >
+                                {meta.shortAr}
+                              </div>
+                            </div>
+                            <p
+                              className={`text-xs leading-relaxed ${
+                                active ? 'text-slate-200' : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {meta.desc}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Stepper Navigation Buttons >= 52px */}
+                <div className="flex items-center justify-between gap-3 pt-3 border-t border-[#e1eaf3] dark:border-slate-800">
+                  <button
+                    type="button"
+                    disabled={wizardStep === 1}
+                    onClick={() => setWizardStep((s) => Math.max(1, s - 1) as 1 | 2 | 3 | 4)}
+                    className="min-h-[52px] px-4 sm:px-5 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 disabled:opacity-40 text-[#06294e] dark:text-slate-200 text-xs sm:text-sm font-bold flex items-center gap-2 transition"
+                  >
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                    <span>السابق</span>
+                  </button>
+
+                  {wizardStep < 4 ? (
+                    <button
+                      type="button"
+                      onClick={() => setWizardStep((s) => Math.min(4, s + 1) as 1 | 2 | 3 | 4)}
+                      className="min-h-[52px] flex-1 sm:flex-initial px-6 rounded-xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white text-sm font-black flex items-center justify-center gap-2 transition"
+                    >
+                      <span>التالي</span>
+                      <ArrowLeft className="w-4 h-4 shrink-0" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleFinishWizardToResults}
+                      className="min-h-[52px] flex-1 sm:flex-initial px-6 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-black flex items-center justify-center gap-2 transition shadow-sm"
+                    >
+                      <Sparkles className="w-4 h-4 shrink-0" />
+                      <span>احسب النتيجة الآن</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              /* 9-SECTION VISUAL ENGINEERING RESULTS DASHBOARD */
+              <div className="space-y-5">
+                {/* Top Quick Action Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('wizard')}
+                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 text-[#06294e] dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 hover:border-[#f37021] transition"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                      <span>تعديل الإجابات</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWizardStep(1);
+                        setViewMode('wizard');
+                      }}
+                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold flex items-center gap-1.5 hover:border-[#f37021] transition"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>حساب جديد</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyShareLink()}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 border border-[#cbd5e1] dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 hover:border-[#f37021] transition"
+                  >
+                    {copyToast ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="text-emerald-700 dark:text-emerald-300">تم نسخ رابط النتيجة</span>
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
+                        <span>مشاركة النتيجة كرابط</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* SECTION 1: Instant Summary Banner */}
+                <div className="bg-gradient-to-l from-[#06294e] to-[#0b396b] dark:from-slate-900 dark:to-slate-950 text-white rounded-2xl p-4 sm:p-5 border border-[#06294e]/30 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                      <h3 className="text-base sm:text-lg font-black">
+                        تم تحليل استهلاكك بنجاح
+                      </h3>
+                    </div>
+                    <span className="text-xs font-bold text-[#ffb07a]">
+                      {SYSTEM_TYPE_META[calcState.systemType].ar} · {rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs">
+                    <div className="bg-white/10 rounded-xl p-3">
+                      <div className="text-slate-300 text-[11px]">فاتورتك الحالية</div>
+                      <div className="text-base sm:text-lg font-mono font-black tabular-nums mt-0.5">
+                        {rec.monthlyBillIls.toLocaleString()} ₪
+                      </div>
+                    </div>
+                    <div className="bg-white/10 rounded-xl p-3">
+                      <div className="text-slate-300 text-[11px]">توفير الفاتورة</div>
+                      <div className="text-base sm:text-lg font-mono font-black text-emerald-300 tabular-nums mt-0.5">
+                        {billSavingsPercent}%
+                      </div>
+                    </div>
+                    <div className="bg-white/10 rounded-xl p-3">
+                      <div className="text-slate-300 text-[11px]">استهلاكك الحالي</div>
+                      <div className="text-sm sm:text-base font-mono font-black tabular-nums mt-0.5">
+                        {Math.round(rec.baseMonthlyConsumptionKwh).toLocaleString()} kWh
+                      </div>
+                    </div>
+                    <div className="bg-white/10 rounded-xl p-3">
+                      <div className="text-slate-300 text-[11px]">مع معامل التوسع +{rec.consumptionBufferPercent}%</div>
+                      <div className="text-sm sm:text-base font-mono font-black text-[#ffb07a] tabular-nums mt-0.5">
+                        {Math.round(rec.monthlyConsumptionKwh).toLocaleString()} kWh
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* SECTION 2: System Flow Diagram (Vertical on Mobile, Horizontal on Desktop) */}
+                <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
+                  <h4 className="text-xs sm:text-sm font-black text-[#06294e] dark:text-white">
+                    مخطط تدفق الطاقة في منظومتك المقترحة
+                  </h4>
+                  <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2">
+                    {/* Node 1: Solar Panels */}
+                    <div className="flex-1 bg-[#f8fafc] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 rounded-xl p-3 text-center space-y-1">
+                      <Sun className="w-5 h-5 text-[#f37021] mx-auto" />
+                      <div className="text-xs font-black text-[#06294e] dark:text-white">
+                        ألواح Jinko Solar {rec.selectedPanel.wattage}W
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                        {rec.panelsCount} لوح · {rec.actualKwp} kWp
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-center text-[#f37021] py-0.5">
+                      <ArrowDown className="w-4 h-4 md:hidden" />
+                      <ArrowLeft className="w-4 h-4 hidden md:block" />
+                    </div>
+
+                    {/* Node 2: Deye Inverter */}
+                    <div className="flex-1 bg-[#f8fafc] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 rounded-xl p-3 text-center space-y-1">
+                      <Cpu className="w-5 h-5 text-[#06294e] dark:text-sky-400 mx-auto" />
+                      <div className="text-xs font-black text-[#06294e] dark:text-white break-words">
+                        {calcResult.recommendedInverter}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                        {rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'} · {rec.panelsPerStringSummary}
+                      </div>
+                    </div>
+
+                    {rec.hvModulesCount > 0 && (
+                      <>
+                        <div className="flex items-center justify-center text-emerald-600 py-0.5">
+                          <ArrowDown className="w-4 h-4 md:hidden" />
+                          <ArrowLeft className="w-4 h-4 hidden md:block" />
+                        </div>
+
+                        {/* Node 3: HV Batteries + BMS + Cabinet */}
+                        <div className="flex-1 bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 rounded-xl p-3 text-center space-y-1">
+                          <BatteryCharging className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mx-auto" />
+                          <div className="text-xs font-black text-emerald-800 dark:text-emerald-200">
+                            تخزين HV ({rec.hvTotalKwh} kWh)
+                          </div>
+                          <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 tabular-nums">
+                            {rec.hvModulesCount}×5kWh · {rec.bmsCount} BMS · {rec.storageCabinetsCount} Cabinet
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    <div className="flex items-center justify-center text-[#06294e] dark:text-slate-300 py-0.5">
+                      <ArrowDown className="w-4 h-4 md:hidden" />
+                      <ArrowLeft className="w-4 h-4 hidden md:block" />
+                    </div>
+
+                    {/* Node 4: Home / Loads */}
+                    <div className="flex-1 bg-[#f8fafc] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 rounded-xl p-3 text-center space-y-1">
+                      <Home className="w-5 h-5 text-[#06294e] dark:text-[#ffb07a] mx-auto" />
+                      <div className="text-xs font-black text-[#06294e] dark:text-white">
+                        أحمالك اليومية والليلية
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                        تغطية {rec.energyCoveragePercent}% من الاستهلاك
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* SECTION 3: 4 Large KPI Cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                      الألواح الشمسية (Jinko {rec.selectedPanel.wattage}W)
+                    </div>
+                    <div className="text-2xl font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                      {rec.panelsCount} لوح
+                    </div>
+                    <div className="text-xs text-[#d95d14] dark:text-amber-300 font-bold">
+                      {rec.actualKwp} kWp · {rec.panelsPerStringSummary}
+                    </div>
+                  </div>
+
+                  <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                      الانفرتر المناسب
+                    </div>
+                    <div className="text-xl sm:text-2xl font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                      {rec.inverterCount > 1 ? `${rec.inverterCount} × ` : ''}
+                      {rec.selectedInverter.powerKw} kW Deye
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold break-words">
+                      {rec.selectedInverter.model}
+                    </div>
+                  </div>
+
+                  <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                      سعة تخزين البطاريات (HV)
+                    </div>
+                    <div className="text-2xl font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      {rec.hvTotalKwh > 0 ? `${rec.hvTotalKwh} kWh` : 'بدون بطاريات'}
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold">
+                      {rec.hvModulesCount > 0
+                        ? `${rec.hvModulesCount} بطاريات × 5 kWh`
+                        : 'ربط مباشر مع شبكة الكهرباء'}
+                    </div>
+                  </div>
+
+                  <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 space-y-1.5">
+                    <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                      التوفير الشهري المتوقع
+                    </div>
+                    <div className="text-2xl font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      {rec.expectedMonthlySavingsIls.toLocaleString()} ₪
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 font-bold tabular-nums">
+                      سنوياً ~{rec.expectedAnnualSavingsIls.toLocaleString()} ₪
+                    </div>
+                  </div>
+                </div>
+
+                {/* SECTIONS 4 & 5: Day/Night Consumption Donut + Before vs After Bill Comparison */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* SECTION 4: Consumption Distribution Donut Chart */}
+                  <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                    <h4 className="text-sm font-black text-[#06294e] dark:text-white">
+                      توزيع الاستهلاك: النهاري مقابل الليلي
+                    </h4>
+                    <div className="flex flex-col sm:flex-row items-center gap-5">
+                      <svg
+                        viewBox="0 0 120 120"
+                        className="w-32 h-32 shrink-0"
+                        aria-label="توزيع الاستهلاك النهاري والليلي"
+                      >
+                        <circle
+                          cx="60"
+                          cy="60"
+                          r={pieRadius}
+                          fill="transparent"
+                          stroke="#f37021"
+                          strokeWidth="18"
+                          strokeDasharray={`${dayArc} ${pieCircumference}`}
+                          transform="rotate(-90 60 60)"
+                        />
+                        <circle
+                          cx="60"
+                          cy="60"
+                          r={pieRadius}
+                          fill="transparent"
+                          stroke="#06294e"
+                          strokeWidth="18"
+                          strokeDasharray={`${nightArc} ${pieCircumference}`}
+                          strokeDashoffset={-dayArc}
+                          transform="rotate(-90 60 60)"
+                        />
+                        <text
+                          x="60"
+                          y="56"
+                          textAnchor="middle"
+                          className="fill-[#06294e] dark:fill-white text-[13px] font-black font-mono"
+                        >
+                          {rec.daySharePercent}%
+                        </text>
+                        <text
+                          x="60"
+                          y="72"
+                          textAnchor="middle"
+                          className="fill-slate-500 dark:fill-slate-400 text-[9px] font-bold"
+                        >
+                          نهاري
+                        </text>
+                      </svg>
+
+                      <div className="flex-1 w-full space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2 bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+                          <div className="flex items-center gap-2">
+                            <span className="w-3 h-3 rounded-sm bg-[#f37021] shrink-0" />
+                            <span className="font-bold text-slate-700 dark:text-slate-200">
+                              الاستهلاك النهاري ({rec.daySharePercent}%)
+                            </span>
+                          </div>
+                          <span className="font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                            {calcResult.dayKwh} kWh/يوم
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+                          <div className="flex items-center gap-2">
+                            <span className="w-3 h-3 rounded-sm bg-[#06294e] shrink-0" />
+                            <span className="font-bold text-slate-700 dark:text-slate-200">
+                              الاستهلاك الليلي ({rec.nightSharePercent}%)
+                            </span>
+                          </div>
+                          <span className="font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                            {rec.expandedNightDailyKwh} kWh/ليلة
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* SECTION 5: Before vs After Bill Comparison */}
+                  <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                    <h4 className="text-sm font-black text-[#06294e] dark:text-white">
+                      مقارنة فاتورة الكهرباء قبل وبعد النظام
+                    </h4>
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span className="text-slate-600 dark:text-slate-300">الفاتورة الحالية</span>
+                          <span className="font-mono font-black text-rose-600 dark:text-rose-400 tabular-nums">
+                            {rec.monthlyBillIls.toLocaleString()} ₪
+                          </span>
+                        </div>
+                        <div className="h-4 rounded-lg bg-rose-100 dark:bg-rose-950/50 overflow-hidden">
+                          <div className="h-full bg-rose-500 rounded-lg" style={{ width: '100%' }} />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span className="text-slate-600 dark:text-slate-300">الفاتورة المتوقعة بعد النظام</span>
+                          <span className="font-mono font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                            {rec.estimatedBillAfterSystemIls.toLocaleString()} ₪
+                          </span>
+                        </div>
+                        <div className="h-4 rounded-lg bg-emerald-100 dark:bg-emerald-950/50 overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 rounded-lg transition-all duration-500"
+                            style={{
+                              width: `${Math.max(
+                                4,
+                                Math.round(
+                                  (rec.estimatedBillAfterSystemIls / Math.max(1, rec.monthlyBillIls)) * 100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-center text-xs">
+                      <div className="bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">الحالية</div>
+                        <div className="font-mono font-black text-rose-700 dark:text-rose-300 tabular-nums">
+                          {rec.monthlyBillIls.toLocaleString()} ₪
+                        </div>
+                      </div>
+                      <div className="bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">بعد النظام</div>
+                        <div className="font-mono font-black text-[#06294e] dark:text-sky-300 tabular-nums">
+                          {rec.estimatedBillAfterSystemIls.toLocaleString()} ₪
+                        </div>
+                      </div>
+                      <div className="bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">التوفير الشهري</div>
+                        <div className="font-mono font-black text-emerald-700 dark:text-emerald-300 tabular-nums">
+                          {rec.expectedMonthlySavingsIls.toLocaleString()} ₪
+                        </div>
+                      </div>
+                      <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">التوفير السنوي</div>
+                        <div className="font-mono font-black text-[#d95d14] dark:text-amber-300 tabular-nums">
+                          {rec.expectedAnnualSavingsIls.toLocaleString()} ₪
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* SECTION 6: 5-Year Cumulative Financial Return Timeline */}
+                <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-sm font-black text-[#06294e] dark:text-white flex items-center gap-2">
+                      <TrendingUp className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>العائد المالي التراكمي من توفير الفواتير خلال 5 سنوات</span>
+                    </h4>
+                    <span className="text-xs font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                      إجمالي 5 سنوات: {maxFiveYearVal.toLocaleString()} ₪
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-2 sm:gap-4 items-end h-44 pt-4">
+                    {rec.fiveYearSavingsTimeline.map((pt) => {
+                      const heightPct = Math.max(18, Math.round((pt.cumulativeIls / maxFiveYearVal) * 100));
+                      return (
+                        <div key={pt.year} className="flex flex-col items-center justify-end h-full gap-1.5">
+                          <span className="text-[10px] sm:text-xs font-mono font-black text-[#06294e] dark:text-emerald-300 tabular-nums text-center">
+                            {pt.cumulativeIls >= 1000
+                              ? `${Math.round(pt.cumulativeIls / 1000)}k ₪`
+                              : `${pt.cumulativeIls} ₪`}
+                          </span>
+                          <div className="w-full max-w-[48px] bg-slate-100 dark:bg-slate-800 rounded-t-xl flex items-end justify-center h-28 overflow-hidden">
+                            <div
+                              className="w-full rounded-t-xl bg-gradient-to-t from-[#06294e] to-emerald-500 dark:from-[#f37021] dark:to-amber-400 transition-all duration-500"
+                              style={{ height: `${heightPct}%` }}
+                            />
+                          </div>
+                          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            السنة {pt.year}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* SECTIONS 7 & 8: Battery & Storage Breakdown + Large Circular Green Coverage Gauge */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  {/* SECTION 7: Battery & Storage Components (HV 5kWh + BMS + Cabinet) */}
+                  <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
+                    <h4 className="text-sm font-black text-[#06294e] dark:text-white flex items-center gap-2">
+                      <BatteryCharging className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>مكونات منظومة البطاريات والتخزين</span>
+                    </h4>
+
+                    {rec.hvModulesCount > 0 ? (
+                      <div className="space-y-2.5 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              بطاريات High Voltage (5 kWh)
+                            </div>
+                            <div className="text-lg font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              {rec.hvModulesCount} وحدات
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                              إجمالي السعة {rec.hvTotalKwh} kWh
+                            </div>
+                          </div>
+
+                          <div className="bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              وحدة التحكم BMS
+                            </div>
+                            <div className="text-lg font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                              {rec.bmsCount} وحدة BMS
+                            </div>
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                              إدارة وحماية جهد عالي
+                            </div>
+                          </div>
+
+                          <div className="bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              خزانة التخزين (Storage Cabinet)
+                            </div>
+                            <div className="text-lg font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                              {rec.storageCabinetsCount} خزانة
+                            </div>
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                              سعة الخزانة 13 بطارية (65 kWh)
+                            </div>
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed bg-emerald-50/60 dark:bg-emerald-500/10 rounded-xl p-3">
+                          تم تصميم سعة البطاريات بناءً على استهلاكك الليلي مضافاً إليه معامل النمو 25% (
+                          {rec.expandedNightDailyKwh} kWh/ليلة) لتعمل براحة تامة وتغذية مستقرة طوال الليل.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-600 dark:text-slate-300 space-y-2">
+                        <div className="font-bold text-[#06294e] dark:text-white">
+                          نظام ربط مباشر على الشبكة (بدون بطاريات)
+                        </div>
+                        <p className="leading-relaxed">
+                          اختيارك الحالي هو تخفيض فاتورة الكهرباء فقط (On-Grid)، ويمكنك تعديل الإجابة إلى "نظام هجين متكامل" إذا رغبت بإضافة بطاريات 5kWh High Voltage للتشغيل الليلي والطوارئ.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* SECTION 8: Large Circular Energy Coverage Gauge */}
+                  <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center text-center space-y-3">
+                    <div className="relative w-36 h-36 flex items-center justify-center">
+                      <svg viewBox="0 0 132 132" className="w-full h-full -rotate-90">
+                        <circle
+                          cx="66"
+                          cy="66"
+                          r={gaugeRadius}
+                          fill="transparent"
+                          stroke="currentColor"
+                          strokeWidth="12"
+                          className="text-slate-200 dark:text-slate-800"
+                        />
+                        <circle
+                          cx="66"
+                          cy="66"
+                          r={gaugeRadius}
+                          fill="transparent"
+                          stroke={gaugeStrokeColor}
+                          strokeWidth="12"
+                          strokeLinecap="round"
+                          strokeDasharray={gaugeCircumference}
+                          strokeDashoffset={gaugeDashOffset}
+                          className="transition-all duration-700"
+                        />
+                      </svg>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center">
+                        <span className="text-2xl font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                          {rec.energyCoveragePercent}%
+                        </span>
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                          تغطية استهلاكك
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-xs space-y-0.5">
+                      <div className="font-black text-[#06294e] dark:text-white tabular-nums">
+                        الإنتاج المتوقع: {rec.expectedMonthlyProductionKwh.toLocaleString()} kWh/شهر
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        معدل سنوي ~{rec.expectedAnnualProductionKwh.toLocaleString()} kWh ·{' '}
+                        {activeEnergySettings.production.peakSunHours} ساعات شمس فعالة
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* SECTION 9: Final Engineering Summary & Touch Action Buttons */}
+                <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+                  <div className="space-y-1">
+                    <h4 className="text-sm sm:text-base font-black text-[#06294e] dark:text-white">
+                      ملخص الحل الهندسي المقترح والإجراءات المباشرة
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      ألواح Jinko Solar {rec.selectedPanel.wattage}W ({rec.panelsCount} لوح · {rec.panelsPerStringSummary}) + انفرتر{' '}
+                      {calcResult.recommendedInverter}
+                      {rec.hvModulesCount > 0
+                        ? ` + ${rec.hvModulesCount} بطاريات HV (5kWh) + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة تخزين`
+                        : ''}
+                      {' '}مع القواطع والكوابل والهياكل والتركيب الكامل.
+                    </p>
+                  </div>
+
+                  {pdfMessage && (
+                    <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">
+                      {pdfMessage}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs sm:text-sm">
+                    <button
+                      type="button"
+                      onClick={() => openLeadAction('quote')}
+                      className="min-h-[52px] py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white font-black flex items-center justify-center gap-2 transition shadow-xs"
+                    >
+                      <ClipboardCheck className="w-4 h-4 shrink-0" />
+                      <span>طلب عرض سعر</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleSendViaWhatsApp}
+                      className="min-h-[52px] py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black flex items-center justify-center gap-2 transition"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>أرسل النتيجة إلى واتساب</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openLeadAction('site_visit')}
+                      className="min-h-[52px] py-3 px-4 rounded-xl bg-[#06294e] hover:bg-[#0b396b] text-white font-bold flex items-center justify-center gap-2 transition"
+                    >
+                      <Wrench className="w-4 h-4 shrink-0" />
+                      <span>طلب زيارة مهندس</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={pdfExporting}
+                      onClick={() => void handleExportPdf()}
+                      className="min-h-[52px] py-3 px-4 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#cbd5e1] dark:border-slate-700 text-[#06294e] dark:text-slate-100 font-bold flex items-center justify-center gap-2 transition disabled:opacity-60"
+                    >
+                      {pdfExporting ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      ) : (
+                        <Download className="w-4 h-4 shrink-0 text-[#06294e] dark:text-[#ff944d]" />
+                      )}
+                      <span>حفظ النتيجة PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleTransitionToConsultant}
+                      className="min-h-[52px] py-3 px-4 rounded-xl bg-gradient-to-l from-[#06294e] to-[#0f4c81] hover:from-[#0b396b] hover:to-[#135c9c] border border-[#06294e] text-white font-black flex items-center justify-center gap-2 transition shadow-sm"
+                    >
+                      <Bot className="w-4 h-4 shrink-0 text-[#ffb07a]" />
+                      <span>💡 اسأل مهندس الطاقة الذكي</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openLeadAction('email')}
+                      className="min-h-[52px] py-3 px-4 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#cbd5e1] dark:border-slate-700 text-[#06294e] dark:text-slate-100 font-bold flex items-center justify-center gap-2 transition"
+                    >
+                      <Mail className="w-4 h-4 shrink-0 text-[#f37021]" />
+                      <span>إرسال التقرير بالبريد</span>
+                    </button>
                   </div>
                 </div>
               </div>
-            </div>
-
-            {/* 6 Calculated Engineering & Financial KPI Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-              <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-semibold">
-                  <Sun className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                  <span>القدرة والألواح المطلوبة</span>
-                </div>
-                <div className="text-lg font-black text-[#06294e] dark:text-white font-mono tabular-nums">
-                  {calcResult.panelsCount} لوح ({calcResult.panelWatt}W)
-                </div>
-                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  إجمالي {calcResult.estimatedKw} kWp · {calcResult.panelRecommendation}
-                </div>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-semibold">
-                  <BatteryCharging className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                  <span>سعة البطاريات المقترحة</span>
-                </div>
-                <div className="text-lg font-black text-[#d95d14] dark:text-[#ff944d] font-mono tabular-nums">
-                  {calcResult.batteryKwh > 0 ? `${calcResult.batteryKwh} kWh` : 'بدون بطاريات'}
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  {calcResult.batteryKwh > 0
-                    ? `${calcResult.batteryCount} بطارية LiFePO4 · تشغيل ${calcResult.batteryRuntimeHours} ساعة`
-                    : 'ربط مباشر على الشبكة'}
-                </div>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-semibold">
-                  <Zap className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                  <span>الأحمال اليومية</span>
-                </div>
-                <div className="text-lg font-black text-[#06294e] dark:text-white font-mono tabular-nums">
-                  {calcResult.dailyKwh} kWh/day
-                </div>
-                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  نهار {calcResult.dayKwh} · ليل {calcResult.nightKwh} · {calcResult.monthlyKwh.toLocaleString()} kWh/mo
-                </div>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-semibold">
-                  <Cpu className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                  <span>قدرة الانفرتر المناسبة</span>
-                </div>
-                <div className="text-xs sm:text-sm font-black text-[#06294e] dark:text-white leading-snug">
-                  {calcResult.recommendedInverter}
-                </div>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-semibold">
-                  <TrendingUp className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>التوفير السنوي المتوقع</span>
-                </div>
-                <div className="text-lg font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
-                  ~{calcResult.annualSavingsIls.toLocaleString()} ₪
-                </div>
-                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  قرابة ${Math.round(calcResult.annualSavingsIls / 3.65).toLocaleString()} / سنة
-                </div>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 font-semibold">
-                  <Compass className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                  <span>فترة الاسترداد الاستثمارية</span>
-                </div>
-                <div className="text-lg font-black text-[#06294e] dark:text-white font-mono tabular-nums">
-                  ~{calcResult.paybackYears} سنوات
-                </div>
-                <div className="text-[11px] text-slate-500">عائد استثماري مرتفع</div>
-              </div>
-            </div>
-
-            <section className="rounded-2xl border border-[#f37021]/25 bg-gradient-to-l from-orange-50 to-sky-50 dark:from-slate-900 dark:to-slate-950 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-sm font-black text-[#06294e] dark:text-white">كيف وصلنا إلى هذه التقديرات؟</h4>
-                <span className="text-xs font-black text-[#d95d14] dark:text-[#ff944d]">إنتاج تقديري {calcResult.expectedDailyProductionKwh} kWh/day</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
-                <p className="rounded-xl bg-white/80 dark:bg-slate-950/70 p-3"><strong className="text-[#06294e] dark:text-white">المنظومة الشمسية:</strong> {calcResult.solarSizingReason}</p>
-                <p className="rounded-xl bg-white/80 dark:bg-slate-950/70 p-3"><strong className="text-[#06294e] dark:text-white">البطاريات:</strong> {calcResult.batteryReason}</p>
-                <p className="rounded-xl bg-white/80 dark:bg-slate-950/70 p-3 sm:col-span-2"><strong className="text-[#06294e] dark:text-white">الانفرتر:</strong> {calcResult.inverterReason} الاحتياطي المحدد {calcResult.backupHours} ساعة؛ استقلالية السعة المقترحة تقارب {calcResult.autonomyDays} يوم عند متوسط الحمل الليلي الحالي.</p>
-              </div>
-            </section>
-
-            {/* Seamless Transition CTA from Calculator to AI Consultant */}
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                onClick={handleTransitionToConsultant}
-                className="flex-1 py-3 px-4 rounded-xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition shadow-sm"
-              >
-                <Bot className="w-4 h-4 text-[#ffb07a] dark:text-white shrink-0" />
-                <span>استشر مهندس الطاقة الذكي بناءً على هذه النتائج</span>
-                <ArrowLeft className="w-4 h-4 shrink-0" />
-              </button>
-              <button
-                type="button"
-                onClick={() => openLeadAction('quote')}
-                className="py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition whitespace-nowrap"
-              >
-                <ClipboardCheck className="w-4 h-4 shrink-0" />
-                <span>✅ طلب عرض سعر لهذا النظام</span>
-              </button>
-            </div>
+            )}
           </div>
         )}
 
-        {/* TAB 2: AI ENERGY CONSULTANT */}
+        {/* TAB 2: AI ENERGY CONSULTANT (Text-Only Gemini Solar Engineer) */}
         {activeTab === 'consultant' && (
           <div className="space-y-4">
-            {/* Active Calculator Context Strip */}
             <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 text-[#06294e] dark:text-slate-200 font-bold">
+              <div className="flex items-center gap-2 text-[#06294e] dark:text-slate-200 font-bold min-w-0">
                 <Calculator className="w-4 h-4 text-[#f37021] shrink-0" />
-                <span className="tabular-nums">
-                  سياق الحاسبة المربوط: {calcResult.dailyKwh} kWh/يوم · {calcResult.estimatedKw} kWp ·{' '}
-                  {SYSTEM_TYPE_META[calcState.systemType].connectionAr}
+                <span className="tabular-nums break-words">
+                  ملخص الحاسبة المرسل للمهندس: {rec.actualKwp} kWp · {rec.panelsCount} لوح · {calcResult.recommendedInverter}
+                  {rec.hvModulesCount > 0 ? ` · ${rec.hvModulesCount} بطاريات HV` : ''} · تغطية {rec.energyCoveragePercent}%
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => onChangeTab('calculator')}
-                className="text-[#d95d14] dark:text-[#ff944d] font-bold hover:underline"
+                className="min-h-[40px] px-2.5 text-[#d95d14] dark:text-[#ff944d] font-bold hover:underline shrink-0"
               >
-                تعديل الأرقام بالحاسبة
+                العودة للحاسبة
               </button>
             </div>
 
             <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm sm:text-base font-black text-[#06294e] dark:text-white flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-[#f37021]" />
-                  <span>استشر مهندس الطاقة الذكي</span>
-                </h3>
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-[#06294e] dark:text-white flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#f37021] shrink-0" />
+                    <span>💡 اسأل مهندس الطاقة الذكي (شركة الروافد)</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    استشارة هندسية نصية ومجانية لشرح نتائج منظومتك والإجابة على أسئلة الطاقة الشمسية فقط (بدون أسعار أو مرفقات).
+                  </p>
+                </div>
                 <div className="flex items-center gap-1 bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-1 text-xs">
                   <Languages className="w-3.5 h-3.5 text-[#f37021] mx-1 shrink-0" />
                   {(
@@ -836,7 +2253,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => setLanguage(opt.id)}
-                      className={`px-2 py-1 rounded-lg font-bold transition ${
+                      className={`min-h-[36px] px-2.5 py-1 rounded-lg font-bold transition ${
                         language === opt.id
                           ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
                           : 'text-slate-600 dark:text-slate-300'
@@ -848,53 +2265,166 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 </div>
               </div>
 
-              {/* Quick Contextual Prompts */}
               <div className="flex flex-wrap gap-1.5">
                 {QUICK_PROMPTS.map((item) => (
                   <button
                     key={item.label}
                     type="button"
-                    disabled={loadingAi}
+                    disabled={loadingAi || cooldownRemainingSec > 0}
                     onClick={() => {
-                      onChangeQuestionText(item.question);
                       setLanguage(item.lang);
-                      void runConsultation(item.question, item.lang);
+                      void runConsultation(item.question, item.lang, 'chat');
                     }}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#f4f7fb] dark:bg-slate-950 hover:bg-[#e8eff7] dark:hover:bg-slate-800 border border-[#d5e0ec] dark:border-slate-800 text-[#06294e] dark:text-slate-200 text-[11px] font-bold transition"
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#f4f7fb] dark:bg-slate-950 hover:bg-[#e8eff7] dark:hover:bg-slate-800 disabled:opacity-50 border border-[#d5e0ec] dark:border-slate-800 text-[#06294e] dark:text-slate-200 text-xs font-bold transition"
                   >
                     {item.label}
                   </button>
                 ))}
               </div>
 
+              {/* Conversation Thread */}
+              {chatMessages.length > 0 && (
+                <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
+                  {chatMessages.map((msg) =>
+                    msg.role === 'user' ? (
+                      <div key={msg.id} className="flex justify-start">
+                        <div className="max-w-[90%] rounded-2xl rounded-tr-sm bg-[#06294e] text-white px-4 py-2.5 text-xs sm:text-sm leading-relaxed shadow-xs">
+                          <div className="text-[10px] font-bold text-[#ffb07a] mb-0.5">سؤالك</div>
+                          <div>{msg.text}</div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        key={msg.id}
+                        dir={msg.result?.language === 'en' ? 'ltr' : 'rtl'}
+                        className="rounded-2xl border border-[#d5e0ec] dark:border-slate-800 bg-[#f8fafc] dark:bg-slate-950 p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e1eaf3] dark:border-slate-800 pb-2">
+                          <span className="text-xs font-black text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>مهندس الطاقة الشمسية — الروافد</span>
+                          </span>
+                          {msg.result?.providerLabel && (
+                            <span className="text-[11px] font-bold text-[#d95d14] dark:text-[#ff944d]">
+                              {msg.result.providerLabel}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed">
+                          {msg.text}
+                        </p>
+                        {msg.result?.sections && msg.result.sections.length > 0 && (
+                          <div className="space-y-2.5">
+                            {msg.result.sections.map((sec, idx) => (
+                              <div
+                                key={`${msg.id}-sec-${idx}`}
+                                className="rounded-xl bg-white dark:bg-slate-900 border border-[#e1eaf3] dark:border-slate-800 p-3 space-y-1.5"
+                              >
+                                <h4 className="text-xs sm:text-sm font-black text-[#06294e] dark:text-[#ff944d]">
+                                  {sec.title}
+                                </h4>
+                                <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                                  {sec.bullets.map((b, bIdx) => (
+                                    <li key={bIdx} className="flex items-start gap-2">
+                                      <span className="text-[#f37021] font-black shrink-0">•</span>
+                                      <span className="break-words">{b}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
+
+              {/* Legacy / Restored single result preview if opened before chatMessages populated */}
+              {chatMessages.length === 0 && consultationResult && (
+                <div
+                  dir={consultationResult.language === 'en' ? 'ltr' : 'rtl'}
+                  className="bg-[#f8fafc] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e1eaf3] dark:border-slate-800 pb-2">
+                    <div className="flex items-center gap-2 text-sm font-black text-[#06294e] dark:text-white">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>نتيجة الاستشارة الهندسية الذكية</span>
+                    </div>
+                    <span className="text-[11px] font-bold text-[#d95d14] dark:text-[#ff944d]">
+                      {consultationResult.providerLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed">
+                    {consultationResult.summary}
+                  </p>
+                  <div className="space-y-2.5">
+                    {consultationResult.sections.map((sec, idx) => (
+                      <div
+                        key={`${sec.title}-${idx}`}
+                        className="rounded-xl bg-white dark:bg-slate-900 border border-[#e1eaf3] dark:border-slate-800 p-3 space-y-1.5"
+                      >
+                        <h4 className="text-xs sm:text-sm font-black text-[#06294e] dark:text-[#ff944d]">
+                          {sec.title}
+                        </h4>
+                        <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                          {sec.bullets.map((b, bIdx) => (
+                            <li key={bIdx} className="flex items-start gap-2">
+                              <span className="text-[#f37021] font-black shrink-0">•</span>
+                              <span className="break-words">{b}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void runConsultation();
+                  void runConsultation(undefined, undefined, 'chat');
                 }}
-                className="space-y-3"
+                className="space-y-2.5"
               >
-                <textarea
-                  rows={3}
-                  value={questionText}
-                  onChange={(e) => onChangeQuestionText(e.target.value)}
-                  placeholder="اسأل مباشرة: ما النظام المناسب لي؟ ما الانفرتر المناسب لمشروع 50 كيلوواط؟ ما البطارية المناسبة لهذا الاستهلاك؟"
-                  className="w-full rounded-2xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
-                />
+                <div className="relative">
+                  <textarea
+                    rows={3}
+                    maxLength={500}
+                    value={questionText}
+                    onChange={(e) => onChangeQuestionText(e.target.value.slice(0, 500))}
+                    placeholder="اكتب سؤالك الهندسي هنا (مثل: كيف تعمل بطاريات الجهد العالي ليلاً؟ أو ما أفضل توزيع للأحمال؟)..."
+                    className="w-full rounded-2xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 px-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
+                  />
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1 pt-1">
+                    <span>خدمة استشارة نصية فقط لحماية الخصوصية</span>
+                    <span className="font-mono tabular-nums" dir="ltr">
+                      {questionText.length} / 500
+                    </span>
+                  </div>
+                </div>
+
                 <button
                   type="submit"
-                  disabled={loadingAi}
-                  className="w-full py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
+                  disabled={loadingAi || cooldownRemainingSec > 0}
+                  className="w-full min-h-[52px] py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white text-sm font-black flex items-center justify-center gap-2 transition"
                 >
                   {loadingAi ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>جاري تحليل السؤال مع بيانات الحاسبة والمخزون...</span>
+                      <span>جاري إعداد التوضيح الهندسي عبر Gemini...</span>
+                    </>
+                  ) : cooldownRemainingSec > 0 ? (
+                    <>
+                      <Loader2 className="w-4 h-4" />
+                      <span>يرجى الانتظار ({cooldownRemainingSec} ث) قبل السؤال التالي</span>
                     </>
                   ) : (
                     <>
                       <Send className="w-4 h-4" />
-                      <span>الحصول على الاستشارة الذكية</span>
+                      <span>إرسال السؤال لمهندس الطاقة الذكي</span>
                     </>
                   )}
                 </button>
@@ -907,134 +2437,30 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 </div>
               )}
             </div>
-
-            {consultationResult && (
-              <div
-                dir={consultationResult.language === 'en' ? 'ltr' : 'rtl'}
-                className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e1eaf3] dark:border-slate-800 pb-3">
-                  <div className="flex items-center gap-2 text-sm font-black text-[#06294e] dark:text-white">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>
-                      {consultationResult.language === 'en'
-                        ? 'Engineering Recommendation'
-                        : 'نتيجة الاستشارة الهندسية الذكية'}
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-bold text-[#d95d14] dark:text-[#ff944d]">
-                    {consultationResult.providerLabel}
-                  </span>
-                </div>
-
-                {consultationResult.aiNotice && (
-                  <div className="text-[11px] text-slate-600 dark:text-slate-400 bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl px-3 py-2">
-                    {consultationResult.aiNotice}
-                  </div>
-                )}
-
-                <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed bg-[#f4f7fb] dark:bg-slate-950 rounded-xl p-3.5 border border-[#e1eaf3] dark:border-slate-800">
-                  {consultationResult.summary}
-                </p>
-
-                <div className="space-y-3">
-                  {consultationResult.sections.map((sec, idx) => (
-                    <div
-                      key={`${sec.title}-${idx}`}
-                      className="rounded-xl border border-[#e1eaf3] dark:border-slate-800 p-3.5 space-y-2"
-                    >
-                      <h4 className="text-xs sm:text-sm font-black text-[#06294e] dark:text-[#ff944d]">
-                        {sec.title}
-                      </h4>
-                      <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                        {sec.bullets.map((b, bIdx) => (
-                          <li key={bIdx} className="flex items-start gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#f37021] mt-1.5 shrink-0" />
-                            <span>{b}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-
-                {consultationResult.matchedItems.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs font-black text-[#06294e] dark:text-white">
-                      <span>معدات وخدمات مطابقة من قاعدة بيانات الروافد</span>
-                      {onJumpToCatalog && (
-                        <button
-                          type="button"
-                          onClick={onJumpToCatalog}
-                          className="text-[#f37021] hover:underline"
-                        >
-                          تصفح الكتالوج
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {consultationResult.matchedItems.map((item) => (
-                        <div
-                          key={`${item.kind}-${item.id}`}
-                          className="rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 p-3 space-y-1"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="font-bold text-[#d95d14] dark:text-[#ff944d]">
-                              {item.kind === 'product'
-                                ? 'منتج بالمستودع'
-                                : item.kind === 'system'
-                                  ? 'باقة معتمدة'
-                                  : item.kind === 'service'
-                                    ? 'خدمة هندسية'
-                                    : item.kind === 'project'
-                                      ? 'مشروع منفّذ'
-                                      : 'مرجع فني'}
-                            </span>
-                            {item.badge && (
-                              <span className="font-mono font-bold text-[#06294e] dark:text-slate-300">
-                                {item.badge}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs font-bold text-slate-900 dark:text-white">
-                            {item.title}
-                          </div>
-                          {item.subtitle && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                              {item.subtitle}
-                            </p>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
 
-        {/* TAB 3: LEAD CONVERSION FORM (AUTO-FILLED SMART QUOTE / CONSULTATION / EMAIL) */}
+        {/* TAB 3: LEAD CONVERSION & QUOTATION SUMMARY */}
         {activeTab === 'lead' && (
           <div className="space-y-4">
             <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm sm:text-base font-black text-[#06294e] dark:text-white">
-                  تحويل النتائج إلى طلب رسمي أو استشارة هندسية
+                  طلب عرض السعر الرسمي أو زيارة مهندس
                 </h3>
-                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                <div className="flex flex-wrap gap-1.5 text-xs">
                   {(
                     [
                       { id: 'quote', label: 'طلب عرض سعر' },
-                      { id: 'site_visit', label: 'استشارة / زيارة ميدانية' },
-                      { id: 'email', label: 'إرسال بالبريد الإلكتروني' },
+                      { id: 'site_visit', label: 'طلب زيارة مهندس' },
+                      { id: 'email', label: 'إرسال بالبريد' },
                     ] as const
                   ).map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => setLeadMode(m.id)}
-                      className={`px-2.5 py-1.5 rounded-lg font-bold transition ${
+                      className={`min-h-[42px] px-3 py-1.5 rounded-xl font-bold transition ${
                         leadMode === m.id
                           ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
                           : 'bg-[#f4f7fb] dark:bg-slate-950 text-slate-700 dark:text-slate-300 border border-[#d5e0ec] dark:border-slate-800'
@@ -1046,22 +2472,61 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 </div>
               </div>
 
-              {/* Pre-filled Auto Specs Summary */}
-              <div className="bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-3 space-y-1 text-xs">
+              {/* Technical BOM preview without selling prices */}
+              <div className="bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-3.5 space-y-2 text-xs">
                 <div className="font-bold text-[#06294e] dark:text-[#ff944d]">
-                  المواصفات المرفقة تلقائياً مع طلبك:
+                  ملخص المواصفات المرفقة تلقائياً مع طلبك:
                 </div>
-                {buildCombinedSummaryLines().map((line, idx) => (
-                  <div key={idx} className="text-slate-600 dark:text-slate-300 text-[11px]">
-                    • {line}
+                <div className="space-y-1.5 text-[11px] sm:text-xs text-slate-700 dark:text-slate-300">
+                  <div className="flex justify-between gap-2">
+                    <span className="break-words">
+                      • ألواح Jinko Solar ({rec.selectedPanel.wattage}W) — {rec.panelsPerStringSummary}
+                    </span>
+                    <span className="font-mono font-bold shrink-0">{rec.panelsCount} لوح</span>
                   </div>
-                ))}
+                  <div className="flex justify-between gap-2">
+                    <span className="break-words">
+                      • {calcResult.recommendedInverter} ({rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'})
+                    </span>
+                    <span className="font-mono font-bold shrink-0">{rec.inverterCount} وحدة</span>
+                  </div>
+                  {rec.hvModulesCount > 0 && (
+                    <div className="flex justify-between gap-2">
+                      <span className="break-words">
+                        • بطاريات High Voltage (5 kWh) + {rec.bmsCount} BMS + {rec.storageCabinetsCount} خزانة تخزين
+                      </span>
+                      <span className="font-mono font-bold shrink-0">{rec.hvTotalKwh} kWh</span>
+                    </div>
+                  )}
+                  {rec.accessoriesList.map((acc, idx) => (
+                    <div key={idx} className="flex justify-between gap-2 text-slate-500 dark:text-slate-400">
+                      <span className="break-words">• {acc.name}</span>
+                      <span className="font-mono shrink-0">
+                        {acc.qty} {acc.unit}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <div className="pt-2 border-t border-[#d5e0ec] dark:border-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                  يتم تزويدك بالتسعيرة الرسمية المفصّلة مباشرة من القسم الهندسي فور مراجعة الطلب.
+                </div>
               </div>
 
-              <form onSubmit={handleSubmitLead} className="space-y-3 text-xs">
+              {onCreateQuotationDraft && (
+                <button
+                  type="button"
+                  onClick={handleCreateQuotationAction}
+                  className="w-full min-h-[52px] py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
+                >
+                  <ClipboardCheck className="w-4 h-4 shrink-0" />
+                  <span>فتح كمسودة عقد / عرض سعر في إدارة العقود</span>
+                </button>
+              )}
+
+              <form onSubmit={handleSubmitLead} className="space-y-3 text-xs sm:text-sm">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label htmlFor="smart-lead-name" className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="smart-lead-name" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       الاسم الكامل *
                     </label>
                     <input
@@ -1071,40 +2536,42 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                       value={leadName}
                       onChange={(e) => setLeadName(e.target.value)}
                       placeholder="الاسم الثلاثي"
-                      className="w-full rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white"
+                      className="w-full min-h-[48px] rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label htmlFor="smart-lead-phone" className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="smart-lead-phone" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       رقم الهاتف / واتساب *
                     </label>
                     <input
                       id="smart-lead-phone"
                       type="tel"
+                      inputMode="tel"
                       required
                       dir="ltr"
                       value={leadPhone}
                       onChange={(e) => setLeadPhone(e.target.value)}
                       placeholder="059xxxxxxx"
-                      className="w-full rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white font-mono"
+                      className="w-full min-h-[48px] rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white font-mono"
                     />
                   </div>
                   <div>
-                    <label htmlFor="smart-lead-email" className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="smart-lead-email" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       البريد الإلكتروني (اختياري)
                     </label>
                     <input
                       id="smart-lead-email"
                       type="email"
+                      inputMode="email"
                       dir="ltr"
                       value={leadEmail}
                       onChange={(e) => setLeadEmail(e.target.value)}
                       placeholder="name@example.com"
-                      className="w-full rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white font-mono"
+                      className="w-full min-h-[48px] rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white font-mono"
                     />
                   </div>
                   <div>
-                    <label htmlFor="smart-lead-city" className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    <label htmlFor="smart-lead-city" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       المدينة / الموقع
                     </label>
                     <input
@@ -1113,22 +2580,22 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                       value={leadCity}
                       onChange={(e) => setLeadCity(e.target.value)}
                       placeholder="الخليل، دورا، السموع..."
-                      className="w-full rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white"
+                      className="w-full min-h-[48px] rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <span className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    نوع المشروع
+                  <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    تصنيف المشروع
                   </span>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {(['سكني', 'تجاري', 'صناعي', 'زراعي'] as const).map((pt) => (
                       <button
                         key={pt}
                         type="button"
                         onClick={() => setLeadProjectType(pt)}
-                        className={`py-2 rounded-xl font-bold border transition ${
+                        className={`min-h-[44px] py-2 rounded-xl text-xs font-bold border transition ${
                           leadProjectType === pt
                             ? 'bg-[#06294e] text-white border-[#06294e] dark:bg-[#f37021] dark:border-[#f37021]'
                             : 'bg-[#f4f7fb] dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-[#d5e0ec] dark:border-slate-800'
@@ -1141,7 +2608,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor="smart-lead-notes" className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  <label htmlFor="smart-lead-notes" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                     ملاحظات إضافية (اختياري)
                   </label>
                   <textarea
@@ -1149,7 +2616,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                     rows={2}
                     value={leadNotes}
                     onChange={(e) => setLeadNotes(e.target.value)}
-                    placeholder="تفاصيل إضافية عن السطح أو مواعيد المعاينة المفضلة..."
+                    placeholder="تفاصيل عن السطح أو مواعيد الزيارة المفضلة..."
                     className="w-full rounded-xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 px-3 py-2 text-slate-900 dark:text-white"
                   />
                 </div>
@@ -1170,15 +2637,15 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 <button
                   type="submit"
                   disabled={leadSubmitting}
-                  className="w-full py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition"
+                  className="w-full min-h-[52px] py-3 px-4 rounded-xl bg-[#f37021] hover:bg-[#d95d14] disabled:opacity-60 text-white text-sm font-black flex items-center justify-center gap-2 transition"
                 >
                   {leadSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>
                     {leadMode === 'quote'
-                      ? 'إرسال طلب عرض السعر الرسمي'
+                      ? 'تأكيد طلب عرض السعر الرسمي'
                       : leadMode === 'site_visit'
-                        ? 'تأكيد طلب الاستشارة / الزيارة الميدانية'
-                        : 'إرسال النتائج إلى الفريق بالبريد الإلكتروني'}
+                        ? 'تأكيد طلب زيارة المهندس'
+                        : 'إرسال التقرير بالبريد'}
                   </span>
                 </button>
               </form>
@@ -1186,23 +2653,13 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Smart Summary Card + Matched Warehouse Products & Company Services + 5 Direct Actions */}
-        <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e1eaf3] dark:border-slate-800 pb-3">
-            <div className="text-xs sm:text-sm font-black text-[#06294e] dark:text-white">
-              ملخص توصية مركز الطاقة الذكي والمعدات المرتبطة
-            </div>
-            <span className="text-[11px] font-mono font-bold text-[#f37021] tabular-nums">
-              {calcResult.estimatedKw} kWp · وفر ~{calcResult.annualSavingsIls.toLocaleString()} ₪/سنة
-            </span>
-          </div>
-
-          {/* Matched Warehouse Products & Related Services */}
+        {/* Warehouse Match & Services Strip */}
+        <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div className="bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-3 space-y-2">
               <div className="font-bold text-[#06294e] dark:text-white flex items-center gap-1.5">
-                <Package className="w-3.5 h-3.5 text-[#f37021]" />
-                <span>منتجات مقترحة من المستودع ({SYSTEM_TYPE_META[calcState.systemType].connectionAr})</span>
+                <Package className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
+                <span>تجهيزات مقترحة من المستودع ({SYSTEM_TYPE_META[calcState.systemType].connectionAr})</span>
               </div>
               {matchedCatalogPreview.length > 0 ? (
                 <ul className="space-y-1.5 text-[11px] text-slate-700 dark:text-slate-300">
@@ -1216,96 +2673,40 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                   ))}
                 </ul>
               ) : (
-                <div className="text-[11px] text-slate-500">تشكيلة Deye و Jinko متوفرة بالطلب.</div>
+                <div className="text-[11px] text-slate-500">تشكيلة Deye و Jinko متوفرة للتنفيذ الفوري.</div>
               )}
             </div>
 
             <div className="bg-[#f4f7fb] dark:bg-slate-950 border border-[#d5e0ec] dark:border-slate-800 rounded-xl p-3 space-y-2">
               <div className="font-bold text-[#06294e] dark:text-white flex items-center gap-1.5">
-                <Wrench className="w-3.5 h-3.5 text-[#f37021]" />
-                <span>خدمات الروافد ذات الصلة</span>
+                <Wrench className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
+                <span>الضمان وخدمات التنفيذ الميداني</span>
               </div>
               {relatedServices.length > 0 ? (
                 <ul className="space-y-1.5 text-[11px] text-slate-700 dark:text-slate-300">
                   {relatedServices.map((svc) => (
-                    <li key={svc.id}>
+                    <li key={svc.id} className="break-words">
                       <strong className="text-[#06294e] dark:text-slate-100">{svc.title}</strong>
-                      <span className="text-slate-500 dark:text-slate-400"> — {svc.tag}</span>
+                      <span className="text-slate-500 dark:text-slate-400"> · {svc.tag}</span>
                     </li>
                   ))}
                 </ul>
               ) : (
-                <div className="text-[11px] text-slate-500">تصميم وتوريد وتركيب وكفالة صيانة شاملة.</div>
+                <div className="text-[11px] text-slate-500">تصميم هندسي وتوريد وتركيب وكفالة صيانة شاملة.</div>
               )}
             </div>
-          </div>
-
-          {pdfMessage && (
-            <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">
-              {pdfMessage}
-            </div>
-          )}
-
-          {/* 5 Requested Action Buttons */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] sm:text-xs">
-            <button
-              type="button"
-              onClick={() => openLeadAction('quote')}
-              className="py-2.5 px-3 rounded-xl bg-[#f37021] hover:bg-[#d95d14] text-white font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-            >
-              <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>طلب عرض سعر</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openLeadAction('site_visit')}
-              className="py-2.5 px-3 rounded-xl bg-[#06294e] hover:bg-[#0b396b] text-white font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-            >
-              <Wrench className="w-3.5 h-3.5 shrink-0" />
-              <span>طلب استشارة هندسية</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleSendViaWhatsApp}
-              className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-            >
-              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>إرسال عبر واتساب</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openLeadAction('email')}
-              className="py-2.5 px-3 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#cbd5e1] dark:border-slate-700 text-[#06294e] dark:text-slate-100 font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-            >
-              <Mail className="w-3.5 h-3.5 shrink-0 text-[#f37021]" />
-              <span>إرسال للبريد</span>
-            </button>
-            <button
-              type="button"
-              disabled={pdfExporting}
-              onClick={() => void handleExportPdf()}
-              className="col-span-2 sm:col-span-1 py-2.5 px-3 rounded-xl bg-[#f4f7fb] dark:bg-slate-800 hover:bg-[#e8eff7] dark:hover:bg-slate-700 border border-[#cbd5e1] dark:border-slate-700 text-[#06294e] dark:text-slate-100 font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap disabled:opacity-60"
-            >
-              {pdfExporting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Download className="w-3.5 h-3.5 shrink-0 text-[#06294e] dark:text-[#ff944d]" />
-              )}
-              <span>حفظ PDF</span>
-            </button>
           </div>
         </div>
 
-        {/* Mandatory Advisory Disclaimer */}
         <div className="rounded-2xl bg-amber-50/90 dark:bg-amber-500/10 border border-amber-300/80 dark:border-amber-500/30 px-4 py-3 flex items-start gap-2 text-[11px] text-amber-950 dark:text-amber-200 leading-relaxed">
           <ShieldAlert className="w-4 h-4 text-[#d95d14] dark:text-amber-400 shrink-0 mt-0.5" />
           <p className="font-semibold">
-            الاستشارات والحسابات المقدمة هي مؤشرات أولية إرشادية؛ التصميم النهائي والاعتماد الهندسي والتسعير الرسمي يتم بعد المعاينة الفنية من مهندسي الشركة.
+            يتم إعداد عرض السعر الرسمي والمطابقة الميدانية للأسطح واللوحة الكهربائية عبر مهندسي شركة الروافد فور إرسال الطلب أو التواصل عبر واتساب.
           </p>
         </div>
       </div>
 
-      {/* Hidden Printable RTL A4 Report for Crisp Arabic PDF Generation */}
+      {/* Hidden Printable RTL A4 Report (No equipment selling prices) */}
       <div
         ref={pdfReportRef}
         aria-hidden="true"
@@ -1338,7 +2739,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 {snapshot.company.companyNameAr || COMPANY_INFO.nameAr}
               </h1>
               <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#d95d14', fontWeight: 700 }}>
-                تقرير مركز الطاقة الذكي — الحساب الهندسي والمالي الأولي
+                تقرير مركز الطاقة الذكي — التوصية الهندسية ومؤشرات التوفير
               </p>
             </div>
             <RawafidLogo
@@ -1359,74 +2760,47 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
             }}
           >
             <h2 style={{ margin: '0 0 10px', fontSize: '15px', color: '#06294e' }}>
-              1. نتائج الحاسبة الهندسية والجدوى الاقتصادية
+              1. ملخص الاستهلاك والمواصفات الهندسية المقترحة
             </h2>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
               <tbody>
                 <tr>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>نوع المنظومة:</td>
-                  <td style={{ padding: '6px' }}>{SYSTEM_TYPE_META[calcState.systemType].ar}</td>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>الاستهلاك اليومي:</td>
-                  <td style={{ padding: '6px' }}>{calcResult.dailyKwh} kWh/يوم</td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>الفاتورة الحالية ← المصمم (+{rec.consumptionBufferPercent}%):</td>
+                  <td style={{ padding: '6px' }}>{rec.monthlyBillIls} ₪ ← {rec.adjustedMonthlyBillIls} ₪ ({rec.kwhPrice} ₪/kWh)</td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>التغذية الكهربائية:</td>
+                  <td style={{ padding: '6px' }}>{rec.phaseResolved === '3p' ? '3 فاز (3P)' : 'فاز واحد (1P)'}</td>
                 </tr>
                 <tr>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>الاستهلاك النهاري / الليلي:</td>
-                  <td style={{ padding: '6px' }}>{calcResult.dayKwh} / {calcResult.nightKwh} kWh/day</td>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>الاحتياطي / الاستقلالية:</td>
-                  <td style={{ padding: '6px' }}>{calcResult.backupHours} ساعة / {calcResult.autonomyDays} يوم</td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>الاستهلاك التصميمي:</td>
+                  <td style={{ padding: '6px' }}>{Math.round(rec.monthlyConsumptionKwh)} kWh/شهر (ليلي: {rec.expandedNightDailyKwh} kWh/ليلة)</td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>نوع النظام وقدرته:</td>
+                  <td style={{ padding: '6px' }}>{SYSTEM_TYPE_META[calcState.systemType].ar} · {rec.actualKwp} kWp</td>
                 </tr>
                 <tr>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>عدد الألواح:</td>
-                  <td style={{ padding: '6px' }}>
-                    {calcResult.panelsCount} لوح ({calcResult.panelWatt}W) = {calcResult.estimatedKw} kWp
-                  </td>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>سعة البطاريات:</td>
-                  <td style={{ padding: '6px' }}>
-                    {calcResult.batteryKwh > 0 ? `${calcResult.batteryKwh} kWh LiFePO4` : 'بدون بطاريات'}
-                  </td>
-                </tr>
-                <tr>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>الألواح والسلاسل:</td>
+                  <td style={{ padding: '6px' }}>{rec.panelsCount} لوح Jinko Solar ({rec.selectedPanel.wattage}W) — {rec.panelsPerStringSummary}</td>
                   <td style={{ padding: '6px', fontWeight: 700 }}>الانفرتر المقترح:</td>
                   <td style={{ padding: '6px' }}>{calcResult.recommendedInverter}</td>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>التوفير السنوي وفترة الاسترداد:</td>
+                </tr>
+                <tr>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>التخزين والبطاريات (HV):</td>
                   <td style={{ padding: '6px' }}>
-                    ~{calcResult.annualSavingsIls.toLocaleString()} ₪/سنة ({calcResult.paybackYears} سنوات)
+                    {rec.hvModulesCount > 0
+                      ? `${rec.hvModulesCount} بطارية × 5 kWh (${rec.hvTotalKwh} kWh) + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة`
+                      : 'بدون بطاريات (ربط على الشبكة)'}
                   </td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>الإنتاج والتغطية:</td>
+                  <td style={{ padding: '6px' }}>{rec.expectedMonthlyProductionKwh.toLocaleString()} kWh/شهر ({rec.energyCoveragePercent}%)</td>
+                </tr>
+                <tr>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>التوفير الشهري / السنوي:</td>
+                  <td style={{ padding: '6px' }}>{rec.expectedMonthlySavingsIls.toLocaleString()} ₪/شهر · {rec.expectedAnnualSavingsIls.toLocaleString()} ₪/سنة</td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>توفير 5 سنوات التراكمي:</td>
+                  <td style={{ padding: '6px' }}>{(rec.fiveYearSavingsTimeline[4]?.cumulativeIls || 0).toLocaleString()} ₪</td>
                 </tr>
               </tbody>
             </table>
-            <p style={{ margin: '12px 0 0', fontSize: '11px', lineHeight: 1.7 }}><strong>مبررات التقدير:</strong> {calcResult.solarSizingReason} {calcResult.batteryReason} {calcResult.inverterReason} الإنتاج اليومي المتوقع {calcResult.expectedDailyProductionKwh} kWh.</p>
           </div>
-
-          {consultationResult && (
-            <div
-              style={{
-                border: '1px solid #cbd5e1',
-                borderRadius: '10px',
-                padding: '14px',
-                marginBottom: '16px',
-              }}
-            >
-              <h2 style={{ margin: '0 0 8px', fontSize: '15px', color: '#06294e' }}>
-                2. توصية مهندس الطاقة الذكي
-              </h2>
-              <p style={{ margin: '0 0 10px', fontSize: '12px', lineHeight: 1.7 }}>
-                {consultationResult.summary}
-              </p>
-              {consultationResult.sections.map((sec, idx) => (
-                <div key={idx} style={{ marginBottom: '8px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#d95d14' }}>
-                    {sec.title}
-                  </div>
-                  <ul style={{ margin: '4px 0', paddingRight: '18px', fontSize: '11px', lineHeight: 1.6 }}>
-                    {sec.bullets.map((b, bIdx) => (
-                      <li key={bIdx}>{b}</li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          )}
 
           <div
             style={{
@@ -1440,9 +2814,6 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
             <div>
               للاعتماد الرسمي والمعاينة الهندسية: {snapshot.company.locationAr || COMPANY_INFO.locationAr} · واتساب:{' '}
               {snapshot.siteConfig?.whatsappNumber || '0599973304'}
-            </div>
-            <div style={{ marginTop: '4px' }}>
-              ملاحظة: هذه الأرقام تقديرية أولية وفق متوسط الإشعاع الشمسي في فلسطين وتُعتمد نهائياً بعد الكشف الميداني.
             </div>
           </div>
         </div>
@@ -1489,7 +2860,6 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
   const [minimized, setMinimized] = useState(false);
   const [launcherVisible, setLauncherVisible] = useState(true);
 
-  // Hide while scrolling down, restore on upward movement or shortly after scroll settles.
   useEffect(() => {
     let previousY = window.scrollY;
     let pauseTimer: number | undefined;
@@ -1536,7 +2906,6 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
 
   return (
     <>
-      {/* Always-Visible Floating Action Button across all pages */}
       {!isOpen && (
         <div
           className={`no-print fixed ${positionClass} z-40 flex items-center gap-1.5 transition-[opacity,transform] duration-300 ease-out motion-reduce:transition-none ${
@@ -1552,10 +2921,10 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
               }}
               aria-label="فتح مركز الطاقة الذكي"
               title="مركز الطاقة الذكي"
-              className="smart-energy-launcher h-11 px-3 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] text-white shadow-2xl shadow-[#06294e]/35 flex items-center justify-center gap-1.5 border border-white/20 transition"
+              className="smart-energy-launcher h-12 px-3.5 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] text-white shadow-2xl shadow-[#06294e]/35 flex items-center justify-center gap-1.5 border border-white/20 transition"
             >
               <Zap className="w-4 h-4 text-[#ffb07a] dark:text-white shrink-0" />
-              <span className="text-xs font-black whitespace-nowrap">⚡ احسب واستشر</span>
+              <span className="text-xs font-black whitespace-nowrap">احسب واستشر</span>
             </button>
           ) : (
             <div className="group flex items-center gap-1.5">
@@ -1563,15 +2932,14 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
                 type="button"
                 onClick={onOpen}
                 aria-label="مركز الطاقة الذكي"
-                className="smart-energy-launcher px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white shadow-2xl shadow-[#06294e]/30 flex items-center gap-2 sm:gap-2.5 border border-white/20 transition max-w-[76vw] sm:max-w-none hover:-translate-y-0.5 hover:shadow-[#f37021]/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f37021]"
+                className="smart-energy-launcher min-h-[48px] px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-[#06294e] hover:bg-[#0b396b] dark:bg-[#f37021] dark:hover:bg-[#d95d14] text-white shadow-2xl shadow-[#06294e]/30 flex items-center gap-2 sm:gap-2.5 border border-white/20 transition max-w-[74vw] sm:max-w-none hover:-translate-y-0.5 hover:shadow-[#f37021]/30"
               >
                 <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-[#f37021] dark:bg-[#06294e] flex items-center justify-center shrink-0 shadow-inner">
                   <Zap className="w-4 h-4 text-white fill-white/20" />
                 </span>
                 <div className="text-right leading-tight">
-                  <div className="text-xs sm:text-sm font-black whitespace-nowrap flex items-center gap-1">
-                    <span aria-hidden="true">⚡</span>
-                    <span>احسب واستشر</span>
+                  <div className="text-xs sm:text-sm font-black whitespace-nowrap">
+                    احسب واستشر
                   </div>
                   <div className="flex items-center gap-1 text-[10px] text-slate-200 whitespace-nowrap">
                     <Bot className="w-3 h-3 text-[#ffb07a] shrink-0" />
@@ -1585,7 +2953,7 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
                 onClick={() => setMinimized(true)}
                 aria-label="تصغير زر مركز الطاقة الذكي"
                 title="تصغير"
-                className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-white/95 dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white shadow-lg flex items-center justify-center transition"
+                className="h-9 w-9 rounded-xl bg-white/95 dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white shadow-lg flex items-center justify-center transition"
               >
                 <Minimize2 className="w-3.5 h-3.5" />
               </button>
@@ -1594,7 +2962,6 @@ export const SmartEnergyCenter: React.FC<SmartEnergyCenterProps> = ({
         </div>
       )}
 
-      {/* Side Panel / Smart Popup Modal */}
       {isOpen && (
         <div
           className={`no-print fixed inset-0 z-50 bg-[#06294e]/60 dark:bg-slate-950/75 backdrop-blur-sm flex items-stretch ${

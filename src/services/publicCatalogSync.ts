@@ -18,11 +18,13 @@ import {
 } from '../mockData';
 import {
   AppSettings,
+  EnergySettings,
   Product,
   Project,
   PublicCertificationConfig,
   PublicCompanyInfo,
   PublicCustomSectionConfig,
+  PublicEnergySettingsSnapshot,
   PublicFaqConfig,
   PublicHeroSlideConfig,
   PublicInquiryPayload,
@@ -38,6 +40,12 @@ import {
   PublicValueConfig,
   SolarSystemPackage,
 } from '../types';
+import {
+  buildPublicEnergySettings,
+  DEFAULT_ENERGY_SETTINGS,
+  loadLocalEnergySettings,
+  normalizeEnergySettings,
+} from './energySettingsService';
 import { DEFAULT_APP_SETTINGS } from '../utils/settings';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
 import { isSvgFallbackImage, sanitizeImageUrl } from '../utils/imageCompress';
@@ -1050,6 +1058,7 @@ export function buildPublicShowcaseSnapshot(params: {
   products: Product[];
   solarSystems: SolarSystemPackage[];
   projects: Project[];
+  energySettings?: EnergySettings | PublicEnergySettingsSnapshot;
 }): PublicShowcaseSnapshot {
   const workspaceId = params.workspaceId || DEFAULT_PUBLIC_WORKSPACE_ID;
   const company = sanitizeCompanyForPublic(params.settings);
@@ -1077,10 +1086,15 @@ export function buildPublicShowcaseSnapshot(params: {
     .slice(0, 150)
     .map((p) => sanitizeProductForPublic(p, true, outOfStockSet));
 
+  const publicEnergySettings = buildPublicEnergySettings(
+    normalizeEnergySettings((params.energySettings as Partial<EnergySettings>) || loadLocalEnergySettings())
+  );
+
   let snapshot: PublicShowcaseSnapshot = {
     workspaceId,
     company,
     siteConfig,
+    energySettings: publicEnergySettings,
     products: publicProducts,
     solarSystems,
     projects: sanitizedProjects,
@@ -1114,6 +1128,7 @@ export function getDefaultPublicShowcaseSnapshot(): PublicShowcaseSnapshot {
     products: initialProducts,
     solarSystems: initialSolarSystems,
     projects: [],
+    energySettings: DEFAULT_ENERGY_SETTINGS,
   });
 }
 
@@ -1144,6 +1159,7 @@ export async function publishPublicShowcase(
       workspaceId: String(snapshot.workspaceId || DEFAULT_PUBLIC_WORKSPACE_ID).slice(0, 80),
       company: snapshot.company,
       ...(snapshot.siteConfig ? { siteConfig: snapshot.siteConfig } : {}),
+      ...(snapshot.energySettings ? { energySettings: snapshot.energySettings } : {}),
       products: snapshot.products.slice(0, 150),
       solarSystems: snapshot.solarSystems.slice(0, 45),
       projects: snapshot.projects.slice(0, 24),
@@ -1336,10 +1352,15 @@ export function subscribePublicShowcase(
       }),
     };
 
+    const normalizedEnergy = buildPublicEnergySettings(
+      normalizeEnergySettings((raw.energySettings as Partial<EnergySettings>) || DEFAULT_ENERGY_SETTINGS)
+    );
+
     return {
       workspaceId: String(raw.workspaceId || workspaceId),
       company: cleanCompany,
       siteConfig: safeSiteConfig,
+      energySettings: normalizedEnergy,
       products: sanitizedProducts,
       solarSystems: mergedSystems,
       projects: sanitizedProjects,

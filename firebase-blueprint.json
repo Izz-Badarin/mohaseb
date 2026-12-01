@@ -59,6 +59,7 @@
         "products": { "type": "array" },
         "solarSystems": { "type": "array" },
         "projects": { "type": "array" },
+        "energySettings": { "type": "object" },
         "publishedAt": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -171,6 +172,67 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "createdAt", "updatedAt"]
+    },
+    "EnergySettings": {
+      "title": "EnergySettings",
+      "description": "Smart Energy Center tariffs, panel wattage, inverter/battery models, production metrics, profit rules, and engineering coefficients",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "defaultKwhPrice": { "type": "number" },
+        "defaultPanelWattage": { "type": "number" },
+        "panelModels": { "type": "array" },
+        "inverterModels": { "type": "array" },
+        "batteryModels": { "type": "array" },
+        "production": { "type": "object" },
+        "profitRules": { "type": "object" },
+        "coefficients": { "type": "object" },
+        "updatedAtIso": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "defaultKwhPrice", "defaultPanelWattage", "createdAt", "updatedAt"]
+    },
+    "AiUsageLog": {
+      "title": "AiUsageLog",
+      "description": "Audit log tracking Smart Energy Center AI requests, quota enforcement, character count, and outcomes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "timestampIso": { "type": "string" },
+        "userLabel": { "type": "string" },
+        "requestCount": { "type": "number" },
+        "charCount": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["success", "rate_limited", "cooldown", "domain_blocked", "validation_rejected", "fallback", "error"]
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["gemini-free-tier", "local-knowledge-engine", "openai-compatible-free", "guard"]
+        },
+        "mode": { "type": "string", "enum": ["explain", "chat"] },
+        "systemType": { "type": "string" },
+        "errorReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "timestampIso",
+        "userLabel",
+        "requestCount",
+        "charCount",
+        "status",
+        "provider",
+        "mode",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -281,6 +343,14 @@
     "/erp_wizard_templates/{docId}": {
       "schema": { "$ref": "#/entities/ErpFinancialRecord" },
       "description": "Contract wizard templates"
+    },
+    "/EnergySettings/{docId}": {
+      "schema": { "$ref": "#/entities/EnergySettings" },
+      "description": "Smart Energy Center configuration database (tariffs, panels, inverters, HV/LV batteries, production, margins)"
+    },
+    "/ai_usage_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AiUsageLog" },
+      "description": "AI Usage Logs for Smart Energy Consultant (rate limits, char counts, status, and timestamps)"
     }
   }
 }

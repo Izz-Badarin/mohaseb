@@ -1,11 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { BackupRestoreScope, ErpBackupSnapshot, OfficialCurrencyCode } from '../types';
+import { BackupRestoreScope, EnergySettings, ErpBackupSnapshot, OfficialCurrencyCode } from '../types';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
 import { CURRENCY_META } from '../utils/settings';
 import { THEME_OPTIONS } from './Navbar';
 import { RawafidLogo, OFFICIAL_LOGO_PATH } from './RawafidLogo';
 import { DEFAULT_PUBLIC_OFFICES } from '../services/publicCatalogSync';
+import { EnergySettingsPanel } from './EnergySettingsPanel';
+import { DEFAULT_ENERGY_SETTINGS } from '../services/energySettingsService';
 import {
   Settings,
   Building2,
@@ -69,6 +71,8 @@ interface SettingsViewProps {
     snapshot: Record<string, any>,
     options?: { mode?: 'merge' | 'replace'; scope?: BackupRestoreScope }
   ) => Promise<void>;
+  energySettings?: EnergySettings;
+  onSaveEnergySettings?: (next: EnergySettings) => Promise<void> | void;
 }
 
 const RESTORE_SCOPE_LABELS: Record<BackupRestoreScope, string> = {
@@ -89,6 +93,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onResetOperationalData,
   backupSnapshot,
   onRestoreBackupSnapshot,
+  energySettings,
+  onSaveEnergySettings,
 }) => {
   const { settings, updateSettings, resetSettings } = useAppSettings();
   const { profile, logout } = useAuth();
@@ -1176,6 +1182,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
           </div>
+        </div>
+
+        {/* 4.5. Smart Energy Center Configuration (EnergySettings) */}
+        <div className="lg:col-span-2">
+          <EnergySettingsPanel
+            energySettings={energySettings || DEFAULT_ENERGY_SETTINGS}
+            onSaveEnergySettings={onSaveEnergySettings || (() => {})}
+            canEdit={
+              profile?.role === 'super_admin' ||
+              profile?.role === 'admin' ||
+              Boolean(onSaveEnergySettings)
+            }
+          />
         </div>
 
         {/* 5. Environment & Session Status */}

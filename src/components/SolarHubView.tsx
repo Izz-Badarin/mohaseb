@@ -1,13 +1,31 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
-import { Product, ProductConnectionType, Project, SolarSystemPackage } from '../types';
+import {
+  EnergySettings,
+  Product,
+  ProductConnectionType,
+  Project,
+  QuotationContractDraft,
+  SolarSystemPackage,
+} from '../types';
 import { SolarSystemsView } from './SolarSystemsView';
 import { CalculatorView } from './CalculatorView';
-import { Sun, Calculator, Layers, Search, Package } from 'lucide-react';
+import {
+  SmartEnergyWorkspace,
+  DEFAULT_SMART_CALC_STATE,
+  SmartCalculatorState,
+  SmartCenterPanelTab,
+} from './public/SmartEnergyCenter';
+import { EnergyConsultantResponse } from '../utils/solarKnowledgeEngine';
+import { EnergySettingsPanel } from './EnergySettingsPanel';
+import { Sun, Calculator, Layers, Search, Package, Sparkles, Sliders, Wrench } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
+import { buildPublicShowcaseSnapshot } from '../services/publicCatalogSync';
+import { DEFAULT_ENERGY_SETTINGS } from '../services/energySettingsService';
+import { buildWhatsAppUrl } from '../utils/whatsapp';
 
-export type SolarSubTab = 'systems' | 'calculator' | 'classified-products';
+export type SolarSubTab = 'systems' | 'calculator' | 'classified-products' | 'energy-settings';
 
 interface SolarHubViewProps {
   systems: SolarSystemPackage[];
@@ -18,6 +36,10 @@ interface SolarHubViewProps {
   onAddProject: (proj: Project) => void;
   initialSubTab?: SolarSubTab;
   navNonce?: number;
+  energySettings?: EnergySettings;
+  onSaveEnergySettings?: (next: EnergySettings) => Promise<void> | void;
+  onCreateQuotationDraft?: (draft: QuotationContractDraft) => void;
+  canManageEnergySettings?: boolean;
 }
 
 const CONNECTION_FILTERS: Array<{ id: 'all' | ProductConnectionType; label: string; desc: string }> = [
@@ -38,15 +60,43 @@ export const SolarHubView: React.FC<SolarHubViewProps> = ({
   onAddProject,
   initialSubTab = 'systems',
   navNonce = 0,
+  energySettings,
+  onSaveEnergySettings,
+  onCreateQuotationDraft,
+  canManageEnergySettings = false,
 }) => {
-  const { formatMoney } = useAppSettings();
+  const { settings, formatMoney } = useAppSettings();
   const [subTab, setSubTab] = useState<SolarSubTab>(initialSubTab);
+  const [calcMode, setCalcMode] = useState<'advisory' | 'technical'>('advisory');
   const [connectionFilter, setConnectionFilter] = useState<'all' | ProductConnectionType>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Smart Energy Center internal workspace state
+  const activeEnergySettings = energySettings || DEFAULT_ENERGY_SETTINGS;
+  const [calcState, setCalcState] = useState<SmartCalculatorState>(() => ({
+    ...DEFAULT_SMART_CALC_STATE,
+    kwhPrice: activeEnergySettings.defaultKwhPrice,
+  }));
+  const [centerTab, setCenterTab] = useState<SmartCenterPanelTab>('calculator');
+  const [consultationResult, setConsultationResult] = useState<EnergyConsultantResponse | null>(null);
+  const [questionText, setQuestionText] = useState('');
 
   useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab, navNonce]);
+
+  const showcaseSnapshot = useMemo(
+    () =>
+      buildPublicShowcaseSnapshot({
+        workspaceId: 'default',
+        settings,
+        products,
+        solarSystems: systems,
+        projects: [],
+        energySettings: activeEnergySettings,
+      }),
+    [settings, products, systems, activeEnergySettings]
+  );
 
   const connectionCounts = useMemo(() => {
     const counts: Record<'all' | ProductConnectionType, number> = {
@@ -76,6 +126,16 @@ export const SolarHubView: React.FC<SolarHubViewProps> = ({
       );
     });
   }, [products, connectionFilter, searchQuery]);
+
+  const handleSendCenterWhatsApp = (messageBody: string) => {
+    const phone = settings.managers?.[0]?.phone || '0594345464';
+    const url = buildWhatsAppUrl(phone, messageBody);
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.click();
+  };
 
   return (
     <div className="space-y-5">
@@ -131,9 +191,29 @@ export const SolarHubView: React.FC<SolarHubViewProps> = ({
               className="absolute inset-0 rounded-xl bg-amber-500 shadow-md"
             />
           )}
-          <Calculator className="relative z-10 w-4 h-4" />
-          <span className="relative z-10">الحاسبة الهندسية الذكية</span>
+          <Sparkles className="relative z-10 w-4 h-4" />
+          <span className="relative z-10">مركز الطاقة الذكي والحاسبة</span>
         </button>
+        {canManageEnergySettings && onSaveEnergySettings && (
+          <button
+            type="button"
+            onClick={() => setSubTab('energy-settings')}
+            style={subTab === 'energy-settings' ? { color: 'var(--t-on-accent)' } : undefined}
+            className={`relative px-4 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-2 whitespace-nowrap ${
+              subTab === 'energy-settings' ? '' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            {subTab === 'energy-settings' && (
+              <motion.span
+                layoutId="solar-subtab-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                className="absolute inset-0 rounded-xl bg-amber-500 shadow-md"
+              />
+            )}
+            <Sliders className="relative z-10 w-4 h-4" />
+            <span className="relative z-10">إعدادات الطاقة والمعدات</span>
+          </button>
+        )}
       </div>
 
       {subTab === 'systems' ? (
@@ -271,8 +351,76 @@ export const SolarHubView: React.FC<SolarHubViewProps> = ({
             })}
           </div>
         </div>
+      ) : subTab === 'energy-settings' && canManageEnergySettings && onSaveEnergySettings ? (
+        <EnergySettingsPanel
+          energySettings={activeEnergySettings}
+          onSaveEnergySettings={onSaveEnergySettings}
+        />
       ) : (
-        <CalculatorView products={products} onAddProject={onAddProject} />
+        <div className="space-y-4">
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 rounded-2xl p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCalcMode('advisory')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+                  calcMode === 'advisory'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'bg-slate-950 text-slate-300 border border-slate-800 hover:border-slate-600'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" />
+                المستشار الذكي (من فاتورة الكهرباء إلى عرض السعر)
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalcMode('technical')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+                  calcMode === 'technical'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'bg-slate-950 text-slate-300 border border-slate-800 hover:border-slate-600'
+                }`}
+              >
+                <Wrench className="w-4 h-4" />
+                الحاسبة الفنية للكوابل وهبوط الجهد (BOM)
+              </button>
+            </div>
+            {canManageEnergySettings && onSaveEnergySettings && (
+              <button
+                type="button"
+                onClick={() => setSubTab('energy-settings')}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                تعديل التسعيرة ومعدات الحساب ({activeEnergySettings.defaultKwhPrice} ₪/kWh • {activeEnergySettings.defaultPanelWattage}W)
+              </button>
+            )}
+          </div>
+
+          {calcMode === 'advisory' ? (
+            <div className="rounded-3xl overflow-hidden border border-slate-800 shadow-2xl">
+              <SmartEnergyWorkspace
+                snapshot={showcaseSnapshot}
+                calcState={calcState}
+                onChangeCalcState={setCalcState}
+                activeTab={centerTab}
+                onChangeTab={setCenterTab}
+                consultationResult={consultationResult}
+                onChangeConsultationResult={setConsultationResult}
+                questionText={questionText}
+                onChangeQuestionText={setQuestionText}
+                onSendWhatsApp={handleSendCenterWhatsApp}
+                variant="inline"
+                sectionTitle="مركز الطاقة الذكي — التحويل الاستشاري من فاتورة الكهرباء إلى عرض السعر"
+                sectionSubtitle={`حساب استرشادي حي مرتبط بإعدادات الإدارة (${activeEnergySettings.defaultKwhPrice} ₪/kWh • لوح ${activeEnergySettings.defaultPanelWattage}W)`}
+                energySettingsOverride={activeEnergySettings}
+                onCreateQuotationDraft={onCreateQuotationDraft}
+              />
+            </div>
+          ) : (
+            <CalculatorView products={products} onAddProject={onAddProject} />
+          )}
+        </div>
       )}
     </div>
   );

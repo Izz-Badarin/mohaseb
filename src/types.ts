@@ -377,6 +377,140 @@ export interface ContractEquipmentSupplier {
   days: number;
 }
 
+export type BatteryVoltageClass = 'HV' | 'LV';
+export type SmartSiteType = 'home' | 'farm' | 'factory' | 'company' | 'commercial' | 'water_well';
+export type SmartSystemArchitecture = 'On-Grid' | 'Hybrid' | 'Off-Grid';
+
+export interface EnergyPanelModel {
+  id: string;
+  brand: string;
+  model: string;
+  wattage: number;
+  voc?: number;
+  vmp?: number;
+  purchasePrice: number;
+  sellingPrice: number;
+  warrantyYears?: number;
+  isDefault?: boolean;
+}
+
+export interface EnergyInverterModel {
+  id: string;
+  brand: string;
+  model: string;
+  powerKw: number;
+  systemSupport: SmartSystemArchitecture | 'All';
+  batteryVoltageClass: BatteryVoltageClass | 'None' | 'Any';
+  phase: '1p' | '3p';
+  mpptCount: number;
+  maxPanelsPerString: number;
+  purchasePrice: number;
+  sellingPrice: number;
+  warrantyYears?: number;
+}
+
+export interface EnergyBatteryModel {
+  id: string;
+  manufacturer: string;
+  model: string;
+  voltageClass: BatteryVoltageClass;
+  capacityKwh: number;
+  voltageV: number;
+  purchasePrice: number;
+  sellingPrice: number;
+  warrantyYears?: number;
+}
+
+export interface EnergyProductionConfig {
+  peakSunHours: number;
+  performanceRatio: number;
+  monthlyDays: number;
+  annualDays: number;
+  annualProductionPerKw: number;
+}
+
+export interface EnergyProfitRules {
+  targetMarginPercent: number;
+  accessoriesPerPanelCost: number;
+  mountingPerKwCost: number;
+  laborPerKwCost: number;
+  hvCombinerBmsCost: number;
+  lvProtectionCost: number;
+}
+
+export interface EnergyCalculationCoefficients {
+  designOversizeFactor: number;
+  dodPercent: number;
+  batteryEfficiency: number;
+  defaultBackupHours: number;
+  nightLoadRatioBySite: Record<SmartSiteType, number>;
+  panelsPerStringMin: number;
+  panelsPerStringMax: number;
+  hvThresholdKw: number;
+  annualTariffEscalationPercent: number;
+}
+
+export interface EnergySettings {
+  id: string;
+  workspaceId: string;
+  defaultKwhPrice: number;
+  defaultPanelWattage: number;
+  panelModels: EnergyPanelModel[];
+  inverterModels: EnergyInverterModel[];
+  batteryModels: EnergyBatteryModel[];
+  production: EnergyProductionConfig;
+  profitRules: EnergyProfitRules;
+  coefficients: EnergyCalculationCoefficients;
+  updatedAtIso?: string;
+  updatedBy?: string;
+}
+
+export interface PublicEnergyPanelModel {
+  id: string;
+  brand: string;
+  model: string;
+  wattage: number;
+  sellingPrice: number;
+  warrantyYears?: number;
+  isDefault?: boolean;
+}
+
+export interface PublicEnergyInverterModel {
+  id: string;
+  brand: string;
+  model: string;
+  powerKw: number;
+  systemSupport: SmartSystemArchitecture | 'All';
+  batteryVoltageClass: BatteryVoltageClass | 'None' | 'Any';
+  phase: '1p' | '3p';
+  mpptCount: number;
+  maxPanelsPerString: number;
+  sellingPrice: number;
+  warrantyYears?: number;
+}
+
+export interface PublicEnergyBatteryModel {
+  id: string;
+  manufacturer: string;
+  model: string;
+  voltageClass: BatteryVoltageClass;
+  capacityKwh: number;
+  voltageV: number;
+  sellingPrice: number;
+  warrantyYears?: number;
+}
+
+export interface PublicEnergySettingsSnapshot {
+  defaultKwhPrice: number;
+  defaultPanelWattage: number;
+  panelModels: PublicEnergyPanelModel[];
+  inverterModels: PublicEnergyInverterModel[];
+  batteryModels: PublicEnergyBatteryModel[];
+  production: EnergyProductionConfig;
+  profitRules: EnergyProfitRules;
+  coefficients: EnergyCalculationCoefficients;
+}
+
 export interface ContractEquipmentItem {
   id: string;
   category: string;
@@ -384,6 +518,7 @@ export interface ContractEquipmentItem {
   warranty: string;
   power: number;
   powerType: PowerType;
+  voltageClass?: BatteryVoltageClass;
   linkedProductId?: string;
   suppliers: ContractEquipmentSupplier[];
 }
@@ -471,6 +606,7 @@ export interface ContractState {
   clientNeedsSummary?: string;
   selectedItems: ContractSelectedItem[];
   powerType?: ContractPowerSourceType;
+  voltageClass?: BatteryVoltageClass;
   batteryWarrantyEndDate?: string;
   contractStatus?: ContractLifecycleStatus;
   archivedAt?: string;
@@ -497,6 +633,7 @@ export interface ContractWizardTemplate {
   siteType: 'residential' | 'commercial' | 'industrial' | 'agricultural';
   targetKw: number;
   phaseType: '1p' | '3p';
+  voltageClass?: BatteryVoltageClass;
   batteryOption: 'none' | '16kwh' | '32kwh' | '48kwh';
   includeWind: boolean;
   includeProtectionAndMounting: boolean;
@@ -572,6 +709,11 @@ export interface QuotationContractDraft {
   projectName: string;
   totalAmountIls: number;
   items: QuotationItem[];
+  voltageClass?: BatteryVoltageClass;
+  systemType?: SmartSystemArchitecture;
+  stringConfig?: string;
+  accessoriesSummary?: string[];
+  notes?: string;
   nonce: number;
 }
 
@@ -915,6 +1057,7 @@ export interface PublicShowcaseSnapshot {
   workspaceId: string;
   company: PublicCompanyInfo;
   siteConfig?: PublicSiteConfig;
+  energySettings?: PublicEnergySettingsSnapshot;
   products: PublicProductItem[];
   solarSystems: PublicSolarSystemItem[];
   projects: PublicProjectShowcaseItem[];
@@ -929,3 +1072,27 @@ export interface PublicInquiryPayload {
   notes?: string;
   itemsSummary: string[];
 }
+
+export type AiUsageStatus =
+  | 'success'
+  | 'rate_limited'
+  | 'cooldown'
+  | 'domain_blocked'
+  | 'validation_rejected'
+  | 'fallback'
+  | 'error';
+
+export interface AiUsageLog {
+  id: string;
+  workspaceId: string;
+  timestampIso: string;
+  userLabel: string;
+  requestCount: number;
+  charCount: number;
+  status: AiUsageStatus;
+  provider: 'gemini-free-tier' | 'local-knowledge-engine' | 'openai-compatible-free' | 'guard';
+  mode: 'explain' | 'chat';
+  systemType?: string;
+  errorReason?: string;
+}
+

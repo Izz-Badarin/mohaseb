@@ -169,13 +169,14 @@ service cloud.firestore {
     function isValidPublicShowcase(d) {
       return d.keys().hasAll(['workspaceId', 'company', 'products', 'publishedAt', 'updatedAt'])
         && d.keys().hasOnly([
-          'workspaceId', 'company', 'siteConfig', 'products', 'solarSystems',
+          'workspaceId', 'company', 'siteConfig', 'energySettings', 'products', 'solarSystems',
           'projects', 'publishedAt', 'updatedAt'
         ])
         && isNonEmptyStr(d.workspaceId, 80)
         && d.company is map
         && d.products is list
         && d.products.size() <= 200
+        && (!('energySettings' in d) || d.energySettings is map)
         && (!('solarSystems' in d) || (d.solarSystems is list && d.solarSystems.size() <= 60))
         && (!('projects' in d) || (d.projects is list && d.projects.size() <= 30))
         && isNonEmptyStr(d.publishedAt, 64);
@@ -387,7 +388,7 @@ service cloud.firestore {
       return d.keys().hasAll(['id', 'workspaceId', 'category', 'name', 'createdAt', 'updatedAt'])
         && d.keys().hasOnly([
           'id', 'workspaceId', 'category', 'name', 'warranty', 'power', 'powerType',
-          'linkedProductId', 'suppliers', 'updatedBy', 'createdAt', 'updatedAt'
+          'voltageClass', 'linkedProductId', 'suppliers', 'updatedBy', 'createdAt', 'updatedAt'
         ])
         && isNonEmptyStr(d.name, 200);
     }
@@ -437,7 +438,7 @@ service cloud.firestore {
       return d.keys().hasAll(['id', 'workspaceId', 'name', 'contractType', 'createdAt', 'updatedAt'])
         && d.keys().hasOnly([
           'id', 'workspaceId', 'name', 'description', 'createdAtIso', 'isBuiltIn',
-          'contractType', 'siteType', 'targetKw', 'phaseType', 'batteryOption',
+          'contractType', 'siteType', 'targetKw', 'phaseType', 'voltageClass', 'batteryOption',
           'includeWind', 'includeProtectionAndMounting', 'mountingSurface', 'priorityNeed',
           'currency', 'taxMode', 'downPaymentPercent', 'clientCashPercent',
           'targetMarginPercent', 'cableDistanceMeters', 'installmentsCount', 'executionDays',
@@ -445,6 +446,50 @@ service cloud.firestore {
           'customTerms', 'selectedItems', 'updatedBy', 'createdAt', 'updatedAt'
         ])
         && isNonEmptyStr(d.name, 160);
+    }
+
+    function isValidEnergySettings(d) {
+      return d.keys().hasAll([
+          'id', 'workspaceId', 'defaultKwhPrice', 'defaultPanelWattage',
+          'panelModels', 'inverterModels', 'batteryModels', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'defaultKwhPrice', 'defaultPanelWattage',
+          'panelModels', 'inverterModels', 'batteryModels', 'production',
+          'profitRules', 'coefficients', 'updatedAtIso', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isFiniteNum(d.defaultKwhPrice, 0.05, 50)
+        && isFiniteNum(d.defaultPanelWattage, 50, 2000)
+        && d.panelModels is list && d.panelModels.size() <= 60
+        && d.inverterModels is list && d.inverterModels.size() <= 100
+        && d.batteryModels is list && d.batteryModels.size() <= 100;
+    }
+
+    function isValidAiUsageLogCreate(d, logId) {
+      return isValidId(logId)
+        && d.keys().hasAll([
+          'id', 'workspaceId', 'timestampIso', 'userLabel', 'requestCount',
+          'charCount', 'status', 'provider', 'mode', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'timestampIso', 'userLabel', 'requestCount',
+          'charCount', 'status', 'provider', 'mode', 'systemType', 'errorReason',
+          'createdAt', 'updatedAt'
+        ])
+        && d.id == logId
+        && d.workspaceId == 'rawafid-main'
+        && isNonEmptyStr(d.timestampIso, 64)
+        && isNonEmptyStr(d.userLabel, 120)
+        && isFiniteNum(d.requestCount, 1, 5000)
+        && isFiniteNum(d.charCount, 0, 5000)
+        && d.status in ['success', 'rate_limited', 'cooldown', 'domain_blocked', 'validation_rejected', 'fallback', 'error']
+        && d.provider in ['gemini-free-tier', 'local-knowledge-engine', 'openai-compatible-free', 'guard']
+        && d.mode in ['explain', 'chat']
+        && (!('systemType' in d) || isOptStr(d.systemType, 40))
+        && (!('errorReason' in d) || isOptStr(d.errorReason, 240))
+        && d.createdAt == request.time
+        && d.updatedAt == request.time;
     }
 
     // ------------------------------------------------------------------
@@ -690,6 +735,20 @@ service cloud.firestore {
       allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidWizardTemplate(incoming());
       allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidWizardTemplate(incoming());
       allow delete: if isAdminOrSuperAdmin();
+    }
+
+    match /EnergySettings/{docId} {
+      allow get, list: if isViewerOrAbove();
+      allow create: if isAdminOrSuperAdmin() && hasErpEnvelopeCreate(incoming(), docId) && isValidEnergySettings(incoming());
+      allow update: if isAdminOrSuperAdmin() && hasErpEnvelopeUpdate(incoming(), docId) && isValidEnergySettings(incoming());
+      allow delete: if isSuperAdmin();
+    }
+
+    match /ai_usage_logs/{logId} {
+      allow get, list: if isAdminOrSuperAdmin();
+      allow create: if isValidAiUsageLogCreate(incoming(), logId);
+      allow update: if false;
+      allow delete: if isSuperAdmin();
     }
 
     // ------------------------------------------------------------------

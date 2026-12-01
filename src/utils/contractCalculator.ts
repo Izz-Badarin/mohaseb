@@ -1,4 +1,5 @@
 import {
+  BatteryVoltageClass,
   ContractAccessoryLine,
   ContractCurrencyCode,
   ContractEquipmentItem,
@@ -119,6 +120,7 @@ export const calculateSteelAndAccessories = (params: {
   inverterKw: number;
   windKw?: number;
   batteryCount?: number;
+  voltageClass?: BatteryVoltageClass;
   mountingSurface: ContractMountingSurface;
   cableDistanceMeters?: number;
   currency?: ContractCurrencyCode;
@@ -130,6 +132,7 @@ export const calculateSteelAndAccessories = (params: {
     inverterKw,
     windKw = 0,
     batteryCount = 0,
+    voltageClass = 'LV',
     mountingSurface,
     cableDistanceMeters = 20,
     currency = 'ILS',
@@ -391,14 +394,37 @@ export const calculateSteelAndAccessories = (params: {
   }
 
   if (batteryCount > 0) {
-    lines.push({
-      id: 'acc-bat-cables',
-      category: 'كوابل وتمديدات',
-      name: 'كوابل بطاريات 35mm²/50mm² مرنة مع كابسات نحاسية هيدروليك (Lugs) وترامين',
-      unit: 'طقم بطارية',
-      qty: batteryCount * 2,
-      unitCost: price(85),
-    });
+    if (voltageClass === 'HV') {
+      lines.push(
+        {
+          id: 'acc-bat-hv-cables',
+          category: 'كوابل وتمديدات',
+          name: 'طقم كوابل جهد عالي HV 1000V + وصلات Amphenol + كابلات اتصال CAN/RS485 لربط الـ BMS والانفرتر',
+          unit: 'طقم برج HV',
+          qty: batteryCount,
+          unitCost: price(145),
+          notes: 'مخصص لأنظمة بطاريات الجهد العالي (High Voltage Series)',
+        },
+        {
+          id: 'acc-hv-dc-isolator',
+          category: 'إكسسوارات تثبيت وحماية',
+          name: 'قاطع فصل جهد عالي DC HV Isolator 1000V مع خزانة/راك حماية ولوحات تحذير High Voltage',
+          unit: 'طقم حماية HV',
+          qty: 1,
+          unitCost: price(420),
+        }
+      );
+    } else {
+      lines.push({
+        id: 'acc-bat-cables',
+        category: 'كوابل وتمديدات',
+        name: 'كوابل بطاريات 35mm²/50mm² مرنة مع كابسات نحاسية هيدروليك (Lugs) وترامين جهد منخفض LV',
+        unit: 'طقم بطارية',
+        qty: batteryCount * 2,
+        unitCost: price(85),
+        notes: 'مخصص لأنظمة بطاريات 48V/51.2V (Low Voltage)',
+      });
+    }
   }
 
   return lines;
