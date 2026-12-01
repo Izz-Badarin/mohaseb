@@ -107,6 +107,31 @@ export function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
+const META_MARKER_RE = /\n?\[\[meta:(\{[^\n]*\})\]\]\s*$/;
+
+function packMetaIntoTextField(baseText: unknown, meta: Record<string, unknown>): string {
+  const cleanText = typeof baseText === 'string' ? baseText.replace(META_MARKER_RE, '').trimEnd() : '';
+  const hasAny = Object.keys(meta).length > 0;
+  if (!hasAny) return cleanText;
+  const serialized = JSON.stringify(meta);
+  return cleanText ? `${cleanText}\n[[meta:${serialized}]]` : `[[meta:${serialized}]]`;
+}
+
+function unpackMetaFromTextField(rawText: unknown): { text: string; meta: Record<string, unknown> } {
+  const str = typeof rawText === 'string' ? rawText : '';
+  const m = str.match(META_MARKER_RE);
+  if (!m) return { text: str, meta: {} };
+  let meta: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(m[1]);
+    if (parsed && typeof parsed === 'object') meta = parsed as Record<string, unknown>;
+  } catch {
+    meta = {};
+  }
+  const text = str.replace(META_MARKER_RE, '').trimEnd();
+  return { text, meta };
+}
+
 function serializeErpDocForFirestore(
   colName: ErpCollectionName,
   rawId: string,
@@ -116,6 +141,34 @@ function serializeErpDocForFirestore(
 ): { docId: string; payload: Record<string, unknown> } {
   const docId = normalizeDocId(rawId);
   const clean = stripUndefinedDeep({ ...item }) as Record<string, unknown>;
+
+  // Pack UI extension fields cleanly inside permitted schema fields
+  if (colName === ERP_COLLECTIONS.projects) {
+    const meta: Record<string, unknown> = {};
+    if (clean.isArchived === true) meta.a = 1;
+    if (typeof clean.archivedAt === 'string' && clean.archivedAt) meta.at = clean.archivedAt.slice(0, 64);
+    clean.notes = packMetaIntoTextField(clean.notes, meta);
+    delete clean.isArchived;
+    delete clean.archivedAt;
+  }
+
+  if (colName === ERP_COLLECTIONS.solarSystems) {
+    const meta: Record<string, unknown> = {};
+    if (clean.isActive === false) meta.active = 0;
+    clean.description = packMetaIntoTextField(clean.description, meta);
+    delete clean.isActive;
+  }
+
+  if (colName === ERP_COLLECTIONS.quotations) {
+    const meta: Record<string, unknown> = {};
+    if (typeof clean.status === 'string' && clean.status) meta.s = clean.status;
+    if (typeof clean.assignedEngineer === 'string' && clean.assignedEngineer.trim()) {
+      meta.e = clean.assignedEngineer.trim().slice(0, 120);
+    }
+    clean.notes = packMetaIntoTextField(clean.notes, meta);
+    delete clean.status;
+    delete clean.assignedEngineer;
+  }
 
   // Map domain string ISO fields away from Firestore server Timestamp fields
   if (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) {
@@ -162,6 +215,26 @@ function deserializeErpDocFromFirestore<T>(
   delete copy.updatedBy;
   delete copy.createdAt;
   delete copy.updatedAt;
+
+  if (colName === ERP_COLLECTIONS.projects) {
+    const { text, meta } = unpackMetaFromTextField(copy.notes);
+    copy.notes = text;
+    if (meta.a === 1) copy.isArchived = true;
+    if (typeof meta.at === 'string') copy.archivedAt = meta.at;
+  }
+
+  if (colName === ERP_COLLECTIONS.solarSystems) {
+    const { text, meta } = unpackMetaFromTextField(copy.description);
+    copy.description = text;
+    if (meta.active === 0) copy.isActive = false;
+  }
+
+  if (colName === ERP_COLLECTIONS.quotations) {
+    const { text, meta } = unpackMetaFromTextField(copy.notes);
+    copy.notes = text;
+    if (typeof meta.s === 'string') copy.status = meta.s;
+    if (typeof meta.e === 'string') copy.assignedEngineer = meta.e;
+  }
 
   if (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) {
     if (typeof copy.updatedAtIso === 'string') {

@@ -4,6 +4,7 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  Copy,
   Edit3,
   Eye,
   EyeOff,
@@ -228,6 +229,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     imageUrl: '',
   });
   const [confirmDeleteSysId, setConfirmDeleteSysId] = useState<string | null>(null);
+  const [viewingSystem, setViewingSystem] = useState<(SolarSystemPackage & { isErp?: boolean }) | null>(null);
 
   // Project Editor state
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
@@ -909,7 +911,26 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     const nextDeleted = Array.from(new Set([...(siteConfig.deletedSystemIds || []), sys.id]));
     patchSiteConfig({ deletedSystemIds: nextDeleted });
     setConfirmDeleteSysId(null);
+    if (viewingSystem?.id === sys.id) setViewingSystem(null);
     notify('ok', `تم حذف منظومة "${sys.name}".`);
+  };
+
+  const handleDuplicateAnySystem = (sys: SolarSystemPackage) => {
+    const newId = `sys-${Date.now()}`;
+    const existingImg = siteConfig.systemImages?.[sys.id] || sys.imageUrl || '';
+    const copy: SolarSystemPackage = {
+      ...sys,
+      id: newId,
+      name: `${sys.name} (نسخة)`,
+      price: sys.price || 0,
+      isActive: true,
+      ...(existingImg ? { imageUrl: existingImg } : {}),
+    };
+    onAddSolarSystem(copy);
+    if (existingImg) {
+      updateSystemImageOverride(newId, existingImg);
+    }
+    notify('ok', `تم نسخ منظومة "${sys.name}" كباقة جديدة قابلة للتعديل.`);
   };
 
   const openAddSystem = () => {
@@ -3435,7 +3456,15 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setViewingSystem(sys)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-sky-300 flex items-center gap-1"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>عرض</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => openEditSystem(sys)}
@@ -3443,6 +3472,14 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                       >
                         <Edit3 className="w-3.5 h-3.5 text-amber-400" />
                         <span>تعديل</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDuplicateAnySystem(sys)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-teal-300 flex items-center gap-1"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>نسخ</span>
                       </button>
                       <button
                         type="button"
@@ -3504,6 +3541,71 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
               );
             })}
           </div>
+
+          {viewingSystem && (
+            <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-slate-900 border border-amber-500/35 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+                <div className="flex items-start justify-between border-b border-slate-800 pb-3">
+                  <div>
+                    <span className="text-[11px] font-bold text-amber-400">
+                      {viewingSystem.targetAudience} · {viewingSystem.capacityKW} kW · ضمان {viewingSystem.warrantyYears} سنة
+                    </span>
+                    <h4 className="text-lg font-black text-white mt-1">{viewingSystem.name}</h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setViewingSystem(null)}
+                    className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">{viewingSystem.description}</p>
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+                  <div className="text-[11px] font-bold text-amber-400">المكونات المعتمدة:</div>
+                  <ul className="space-y-1 text-xs text-slate-200">
+                    {(viewingSystem.components || []).map((c, idx) => (
+                      <li key={idx} className="flex items-center gap-2">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                        <span>{c}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const s = viewingSystem;
+                      setViewingSystem(null);
+                      openEditSystem(s);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black hover:bg-amber-400"
+                  >
+                    تعديل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const s = viewingSystem;
+                      setViewingSystem(null);
+                      handleDuplicateAnySystem(s);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-teal-600/20 text-teal-300 border border-teal-500/30 font-bold"
+                  >
+                    نسخ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewingSystem(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

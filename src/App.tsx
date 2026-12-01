@@ -363,7 +363,7 @@ function AppContent() {
   );
   const parsedRoute = useMemo(() => parseRoutePath(currentPath), [currentPath]);
   const [activeTab, setActiveTab] = useState<ActiveTab>(parsedRoute.tab);
-  const [contractsSubTab, setContractsSubTab] = useState<ContractsSubTab>('editor');
+  const [contractsSubTab, setContractsSubTab] = useState<ContractsSubTab>('saved');
   const [salesSubTab, setSalesSubTab] = useState<SalesSubTab>('daily-sales');
   const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('ledger');
   const [solarSubTab, setSolarSubTab] = useState<SolarSubTab>('systems');
@@ -438,7 +438,7 @@ function AppContent() {
       setActiveTab('suppliers');
       pushPath('/admin/suppliers');
     } else if (tab === 'contracts') {
-      setContractsSubTab('editor');
+      setContractsSubTab('saved');
       setActiveTab('contracts');
       pushPath('/admin/contracts');
     } else if (tab === 'daily-sales') {
@@ -1258,6 +1258,11 @@ function AppContent() {
 
   const handleDeleteProject = (projId: string) => {
     updateProjects((prev) => prev.filter((p) => p.id !== projId));
+  };
+
+  const handleDeleteProjectsBatch = (projIds: string[]) => {
+    const idSet = new Set(projIds);
+    updateProjects((prev) => prev.filter((p) => !idSet.has(p.id)));
   };
 
   const handleToggleMilestoneStatus = (projId: string, milestoneId: string) => {
@@ -2919,8 +2924,10 @@ function AppContent() {
                         clients={clients}
                         onAddProject={handleAddProject}
                         onUpdateProjectStatus={handleUpdateProjectStatus}
+                        onUpdateProject={handleUpdateProject}
                         onToggleMilestoneStatus={handleToggleMilestoneStatus}
                         onDeleteProject={handleDeleteProject}
+                        onDeleteProjectsBatch={handleDeleteProjectsBatch}
                       />
                     )}
                     {activeTab === 'inventory' && (

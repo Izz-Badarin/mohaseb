@@ -186,6 +186,7 @@ export interface SolarSystemPackage {
   warrantyYears: number;
   targetAudience: 'سكني' | 'تجاري' | 'زراعي';
   imageUrl?: string;
+  isActive?: boolean;
 }
 
 export interface MaintenanceTicket {
@@ -250,6 +251,8 @@ export interface SavedQuotation {
   discount: number;
   notes: string;
   items: QuotationItem[];
+  status?: 'draft' | 'sent' | 'approved' | 'converted' | 'rejected';
+  assignedEngineer?: string;
   updatedAt: string;
 }
 
@@ -315,6 +318,8 @@ export interface Project {
   contractId?: string;
   stockDeducted?: boolean;
   cogsJournalId?: string;
+  isArchived?: boolean;
+  archivedAt?: string;
 }
 
 export interface Invoice {
@@ -610,6 +615,7 @@ export interface ContractState {
   batteryWarrantyEndDate?: string;
   contractStatus?: ContractLifecycleStatus;
   archivedAt?: string;
+  assignedEngineer?: string;
   expiryDate?: string;
   renewalAlertDays?: number;
   panelCountOverride?: number;

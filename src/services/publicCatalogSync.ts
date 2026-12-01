@@ -295,7 +295,7 @@ export const CURATED_PUBLIC_SOLAR_SYSTEMS: PublicSolarSystemItem[] = [
 ];
 
 function sanitizeProjectForPublic(project: Project): PublicProjectShowcaseItem | null {
-  if (project.status === 'canceled') return null;
+  if (project.status === 'canceled' || project.isArchived) return null;
 
   const safePhotos = Array.isArray(project.sitePhotos)
     ? project.sitePhotos
@@ -1069,7 +1069,7 @@ export function buildPublicShowcaseSnapshot(params: {
 
   const deletedSysSet = new Set(siteConfig.deletedSystemIds || []);
   const erpSystems = params.solarSystems
-    .filter((s) => !deletedSysSet.has(s.id))
+    .filter((s) => !deletedSysSet.has(s.id) && s.isActive !== false)
     .slice(0, 35)
     .map((s) => sanitizeSolarSystemForPublic(s, systemImages, true));
   const erpIds = new Set(erpSystems.map((s) => s.id));
