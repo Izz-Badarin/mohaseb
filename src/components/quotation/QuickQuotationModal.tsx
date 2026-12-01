@@ -214,6 +214,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
       status: 'draft',
       assignedEngineer: actorName,
       templateType: 'professional',
+      showItemPrices: false,
       preparedBy: actorName,
       reviewedBy: 'عزالدين بدارين',
       currentVersion: 1,

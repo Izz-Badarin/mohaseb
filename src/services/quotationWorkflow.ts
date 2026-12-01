@@ -145,6 +145,18 @@ export const DEFAULT_QUOTATION_NOTES = [
   'يخضع التنفيذ للكشف الفني النهائي في الموقع.',
 ].join('\n');
 
+const LEGACY_PRELIMINARY_NOTE_RE =
+  /عرض\s+سعر\s+أولي\s*[—–-]?\s*قابل\s+للتعديل\s+والمراجعة\s+حسب\s+رغبة\s+العميل\.?/i;
+
+export function sanitizeQuotationNotes(rawNotes: string | undefined): string {
+  if (!rawNotes) return '';
+  return rawNotes
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !LEGACY_PRELIMINARY_NOTE_RE.test(line))
+    .join('\n');
+}
+
 export function computeQuotationTotals(
   items: QuotationItem[],
   discountIls: number,
@@ -421,6 +433,95 @@ export function summarizeQuotationSystem(
     expectedMonthlySavingsIls,
     expectedAnnualSavingsIls,
     paybackYears,
+  };
+}
+
+export interface QuotationInternalCostingBreakdown {
+  panelsPrice: number;
+  inverterPrice: number;
+  batteriesPrice: number;
+  steelAndInstallation: number;
+  breakersAndAccessories: number;
+  extraCosts: number;
+  totalCost: number;
+  profit: number;
+  marginPercent: number;
+  finalPrice: number;
+}
+
+export function computeQuotationInternalCosting(
+  quotation: Pick<
+    SavedQuotation,
+    'items' | 'systemSpec' | 'pricing' | 'discount' | 'taxMode' | 'kwhTariffIls' | 'bmsCountOverride' | 'cabinetCountOverride' | 'phaseTypeOverride'
+  >,
+  products: Product[],
+  vatRate = 16
+): QuotationInternalCostingBreakdown {
+  const sys = summarizeQuotationSystem(quotation, products, vatRate);
+  const spec = quotation.systemSpec;
+  const pr = quotation.pricing;
+
+  let panelsPrice = 0;
+  let inverterPrice = 0;
+  let batteriesPrice = 0;
+  let itemSteel = 0;
+  let itemBreakers = 0;
+  let itemExtra = 0;
+
+  if (spec) {
+    panelsPrice = Math.max(0, (Number(spec.panel?.quantity) || 0) * (Number(spec.panel?.unitPrice) || 0));
+    inverterPrice = Math.max(0, (Number(spec.inverter?.quantity) || 1) * (Number(spec.inverter?.unitPrice) || 0));
+    batteriesPrice =
+      spec.battery?.type !== 'None'
+        ? Math.max(0, (Number(spec.battery?.quantity) || 0) * (Number(spec.battery?.unitPrice) || 0))
+        : 0;
+  }
+
+  (quotation.items || []).forEach((it) => {
+    const lineTotal = Math.max(0, (Number(it.qty) || 0) * (Number(it.price) || 0));
+    const prod = products.find((p) => p.id === it.productId);
+    const cat = prod?.category || '';
+    const txt = `${it.name || ''} ${it.description || ''}`.toLowerCase();
+
+    if (cat === 'panels' || /لوح|ألواح|solar\s*panel|jinko|longi|trina|canadian/i.test(txt)) {
+      if (!spec) panelsPrice += lineTotal;
+    } else if (cat === 'inverters' || /انفيرتر|إنفيرتر|انفرتر|عاكس|inverter|deye|growatt|huawei|solis/i.test(txt)) {
+      if (!spec) inverterPrice += lineTotal;
+    } else if (cat === 'batteries' || /بطاري|ليثيوم|lithium|battery|bess|\bbms\b|cabinet|خزانة/i.test(txt)) {
+      if (!spec) batteriesPrice += lineTotal;
+    } else if (cat === 'mounting' || /هيكل|هياكل|حديد|تثبيت|mounting|steel/i.test(txt)) {
+      itemSteel += lineTotal;
+    } else if (cat === 'breakers' || cat === 'cables' || cat === 'accessories' || /قاطع|قواطع|حماية|كوابل|كابل|مستلزمات|spd|breaker/i.test(txt)) {
+      itemBreakers += lineTotal;
+    } else {
+      itemExtra += lineTotal;
+    }
+  });
+
+  const steelAndInstallation =
+    typeof pr?.steelAndInstallation === 'number' && pr.steelAndInstallation > 0
+      ? pr.steelAndInstallation
+      : itemSteel;
+  const breakersAndAccessories =
+    typeof pr?.breakersAndAccessories === 'number' && pr.breakersAndAccessories > 0
+      ? pr.breakersAndAccessories
+      : itemBreakers;
+  const extraCosts =
+    typeof pr?.extraCosts === 'number' && pr.extraCosts > 0
+      ? pr.extraCosts
+      : itemExtra;
+
+  return {
+    panelsPrice: Math.round(panelsPrice),
+    inverterPrice: Math.round(inverterPrice),
+    batteriesPrice: Math.round(batteriesPrice),
+    steelAndInstallation: Math.round(steelAndInstallation),
+    breakersAndAccessories: Math.round(breakersAndAccessories),
+    extraCosts: Math.round(extraCosts),
+    totalCost: Math.round(sys.totalCost),
+    profit: Math.round(pr?.profit ?? sys.profit),
+    marginPercent: sys.marginPercent,
+    finalPrice: Math.round(sys.finalPrice),
   };
 }
 

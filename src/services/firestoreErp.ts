@@ -328,7 +328,11 @@ function deserializeErpDocFromFirestore<T>(
 
   if (colName === ERP_COLLECTIONS.quotations) {
     const { text, meta } = unpackMetaFromTextField(copy.notes);
-    copy.notes = text;
+    copy.notes = text
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/عرض\s+سعر\s+أولي\s*[—–-]?\s*قابل\s+للتعديل\s+والمراجعة\s+حسب\s+رغبة\s+العميل\.?/i.test(l))
+      .join('\n');
     if (typeof meta.s === 'string') copy.status = meta.s;
     if (typeof meta.e === 'string') copy.assignedEngineer = meta.e;
     if (typeof meta.em === 'string') copy.clientEmail = meta.em;
