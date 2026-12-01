@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Client, Currency, DailySale, Invoice, OfficialCurrencyCode } from '../types';
+import { CheckRecord, Client, Currency, DailySale, Invoice, OfficialCurrencyCode } from '../types';
 import {
   FileText,
   Plus,
@@ -33,6 +33,7 @@ interface SalesViewProps {
   dailySales?: DailySale[];
   clients?: Client[];
   currencies?: Currency[];
+  checks?: CheckRecord[];
   onAddInvoice: (inv: Invoice) => void;
   onUpdateInvoice?: (inv: Invoice) => void;
   onCancelInvoice?: (id: string, reason: string) => void;
@@ -44,6 +45,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
   dailySales = [],
   clients = [],
   currencies = [],
+  checks = [],
   onAddInvoice,
   onUpdateInvoice,
   onCancelInvoice,
@@ -93,6 +95,29 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
   const currencySymbol = getCurrencySymbol(invoiceCurrencySettings);
   const formatMoney = (amountInIls: number) => formatMoneyWithSettings(amountInIls, invoiceCurrencySettings);
+
+  const computeInvoicePaymentBreakdown = (inv: Invoice) => {
+    const total = Math.max(0, Number(inv.totalAmount) || 0);
+    if (inv.status === 'canceled') {
+      return { paidAmount: 0, remainingAmount: 0 };
+    }
+    if (inv.status === 'paid') {
+      return { paidAmount: total, remainingAmount: 0 };
+    }
+    const clearedLinkedChecks = checks
+      .filter(
+        (c) =>
+          c.type === 'incoming' &&
+          c.status === 'cleared' &&
+          ((inv.contractId && c.contractId === inv.contractId) ||
+            (inv.clientId && c.clientId === inv.clientId && (c.notes || '').includes(inv.invoiceNumber)))
+      )
+      .reduce((sum, c) => sum + Math.max(0, Number(c.amount) || 0), 0);
+
+    const paidAmount = Math.min(total, clearedLinkedChecks);
+    const remainingAmount = Math.max(0, total - paidAmount);
+    return { paidAmount, remainingAmount };
+  };
 
   // New invoice form
   const [newInv, setNewInv] = useState({
@@ -346,7 +371,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
                 <th className="px-4 py-3.5">العميل</th>
                 <th className="px-4 py-3.5">تاريخ الإصدار</th>
                 <th className="px-4 py-3.5">تاريخ الاستحقاق</th>
-                <th className="px-4 py-3.5">المبلغ الإجمالي (شامل الضريبة)</th>
+                <th className="px-4 py-3.5">الإجمالي</th>
+                <th className="px-4 py-3.5">المدفوع</th>
+                <th className="px-4 py-3.5">المتبقي</th>
                 <th className="px-4 py-3.5">الحالة</th>
                 <th className="px-4 py-3.5 text-center">الإجراءات</th>
               </tr>
@@ -354,6 +381,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
             <tbody className="divide-y divide-slate-800/60">
               {invoices.map((inv) => {
                 const isCanceled = inv.status === 'canceled';
+                const { paidAmount, remainingAmount } = computeInvoicePaymentBreakdown(inv);
                 const statusBadge =
                   inv.status === 'paid'
                     ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
@@ -365,12 +393,12 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
                 const statusLabel =
                   inv.status === 'paid'
-                    ? 'مدفوعة بالكامل'
+                    ? 'مدفوعة'
                     : inv.status === 'partial'
-                    ? 'مدفوعة جزئياً'
+                    ? 'جزئي'
                     : isCanceled
-                    ? 'ملغاة / مرتجع'
-                    : 'غير مدفوعة';
+                    ? 'ملغاة'
+                    : 'مستحقة';
 
                 return (
                   <tr key={inv.id} className={`hover:bg-slate-800/40 transition ${isCanceled ? 'opacity-65' : ''}`}>
@@ -399,6 +427,16 @@ export const SalesView: React.FC<SalesViewProps> = ({
                     >
                       {formatMoney(inv.totalAmount)}
                     </td>
+                    <td className="px-4 py-4 font-bold font-mono tabular-nums text-emerald-400 whitespace-nowrap">
+                      {formatMoney(paidAmount)}
+                    </td>
+                    <td
+                      className={`px-4 py-4 font-bold font-mono tabular-nums whitespace-nowrap ${
+                        remainingAmount > 0 ? 'text-amber-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {formatMoney(remainingAmount)}
+                    </td>
                     <td className="px-4 py-4">
                       {onUpdateInvoiceStatus && !isCanceled ? (
                         <select
@@ -407,9 +445,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
                           aria-label={`تغيير حالة الفاتورة ${inv.invoiceNumber}`}
                           className={`text-xs px-2.5 py-1 rounded-full border font-semibold bg-slate-950 focus:outline-none cursor-pointer ${statusBadge}`}
                         >
-                          <option value="paid">مدفوعة بالكامل</option>
-                          <option value="partial">مدفوعة جزئياً</option>
-                          <option value="unpaid">غير مدفوعة</option>
+                          <option value="paid">مدفوعة</option>
+                          <option value="partial">جزئي</option>
+                          <option value="unpaid">مستحقة</option>
                         </select>
                       ) : (
                         <span className={`text-xs px-2.5 py-1 rounded-full border whitespace-nowrap ${statusBadge}`}>
@@ -455,7 +493,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
               })}
               {invoices.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={9} className="py-10 text-center text-xs text-slate-400">
                     لا توجد فواتير ضريبية مسجلة حالياً.
                   </td>
                 </tr>
@@ -559,22 +597,35 @@ export const SalesView: React.FC<SalesViewProps> = ({
             </div>
 
             {/* Totals */}
-            <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-2 text-xs print:bg-slate-50 print:border-slate-300 print:text-slate-800">
-              <div className="flex justify-between text-slate-300 print:text-slate-700">
-                <span>المبلغ غير شامل الضريبة (Subtotal):</span>
-                <span className="font-mono tabular-nums">{formatMoney(selectedInvoice.subTotal)}</span>
-              </div>
-              <div className="flex justify-between text-slate-300 print:text-slate-700">
-                <span>ضريبة القيمة المضافة (VAT {settings.vatRate}%):</span>
-                <span className="font-mono tabular-nums">{formatMoney(selectedInvoice.taxAmount)}</span>
-              </div>
-              <div className="flex justify-between text-white print:text-slate-900 font-bold text-sm pt-2 border-t border-slate-800 print:border-slate-300">
-                <span>المبلغ الإجمالي المستحق ({invoiceCurrency}):</span>
-                <span className="font-mono text-amber-400 print:text-slate-900 tabular-nums">
-                  {formatMoney(selectedInvoice.totalAmount)}
-                </span>
-              </div>
-            </div>
+            {(() => {
+              const { paidAmount, remainingAmount } = computeInvoicePaymentBreakdown(selectedInvoice);
+              return (
+                <div className="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-2 text-xs print:bg-slate-50 print:border-slate-300 print:text-slate-800">
+                  <div className="flex justify-between text-slate-300 print:text-slate-700">
+                    <span>المبلغ غير شامل الضريبة (Subtotal):</span>
+                    <span className="font-mono tabular-nums">{formatMoney(selectedInvoice.subTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-300 print:text-slate-700">
+                    <span>ضريبة القيمة المضافة (VAT {settings.vatRate}%):</span>
+                    <span className="font-mono tabular-nums">{formatMoney(selectedInvoice.taxAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-white print:text-slate-900 font-bold text-sm pt-2 border-t border-slate-800 print:border-slate-300">
+                    <span>المبلغ الإجمالي ({invoiceCurrency}):</span>
+                    <span className="font-mono text-amber-400 print:text-slate-900 tabular-nums">
+                      {formatMoney(selectedInvoice.totalAmount)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-emerald-400 print:text-emerald-700 font-bold">
+                    <span>المدفوع:</span>
+                    <span className="font-mono tabular-nums">{formatMoney(paidAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-amber-300 print:text-slate-900 font-bold">
+                    <span>المتبقي للتحصيل:</span>
+                    <span className="font-mono tabular-nums">{formatMoney(remainingAmount)}</span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {shareToast && (
               <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">

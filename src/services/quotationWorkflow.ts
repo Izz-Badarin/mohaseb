@@ -226,6 +226,55 @@ export function computePricingFromBreakdown(
   };
 }
 
+export function calculateMaterialCost(items: QuotationItem[], products: Product[]): number {
+  return (items || []).reduce((sum, item) => {
+    const qty = Math.max(0, Number(item.qty) || 0);
+    const prod = products.find((p) => p.id === item.productId);
+    const unitPurchaseCost =
+      typeof item.costPriceSnapshot === 'number' && item.costPriceSnapshot >= 0
+        ? item.costPriceSnapshot
+        : prod
+          ? Number(prod.costPrice || prod.supplierPrice || 0)
+          : Math.max(0, Number(item.price) || 0) * 0.78;
+    return sum + unitPurchaseCost * qty;
+  }, 0);
+}
+
+export function calculateSellingPrice(items: QuotationItem[]): number {
+  return (items || []).reduce((sum, item) => {
+    const qty = Math.max(0, Number(item.qty) || 0);
+    const unitSelling =
+      typeof item.sellingPriceSnapshot === 'number' && item.sellingPriceSnapshot > 0
+        ? Number(item.price) || item.sellingPriceSnapshot
+        : Math.max(0, Number(item.price) || 0);
+    return sum + unitSelling * qty;
+  }, 0);
+}
+
+export function calculateProjectCost(params: {
+  items: QuotationItem[];
+  products: Product[];
+  steelCost?: number;
+  protectionCost?: number;
+  extraCost?: number;
+}): number {
+  const materialsCost = calculateMaterialCost(params.items, params.products);
+  const steel = Math.max(0, Number(params.steelCost) || 0);
+  const protection = Math.max(0, Number(params.protectionCost) || 0);
+  const extra = Math.max(0, Number(params.extraCost) || 0);
+  return Math.round(materialsCost + steel + protection + extra);
+}
+
+export function calculateProfit(finalPrice: number, projectCost: number): number {
+  return Math.round((Number(finalPrice) || 0) - (Number(projectCost) || 0));
+}
+
+export function calculateProfitMargin(profit: number, finalPrice: number): number {
+  const total = Number(finalPrice) || 0;
+  if (total <= 0) return 0;
+  return Number((((Number(profit) || 0) / total) * 100).toFixed(1));
+}
+
 export function summarizeQuotationSystem(
   quotation: Pick<
     SavedQuotation,
@@ -380,14 +429,21 @@ export function summarizeQuotationSystem(
   });
 
   const finalPrice = financials.finalTotal;
-  const estCost = quotation.items.reduce((sum, it) => {
-    const prod = products.find((p) => p.id === it.productId);
-    const unitCost = prod?.costPrice || it.price * 0.78;
-    return sum + unitCost * (Number(it.qty) || 0);
-  }, 0);
-  const profit = quotation.pricing?.profit ?? Math.max(0, Math.round(finalPrice - estCost));
-  const totalCost = Math.max(0, finalPrice - profit);
-  const marginPercent = finalPrice > 0 ? Math.round((profit / finalPrice) * 100) : 0;
+  const estMaterialCost = calculateMaterialCost(quotation.items || [], products);
+  const extraOverhead =
+    Math.max(0, Number(quotation.pricing?.steelAndInstallation) || 0) +
+    Math.max(0, Number(quotation.pricing?.breakersAndAccessories) || 0) +
+    Math.max(0, Number(quotation.pricing?.extraCosts) || 0);
+  const hasRealCost = estMaterialCost > 0 || extraOverhead > 0;
+  const computedCost = Math.round(estMaterialCost + extraOverhead);
+  const profit =
+    typeof quotation.pricing?.profit === 'number'
+      ? Math.round(quotation.pricing.profit)
+      : hasRealCost
+        ? calculateProfit(finalPrice, computedCost)
+        : Math.max(0, Math.round(finalPrice * 0.22));
+  const totalCost = hasRealCost ? computedCost : Math.max(0, Math.round(finalPrice - profit));
+  const marginPercent = calculateProfitMargin(profit, finalPrice);
 
   const totalKwp =
     panelCount > 0
@@ -868,6 +924,8 @@ export function buildContractDraftFromQuotation(
     systemType: systemSpec?.systemType,
     systemSpec,
     pricing,
+    discount,
+    taxMode,
     notes,
     nonce: Date.now(),
   };

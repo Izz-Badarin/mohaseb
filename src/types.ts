@@ -230,6 +230,14 @@ export interface CheckRecord {
   notes?: string;
 }
 
+export type QuotationItemStatus =
+  | 'selected'
+  | 'modified'
+  | 'low_stock'
+  | 'out_of_stock'
+  | 'reserved'
+  | 'delivered';
+
 export interface QuotationItem {
   productId: string;
   name: string;
@@ -237,6 +245,12 @@ export interface QuotationItem {
   warranty?: string;
   qty: number;
   price: number;
+  costPriceSnapshot?: number;
+  sellingPriceSnapshot?: number;
+  status?: QuotationItemStatus;
+  category?: Product['category'];
+  brand?: string;
+  model?: string;
 }
 
 export type QuotationTemplateType = 'compact' | 'professional' | 'executive';
@@ -404,6 +418,7 @@ export interface Product {
   galleryImages?: string[];
   specs?: string;
   sku?: string;
+  isPopular?: boolean;
 }
 
 export interface ProjectMaterial {
@@ -670,6 +685,25 @@ export interface ContractSelectedItem {
 
 export type ContractLifecycleStatus = 'active' | 'completed' | 'canceled' | 'archived';
 
+export type ContractExecutionStage =
+  | 'new'
+  | 'awaiting_payment'
+  | 'supplying'
+  | 'installing'
+  | 'inspecting'
+  | 'completed';
+
+export interface InventoryReservationRecord {
+  id: string;
+  productId: string;
+  contractId: string;
+  contractNumber?: string;
+  quantity: number;
+  status: 'reserved' | 'released' | 'consumed';
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface ContractWarehouseProductLine {
   productId: string;
   name: string;
@@ -755,6 +789,8 @@ export interface ContractState {
   quotationNumber?: string;
   quotationVersion?: number;
   executionStatus?: 'pending' | 'in_progress' | 'completed';
+  executionStage?: ContractExecutionStage;
+  inventoryReservations?: InventoryReservationRecord[];
 }
 
 export interface ContractWizardTemplate {
@@ -853,6 +889,8 @@ export interface QuotationContractDraft {
   accessoriesSummary?: string[];
   systemSpec?: QuotationSystemSpec;
   pricing?: QuotationPricingBreakdown;
+  discount?: number;
+  taxMode?: 'exclusive' | 'inclusive' | 'none';
   notes?: string;
   nonce: number;
 }

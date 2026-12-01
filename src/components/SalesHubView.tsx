@@ -112,6 +112,7 @@ export const SalesHubView: React.FC<SalesHubViewProps> = ({
           dailySales={dailySales}
           clients={clients}
           currencies={currencies}
+          checks={checks}
           onAddInvoice={onAddInvoice}
           onUpdateInvoice={onUpdateInvoice}
           onCancelInvoice={onCancelInvoice}

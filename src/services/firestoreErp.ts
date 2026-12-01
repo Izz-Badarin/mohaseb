@@ -159,6 +159,17 @@ function serializeErpDocForFirestore(
     delete clean.isActive;
   }
 
+  if (colName === ERP_COLLECTIONS.products) {
+    const meta: Record<string, unknown> = {};
+    if (clean.isPopular === true) meta.pop = 1;
+    if (Object.keys(meta).length > 0 || typeof clean.specs === 'string') {
+      const packed = packMetaIntoTextField(clean.specs, meta);
+      if (packed) clean.specs = packed;
+      else delete clean.specs;
+    }
+    delete clean.isPopular;
+  }
+
   if (colName === ERP_COLLECTIONS.quotations) {
     const meta: Record<string, unknown> = {};
     if (typeof clean.status === 'string' && clean.status) meta.s = clean.status;
@@ -324,6 +335,12 @@ function deserializeErpDocFromFirestore<T>(
     const { text, meta } = unpackMetaFromTextField(copy.description);
     copy.description = text;
     if (meta.active === 0) copy.isActive = false;
+  }
+
+  if (colName === ERP_COLLECTIONS.products) {
+    const { text, meta } = unpackMetaFromTextField(copy.specs);
+    copy.specs = text || undefined;
+    if (meta.pop === 1) copy.isPopular = true;
   }
 
   if (colName === ERP_COLLECTIONS.quotations) {

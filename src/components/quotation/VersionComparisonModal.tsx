@@ -11,6 +11,7 @@ import {
 import { Product, SavedQuotation } from '../../types';
 import {
   buildVersionComparisonMatrix,
+  normalizeQuotationStatus,
   VersionDiffType,
 } from '../../services/quotationWorkflow';
 
@@ -51,6 +52,8 @@ export const VersionComparisonModal: React.FC<VersionComparisonModalProps> = ({
   const versions = [...(quotation.versions || [])].sort((a, b) => a.version - b.version);
   const rows = buildVersionComparisonMatrix(versions, products, formatMoney, vatRate);
   const latestVersion = versions[versions.length - 1]?.version || quotation.currentVersion || 1;
+  const normStatus = normalizeQuotationStatus(quotation.status);
+  const canConvert = normStatus === 'accepted';
 
   return (
     <div
@@ -175,11 +178,23 @@ export const VersionComparisonModal: React.FC<VersionComparisonModalProps> = ({
             {onConvertToContract && (
               <button
                 type="button"
-                onClick={() => onConvertToContract(latestVersion)}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black flex items-center gap-1.5"
+                disabled={!canConvert}
+                onClick={() => {
+                  if (canConvert) onConvertToContract(latestVersion);
+                }}
+                title={
+                  canConvert
+                    ? 'تحويل إلى عقد رسمي'
+                    : 'يجب تغيير حالة العرض إلى «مقبول» قبل التحويل'
+                }
+                className={`min-h-[40px] px-3.5 py-2 rounded-xl font-black flex items-center gap-1.5 ${
+                  canConvert
+                    ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                    : 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-70'
+                }`}
               >
                 <FileSignature className="w-4 h-4" />
-                <span>تحويل إلى عقد</span>
+                <span>{normStatus === 'converted' ? 'محول لعقد مسبقاً' : 'تحويل إلى عقد'}</span>
               </button>
             )}
           </div>

@@ -7,6 +7,7 @@ import {
   ContractAttachment,
   ContractCurrencyCode,
   ContractEquipmentItem,
+  ContractExecutionStage,
   ContractLifecycleStatus,
   ContractMountingSurface,
   ContractPowerSourceType,
@@ -41,6 +42,12 @@ import {
 import { RawafidLogo } from './RawafidLogo';
 import { ContractQuestionWizard } from './ContractQuestionWizard';
 import { QuotationBuilderView } from './QuotationBuilderView';
+import { ProductCardPicker } from './quotation/ProductCardPicker';
+import {
+  buildContractReservationsForState,
+  computeReservedQtyByProductId,
+  getProductAvailability,
+} from '../services/inventoryReservation';
 import {
   buildPaymentNotesFromSplit,
   calculateContractPricingSummary,
@@ -226,6 +233,8 @@ interface ContractsViewProps {
   navNonce?: number;
   contractAttachments?: ContractAttachment[];
   projects?: Project[];
+  invoices?: Invoice[];
+  reservedByProductId?: Record<string, number>;
   onAddContractAttachment?: (attachment: ContractAttachment) => void;
   onDeleteContractAttachment?: (attachmentId: string) => void;
   energySettings?: EnergySettings;
@@ -511,6 +520,8 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   navNonce = 0,
   contractAttachments = [],
   projects = [],
+  invoices = [],
+  reservedByProductId = {},
   onAddContractAttachment,
   onDeleteContractAttachment,
   energySettings,
@@ -654,11 +665,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [quickEqSearch, setQuickEqSearch] = useState<string>('');
   const [clientQuickSearch, setClientQuickSearch] = useState<string>('');
 
-  // Warehouse Product Picker for Smart Pricing
-  const [smartProdId, setSmartProdId] = useState<string>(() => products[0]?.id || '');
-  const [smartProdQty, setSmartProdQty] = useState<number>(1);
-  const [smartProdSearch, setSmartProdSearch] = useState<string>('');
-
   // Stepper & Safe Delete Confirmation State
   const [confirmDeleteContractId, setConfirmDeleteContractId] = useState<string | null>(null);
   const [pendingDeleteContract, setPendingDeleteContract] = useState<SavedContract | null>(null);
@@ -677,17 +683,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       (eq) => eq.name.toLowerCase().includes(q) || eq.category.toLowerCase().includes(q)
     );
   }, [catalog, quickEqSearch]);
-
-  const filteredSmartProducts = useMemo(() => {
-    const q = smartProdSearch.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        (p.brand || '').toLowerCase().includes(q) ||
-        (p.model || '').toLowerCase().includes(q)
-    );
-  }, [products, smartProdSearch]);
 
   const filteredClientsForContract = useMemo(() => {
     const q = clientQuickSearch.trim().toLowerCase();
@@ -721,13 +716,87 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [inlineSupTerm, setInlineSupTerm] = useState<PaymentTermType>('cheque');
   const [inlineSupDays, setInlineSupDays] = useState<number>(60);
 
+  const effectiveReservedForActiveContract = useMemo(() => {
+    if (savedContractsProp && savedContractsProp.length > 0) {
+      return computeReservedQtyByProductId(
+        savedContractsProp,
+        projects,
+        catalog,
+        products,
+        activeContractId
+      );
+    }
+    const activeResMap: Record<string, number> = {};
+    const currentContract = savedContracts.find((c) => c.id === activeContractId);
+    if (currentContract?.state) {
+      const currentRecords =
+        currentContract.state.inventoryReservations &&
+        currentContract.state.inventoryReservations.length > 0
+          ? currentContract.state.inventoryReservations.filter((r) => r.status === 'reserved')
+          : buildContractReservationsForState(
+              currentContract.id,
+              currentContract.state,
+              products,
+              catalog,
+              'reserved'
+            );
+      for (const rec of currentRecords) {
+        activeResMap[rec.productId] = (activeResMap[rec.productId] || 0) + (Number(rec.quantity) || 0);
+      }
+    }
+    const result: Record<string, number> = {};
+    Object.entries(reservedByProductId).forEach(([pid, total]) => {
+      const rem = Math.max(0, (Number(total) || 0) - (activeResMap[pid] || 0));
+      if (rem > 0) result[pid] = rem;
+    });
+    return result;
+  }, [savedContractsProp, savedContracts, projects, catalog, products, activeContractId, reservedByProductId]);
+
+  const selectedWarehouseQtyMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const line of state.selectedWarehouseProducts || []) {
+      if (line.productId) {
+        map[line.productId] = (map[line.productId] || 0) + (Number(line.qty) || 0);
+      }
+    }
+    return map;
+  }, [state.selectedWarehouseProducts]);
+
   const persistContractRecord = (saved: SavedContract) => {
+    const hasConsumed = saved.state.inventoryReservations?.some((r) => r.status === 'consumed');
+    const nextResStatus: 'reserved' | 'released' | 'consumed' =
+      saved.state.contractStatus === 'canceled'
+        ? 'released'
+        : saved.state.executionStage === 'completed' || hasConsumed
+        ? 'consumed'
+        : 'reserved';
+    const syncedReservations =
+      nextResStatus === 'consumed' &&
+      saved.state.inventoryReservations &&
+      saved.state.inventoryReservations.length > 0
+        ? saved.state.inventoryReservations.map((r) => ({ ...r, status: 'consumed' as const }))
+        : buildContractReservationsForState(
+            saved.id,
+            saved.state,
+            products,
+            catalog,
+            nextResStatus
+          );
+
+    const enriched: SavedContract = {
+      ...saved,
+      state: {
+        ...saved.state,
+        inventoryReservations: syncedReservations,
+      },
+    };
+
     if (onSaveContract) {
-      onSaveContract(saved);
+      onSaveContract(enriched);
     } else {
       setLocalFallbackContracts((prev) => {
-        const idx = prev.findIndex((c) => c.id === saved.id);
-        return idx >= 0 ? prev.map((c, i) => (i === idx ? saved : c)) : [saved, ...prev];
+        const idx = prev.findIndex((c) => c.id === enriched.id);
+        return idx >= 0 ? prev.map((c, i) => (i === idx ? enriched : c)) : [enriched, ...prev];
       });
     }
   };
@@ -980,12 +1049,17 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       voltageClass: incomingQuotationDraft.voltageClass,
       targetMarginPercent: energySettings?.profitRules?.targetMarginPercent ?? DEFAULT_CONTRACT_STATE.targetMarginPercent,
       contractTotal: Number(totalIls.toFixed(2)),
+      taxMode: incomingQuotationDraft.taxMode === 'exclusive' ? 'exclusive' : 'inclusive',
       downPayment: Number((totalIls * 0.5).toFixed(2)),
       installmentsCount: 2,
       clientNeedsSummary: incomingQuotationDraft.projectName,
       customTerms: draftNotes || DEFAULT_CONTRACT_STATE.customTerms,
       selectedItems: selectedFromQuote,
       contractStatus: 'active',
+      executionStage: 'new',
+      quotationId: incomingQuotationDraft.quotationId,
+      quotationNumber: incomingQuotationDraft.quotationNumber,
+      quotationVersion: incomingQuotationDraft.quotationVersion,
       archivedAt: undefined,
     };
 
@@ -1338,16 +1412,19 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     });
   };
 
-  useEffect(() => {
-    if (!smartProdId && products.length > 0) {
-      setSmartProdId(products[0].id);
-    }
-  }, [products, smartProdId]);
-
-  const handleAddSmartWarehouseProduct = (productId: string = smartProdId, qtyArg: number = smartProdQty) => {
+  const handleAddSmartWarehouseProduct = (productId: string, qtyArg: number = 1) => {
     const prod = products.find((p) => p.id === productId);
     if (!prod) return;
     const qty = Math.max(1, Number(qtyArg) || 1);
+    const availability = getProductAvailability(prod, effectiveReservedForActiveContract);
+    const currentLines = state.selectedWarehouseProducts || [];
+    const exists = currentLines.find((l) => l.productId === prod.id);
+    const requestedTotal = (exists?.qty || 0) + qty;
+    if (requestedTotal > availability.availableQty) {
+      showNotice('الكمية المطلوبة أكبر من الكمية المتوفرة بالمستودع.');
+      return;
+    }
+
     const unitSelling = Number(
       convertIlsToContractCurrency(
         Number(prod.sellingPrice) || 0,
@@ -1364,8 +1441,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         settings.ilsPerJod
       ).toFixed(2)
     );
-    const currentLines = state.selectedWarehouseProducts || [];
-    const exists = currentLines.find((l) => l.productId === prod.id);
     const nextLines: ContractWarehouseProductLine[] = exists
       ? currentLines.map((l) =>
           l.productId === prod.id
@@ -1384,13 +1459,21 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           },
         ];
     applySmartPricingUpdate({ selectedWarehouseProducts: nextLines }, true);
-    setSmartProdQty(1);
   };
 
   const handleUpdateSmartProductQty = (productId: string, qty: number) => {
+    const cleanQty = Math.max(1, Number(qty) || 1);
+    const prod = products.find((p) => p.id === productId);
+    if (prod) {
+      const availability = getProductAvailability(prod, effectiveReservedForActiveContract);
+      if (cleanQty > availability.availableQty) {
+        showNotice('الكمية المطلوبة أكبر من الكمية المتوفرة بالمستودع.');
+        return;
+      }
+    }
     const currentLines = state.selectedWarehouseProducts || [];
     const nextLines = currentLines.map((l) =>
-      l.productId === productId ? { ...l, qty: Math.max(1, Number(qty) || 1) } : l
+      l.productId === productId ? { ...l, qty: cleanQty } : l
     );
     applySmartPricingUpdate({ selectedWarehouseProducts: nextLines }, true);
   };
@@ -4485,6 +4568,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           clients={clients}
           solarSystems={solarSystems}
           savedQuotations={savedQuotations}
+          reservedByProductId={reservedByProductId}
           onSaveQuotation={(q) => {
             if (onSaveQuotation) {
               onSaveQuotation(q);
@@ -4547,6 +4631,11 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
             const totalIls = Number(draft.totalAmountIls) || 0;
             const newId = `sc-${Date.now()}`;
+            const discountNote =
+              draft.discount && draft.discount > 0
+                ? `${DEFAULT_CONTRACT_STATE.customTerms}\nتم احتساب خصم معتمد بقيمة ${Number(draft.discount).toLocaleString()} ₪ ضمن السعر النهائي للعقد.`
+                : DEFAULT_CONTRACT_STATE.customTerms;
+
             const convertedState: ContractState = {
               ...DEFAULT_CONTRACT_STATE,
               contractType: 'turnkey',
@@ -4558,11 +4647,17 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               clientPhone: draft.clientPhone || '',
               clientAddress: draft.clientAddress || 'الخليل - فلسطين',
               contractTotal: Number(totalIls.toFixed(2)),
+              taxMode: draft.taxMode === 'exclusive' ? 'exclusive' : 'inclusive',
               downPayment: Number((totalIls * 0.5).toFixed(2)),
               installmentsCount: 2,
               clientNeedsSummary: draft.projectName,
+              customTerms: discountNote,
               selectedItems: mappedSelected,
               contractStatus: 'active',
+              executionStage: 'new',
+              quotationId: draft.quotationId,
+              quotationNumber: draft.quotationNumber,
+              quotationVersion: draft.quotationVersion,
               archivedAt: undefined,
             };
             setActiveContractId(newId);
@@ -4637,6 +4732,107 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     <RefreshCw className="w-3.5 h-3.5" />
                     تجديد العقد (+12 شهر)
                   </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Top Contract Dashboard Header Strip & Execution Status Stepper */}
+          {(() => {
+            const EXECUTION_STAGES: Array<{ key: ContractExecutionStage; label: string }> = [
+              { key: 'new', label: 'جديد' },
+              { key: 'awaiting_payment', label: 'بانتظار الدفعة' },
+              { key: 'supplying', label: 'قيد التوريد' },
+              { key: 'installing', label: 'قيد التركيب' },
+              { key: 'inspecting', label: 'قيد الفحص' },
+              { key: 'completed', label: 'مكتمل' },
+            ];
+            const currentStage: ContractExecutionStage =
+              state.executionStage ||
+              (state.contractStatus === 'completed' ? 'completed' : 'new');
+            const currentStageIdx = Math.max(
+              0,
+              EXECUTION_STAGES.findIndex((s) => s.key === currentStage)
+            );
+            const matchedInv = invoices.find(
+              (inv) =>
+                inv.status !== 'canceled' &&
+                (inv.contractId === activeContractId ||
+                  inv.invoiceNumber === state.contractNumber ||
+                  inv.invoiceNumber === `INV-${state.contractNumber}`)
+            );
+            const contractTotalVal = Math.max(0, Number(state.contractTotal) || 0);
+            const paidAmountVal =
+              matchedInv?.status === 'paid'
+                ? Math.min(contractTotalVal, Number(matchedInv.totalAmount) || contractTotalVal)
+                : Math.min(contractTotalVal, Math.max(0, Number(state.downPayment) || 0));
+            const remainingAmountVal = Math.max(0, contractTotalVal - paidAmountVal);
+
+            return (
+              <div className="no-print bg-slate-900/95 border border-slate-800 rounded-2xl p-3.5 shadow-lg space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-mono text-xs font-black">
+                      {state.contractNumber || 'بدون رقم'}
+                    </span>
+                    <span className="text-sm font-black text-white">
+                      {state.clientName || 'عميل جديد'}
+                    </span>
+                    {state.quotationNumber && (
+                      <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[10px] font-bold">
+                        من عرض: {state.quotationNumber}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <div className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800">
+                      <span className="text-slate-400">الإجمالي: </span>
+                      <span className="font-mono font-black text-white">{formatMoney(contractTotalVal)}</span>
+                    </div>
+                    <div className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
+                      <span className="text-emerald-300">المدفوع: </span>
+                      <span className="font-mono font-black text-emerald-200">{formatMoney(paidAmountVal)}</span>
+                    </div>
+                    <div className="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30">
+                      <span className="text-amber-300">المتبقي: </span>
+                      <span className="font-mono font-black text-amber-200">{formatMoney(remainingAmountVal)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 6-Stage Execution Progress Stepper */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5">
+                  {EXECUTION_STAGES.map((stage, idx) => {
+                    const isDone = idx < currentStageIdx;
+                    const isCurrent = idx === currentStageIdx;
+                    return (
+                      <button
+                        key={stage.key}
+                        type="button"
+                        onClick={() => updateField('executionStage', stage.key)}
+                        className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-[11px] font-bold transition ${
+                          isCurrent
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-black shadow'
+                            : isDone
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                            : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-black ${
+                            isCurrent
+                              ? 'bg-slate-950 text-amber-400'
+                              : isDone
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span>{stage.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -5558,79 +5754,90 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Quick Warehouse Product Linking for المواد */}
-                  <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 space-y-2">
+                  {/* Visual Warehouse Product Cards Picker for المواد */}
+                  <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-sky-300">إضافة مواد من المستودع</span>
-                      <input
-                        type="text"
-                        value={smartProdSearch}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setSmartProdSearch(val);
-                          const match = products.find(
-                            (p) =>
-                              p.name.toLowerCase().includes(val.trim().toLowerCase()) ||
-                              (p.brand || '').toLowerCase().includes(val.trim().toLowerCase())
-                          );
-                          if (match) setSmartProdId(match.id);
-                        }}
-                        placeholder="بحث..."
-                        className="w-28 px-2 py-0.5 rounded-lg border border-slate-700 bg-slate-900 text-white text-[10px]"
-                      />
+                      <span className="text-[11px] font-bold text-sky-300">
+                        إضافة مواد من المستودع (بطاقات مرئية)
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {(state.selectedWarehouseProducts || []).length} أصناف
+                      </span>
                     </div>
-                    <div className="grid grid-cols-[1fr_52px_auto] gap-1.5">
-                      <select
-                        value={smartProdId}
-                        onChange={(e) => setSmartProdId(e.target.value)}
-                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-white text-[11px]"
-                      >
-                        {filteredSmartProducts.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({p.sellingPrice}₪)
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="number"
-                        min={1}
-                        value={smartProdQty}
-                        onChange={(e) => setSmartProdQty(Math.max(1, Number(e.target.value) || 1))}
-                        className="w-full px-1 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-white font-mono text-center"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleAddSmartWarehouseProduct()}
-                        className="px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-black"
-                      >
-                        +
-                      </button>
-                    </div>
+
+                    <ProductCardPicker
+                      products={products}
+                      reservedByProductId={effectiveReservedForActiveContract}
+                      selectedQtyByProductId={selectedWarehouseQtyMap}
+                      formatMoney={formatGlobalMoney}
+                      showCostPrice={true}
+                      enforceStockLimit={true}
+                      maxCardsHeightClass="max-h-[340px]"
+                      onAddProduct={(prod, qty) => handleAddSmartWarehouseProduct(prod.id, qty)}
+                    />
+
                     {(state.selectedWarehouseProducts || []).length > 0 && (
-                      <div className="space-y-1 max-h-28 overflow-y-auto">
-                        {(state.selectedWarehouseProducts || []).map((line) => (
-                          <div
-                            key={line.productId}
-                            className="flex items-center justify-between gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 text-[10px]"
-                          >
-                            <span className="truncate text-white flex-1">{line.name}</span>
-                            <input
-                              type="number"
-                              min={1}
-                              value={line.qty}
-                              onChange={(e) => handleUpdateSmartProductQty(line.productId, Number(e.target.value) || 1)}
-                              className="w-11 px-1 py-0.5 rounded bg-slate-950 border border-slate-700 text-white font-mono text-center"
-                            />
-                            <span className="font-mono text-emerald-300">{formatMoney(line.qty * line.unitSellingPrice)}</span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveSmartProduct(line.productId)}
-                              className="text-red-400"
+                      <div className="space-y-1.5 pt-1 border-t border-slate-800 max-h-40 overflow-y-auto">
+                        {(state.selectedWarehouseProducts || []).map((line) => {
+                          const linkedProd = products.find((p) => p.id === line.productId);
+                          const avail = linkedProd
+                            ? getProductAvailability(linkedProd, effectiveReservedForActiveContract)
+                            : null;
+                          return (
+                            <div
+                              key={line.productId}
+                              className="flex items-center justify-between gap-1.5 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-[10px]"
                             >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        ))}
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-white font-bold">{line.name}</div>
+                                {avail && (
+                                  <div className="text-[9px] text-slate-400">
+                                    متاح: {avail.availableQty}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateSmartProductQty(line.productId, Math.max(1, line.qty - 1))
+                                  }
+                                  className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-white font-black"
+                                >
+                                  -
+                                </button>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={line.qty}
+                                  onChange={(e) =>
+                                    handleUpdateSmartProductQty(line.productId, Number(e.target.value) || 1)
+                                  }
+                                  className="w-11 px-1 py-0.5 rounded bg-slate-950 border border-slate-700 text-white font-mono text-center"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateSmartProductQty(line.productId, line.qty + 1)
+                                  }
+                                  className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-white font-black"
+                                >
+                                  +
+                                </button>
+                              </div>
+                              <span className="font-mono text-emerald-300 font-bold">
+                                {formatMoney(line.qty * line.unitSellingPrice)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSmartProduct(line.productId)}
+                                className="text-red-400 hover:text-red-300"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

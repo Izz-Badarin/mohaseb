@@ -248,18 +248,25 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
           {onConvertToContract && (
             <button
               type="button"
-              onClick={() => setConfirmConvertOpen(true)}
-              className="flex-1 min-h-[44px] px-3 rounded-xl bg-sky-500 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5"
+              disabled={statusKey !== 'accepted'}
+              onClick={() => {
+                if (statusKey === 'accepted') setConfirmConvertOpen(true);
+              }}
+              className={`flex-1 min-h-[44px] px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 ${
+                statusKey === 'accepted'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+              }`}
             >
               <FileSignature className="w-4 h-4" />
-              <span>تحويل لعقد</span>
+              <span>{statusKey === 'converted' ? 'محول لعقد' : 'تحويل لعقد'}</span>
             </button>
           )}
         </div>
       </aside>
 
       {/* Safe Convert-to-Contract Confirmation Dialog */}
-      {confirmConvertOpen && onConvertToContract && (
+      {confirmConvertOpen && statusKey === 'accepted' && onConvertToContract && (
         <div
           className="fixed inset-0 z-60 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={(e) => {

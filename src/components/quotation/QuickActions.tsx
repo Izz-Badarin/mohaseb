@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { SavedQuotation } from '../../types';
+import { normalizeQuotationStatus } from '../../services/quotationWorkflow';
 import { buildWhatsAppUrl } from '../../utils/whatsapp';
 
 interface QuickActionsProps {
@@ -45,6 +46,8 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
   onDelete,
 }) => {
   const waHref = buildWhatsAppUrl(quotation.clientPhone || '', waMessageText);
+  const normStatus = normalizeQuotationStatus(quotation.status);
+  const canConvert = normStatus === 'accepted';
 
   return (
     <div className="bg-slate-950/85 border border-slate-800 rounded-2xl p-4 space-y-3">
@@ -150,14 +153,28 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
       {onConvertToContract && (
         <button
           type="button"
-          onClick={onConvertToContract}
-          className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-sky-500/20"
+          disabled={!canConvert}
+          onClick={() => {
+            if (canConvert) onConvertToContract();
+          }}
+          title={
+            canConvert
+              ? 'تحويل عرض السعر المعتمد إلى عقد رسمي'
+              : 'يجب تغيير حالة العرض إلى «مقبول» قبل التحويل إلى عقد رسمي'
+          }
+          className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition ${
+            canConvert
+              ? 'bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-lg shadow-sky-500/20'
+              : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+          }`}
         >
           <FileSignature className="w-4 h-4 shrink-0" />
           <span>
-            {quotation.convertedContractNumber
-              ? `محول لعقد (${quotation.convertedContractNumber}) — إنشاء عقد جديد من هذا العرض`
-              : 'تحويل إلى عقد رسمي'}
+            {normStatus === 'converted'
+              ? `محول لعقد مسبقاً${quotation.convertedContractNumber ? ` (${quotation.convertedContractNumber})` : ''}`
+              : canConvert
+                ? 'تحويل إلى عقد رسمي'
+                : 'تحويل إلى عقد رسمي (يتطلب حالة «مقبول» أولاً)'}
           </span>
         </button>
       )}

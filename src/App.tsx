@@ -112,6 +112,10 @@ import {
   subscribeUserDirectory,
   updateManagedUser,
 } from './services/userDirectory';
+import {
+  computeReservedQtyByProductId,
+  updateContractReservationStatus,
+} from './services/inventoryReservation';
 import { WORKSPACE_ID } from './firebase';
 
 const TAB_TO_PATH: Record<ActiveTab, string> = {
@@ -1218,6 +1222,13 @@ function AppContent() {
         stockDeducted: true,
         ...(cogsJournal ? { cogsJournalId: cogsJournal.id } : {}),
       };
+      if (finalProj.contractId) {
+        updateSavedContracts((prev) =>
+          updateContractReservationStatus(prev, finalProj.contractId!, 'consumed', {
+            executionStage: finalProj.status === 'installed' ? 'completed' : 'installing',
+          })
+        );
+      }
     }
 
     updateProjects((prev) => [finalProj, ...prev]);
@@ -1247,6 +1258,19 @@ function AppContent() {
         stockDeducted: true,
         ...(cogsJournal ? { cogsJournalId: cogsJournal.id } : {}),
       };
+      if (updatedProj.contractId) {
+        updateSavedContracts((prev) =>
+          updateContractReservationStatus(prev, updatedProj.contractId!, 'consumed', {
+            executionStage: status === 'installed' ? 'completed' : 'installing',
+          })
+        );
+      }
+    } else if (updatedProj.contractId && status === 'installed') {
+      updateSavedContracts((prev) =>
+        updateContractReservationStatus(prev, updatedProj.contractId!, 'consumed', {
+          executionStage: 'completed',
+        })
+      );
     }
 
     updateProjects((prev) => prev.map((p) => (p.id === projId ? updatedProj : p)));
@@ -2336,6 +2360,13 @@ function AppContent() {
       } else {
         finalProj = { ...finalProj, stockDeducted: true };
       }
+      if (payload.contractId) {
+        updateSavedContracts((prev) =>
+          updateContractReservationStatus(prev, payload.contractId!, 'consumed', {
+            executionStage: finalProj.status === 'installed' ? 'completed' : 'installing',
+          })
+        );
+      }
     }
 
     updateProjects((prev) => [finalProj, ...prev]);
@@ -2384,6 +2415,11 @@ function AppContent() {
       state: {
         ...target.state,
         contractStatus: 'canceled',
+        inventoryReservations: (target.state.inventoryReservations || []).map((r) => ({
+          ...r,
+          status: 'released',
+          updatedAt: nowIso,
+        })),
       },
     };
     updateSavedContracts((prev) => prev.map((c) => (c.id === contractId ? updatedContract : c)));
@@ -2582,6 +2618,10 @@ function AppContent() {
   const expiringContractsWithin30Days = useMemo(
     () => checkActiveContractsExpiringSoon(savedContracts, 30),
     [savedContracts]
+  );
+  const reservedByProductId = useMemo(
+    () => computeReservedQtyByProductId(savedContracts, projects, contractCatalog, products),
+    [savedContracts, projects, contractCatalog, products]
   );
 
   const erpBackupSnapshot: ErpBackupSnapshot = {
@@ -2882,6 +2922,8 @@ function AppContent() {
                         onCancelContractWithReversal={handleCancelContractWithReversal}
                         contractAttachments={contractAttachments}
                         projects={projects}
+                        invoices={invoices}
+                        reservedByProductId={reservedByProductId}
                         onAddContractAttachment={handleAddContractAttachment}
                         onDeleteContractAttachment={handleDeleteContractAttachment}
                         savedQuotations={quotations}
@@ -2936,6 +2978,8 @@ function AppContent() {
                         suppliers={suppliers}
                         projects={projects}
                         tickets={tickets}
+                        savedContracts={savedContracts}
+                        reservedByProductId={reservedByProductId}
                         onAddProduct={handleAddProduct}
                         onUpdateProduct={handleUpdateProduct}
                         onDeleteProduct={handleDeleteProduct}

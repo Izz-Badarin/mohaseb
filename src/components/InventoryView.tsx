@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   MaintenanceTicket,
   Product,
   ProductConnectionType,
   ProductStockAvailability,
   Project,
+  SavedContract,
   Supplier,
 } from '../types';
 import {
@@ -23,17 +24,26 @@ import {
   List,
   Loader2,
   CheckCircle2,
+  SlidersHorizontal,
+  Star,
+  Eye,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
 import { isSvgFallbackImage } from '../utils/imageCompress';
 import { autoFetchBestProductImage, ProductImageManager } from './ProductImageManager';
+import {
+  computeReservedQtyByProductId,
+  getProductAvailability,
+} from '../services/inventoryReservation';
 
 interface InventoryViewProps {
   products: Product[];
   suppliers?: Supplier[];
   projects?: Project[];
   tickets?: MaintenanceTicket[];
+  savedContracts?: SavedContract[];
+  reservedByProductId?: Record<string, number>;
   onAddProduct: (product: Product) => void;
   onUpdateProduct?: (product: Product) => void;
   onDeleteProduct?: (productId: string) => void;
@@ -103,6 +113,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   suppliers = [],
   projects = [],
   tickets = [],
+  savedContracts = [],
+  reservedByProductId,
   onAddProduct,
   onUpdateProduct,
   onDeleteProduct,
@@ -116,6 +128,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedConnectionType, setSelectedConnectionType] = useState<'all' | ProductConnectionType>('all');
   const [onlyLowStock, setOnlyLowStock] = useState<boolean>(Boolean(initialOnlyLowStock));
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
+  const [selectedBrand, setSelectedBrand] = useState<string>('all');
+  const [stockTierFilter, setStockTierFilter] = useState<'all' | 'high' | 'low' | 'zero'>('all');
+  const [priceMin, setPriceMin] = useState<string>('');
+  const [priceMax, setPriceMax] = useState<string>('');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
 
   useEffect(() => {
@@ -128,6 +145,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [detailsModalProduct, setDetailsModalProduct] = useState<Product | null>(null);
 
   const [serialModalProduct, setSerialModalProduct] = useState<Product | null>(null);
   const [newSerialInput, setNewSerialInput] = useState('');
@@ -156,37 +174,87 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     supplierPriceDisplay: 380,
     connectionType: 'هجين' as ProductConnectionType,
     stockAvailability: 'متوفر' as ProductStockAvailability,
+    isPopular: false,
     imageUrl: '',
     thumbnailUrl: '' as string | undefined,
     galleryImages: [] as string[],
   });
 
+  const effectiveReserved = useMemo(() => {
+    if (reservedByProductId) return reservedByProductId;
+    return computeReservedQtyByProductId(savedContracts, projects, [], products);
+  }, [reservedByProductId, savedContracts, projects, products]);
+
+  const brandChips = useMemo(() => {
+    const preferred = ['Jinko', 'Deye', 'Dyness', 'Pylontech'];
+    const found = new Set<string>();
+    products.forEach((p) => {
+      if (p.brand?.trim()) found.add(p.brand.trim());
+    });
+    const sorted = Array.from(found).sort((a, b) => {
+      const ia = preferred.findIndex((x) => x.toLowerCase() === a.toLowerCase());
+      const ib = preferred.findIndex((x) => x.toLowerCase() === b.toLowerCase());
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+    return sorted.slice(0, 12);
+  }, [products]);
+
+  const popularProducts = useMemo(() => {
+    const starred = products.filter((p) => p.isPopular);
+    if (starred.length > 0) return starred;
+    return products.slice(0, 4);
+  }, [products]);
+
   const categories = [
-    { id: 'all', label: 'جميع الأصناف' },
-    { id: 'panels', label: 'ألواح شمسية' },
-    { id: 'inverters', label: 'عواكس (Inverters)' },
-    { id: 'batteries', label: 'بطاريات تخزين' },
-    { id: 'wind', label: 'طاقة الرياح' },
-    { id: 'breakers', label: 'قواطع وحماية' },
-    { id: 'cables', label: 'كابلات وموصلات' },
-    { id: 'mounting', label: 'هياكل تثبيت' },
-    { id: 'accessories', label: 'ملحقات وأدوات فحص' },
+    { id: 'all', label: 'الكل' },
+    { id: 'panels', label: '☀️ الألواح' },
+    { id: 'inverters', label: '⚡ الانفيرترات' },
+    { id: 'batteries', label: '🔋 البطاريات' },
+    { id: 'breakers', label: '🛡️ الحمايات' },
+    { id: 'mounting', label: '🔩 الهياكل' },
+    { id: 'cables', label: '🔌 الكوابل' },
+    { id: 'other', label: '📦 أخرى' },
   ];
 
   const filteredProducts = products.filter((p) => {
-    const q = searchTerm.toLowerCase();
-    const matchesSearch =
-      p.name.toLowerCase().includes(q) ||
-      p.brand.toLowerCase().includes(q) ||
-      p.model.toLowerCase().includes(q) ||
-      (p.sku || '').toLowerCase().includes(q) ||
-      (p.specs || '').toLowerCase().includes(q) ||
-      p.supplierName.toLowerCase().includes(q);
-    const matchesCat = selectedCategory === 'all' || p.category === selectedCategory;
+    const tokens = searchTerm.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const haystack = `${p.name} ${p.brand} ${p.model} ${p.sku || ''} ${p.specs || ''} ${p.supplierName}`.toLowerCase();
+    const matchesSearch = tokens.length === 0 || tokens.every((tk) => haystack.includes(tk));
+    const matchesCat =
+      selectedCategory === 'all' ||
+      (selectedCategory === 'other'
+        ? p.category === 'wind' || p.category === 'accessories'
+        : p.category === selectedCategory);
     const matchesConnection =
       selectedConnectionType === 'all' || resolveConnectionType(p) === selectedConnectionType;
-    const matchesLow = !onlyLowStock || p.stockQty <= p.minLimit;
-    return matchesSearch && matchesCat && matchesConnection && matchesLow;
+    const matchesBrand =
+      selectedBrand === 'all' || p.brand.trim().toLowerCase() === selectedBrand.trim().toLowerCase();
+    const avail = getProductAvailability(p, effectiveReserved);
+    const matchesLow = !onlyLowStock || avail.availableQty <= p.minLimit;
+    const matchesTier =
+      stockTierFilter === 'all' ||
+      (stockTierFilter === 'high' && avail.availableQty > 20) ||
+      (stockTierFilter === 'low' && avail.availableQty >= 1 && avail.availableQty <= 20) ||
+      (stockTierFilter === 'zero' && avail.availableQty === 0);
+    const displaySell = convertFromIls(p.sellingPrice);
+    const minP = priceMin.trim() !== '' ? Number(priceMin) : null;
+    const maxP = priceMax.trim() !== '' ? Number(priceMax) : null;
+    const matchesPrice =
+      (minP === null || Number.isNaN(minP) || displaySell >= minP) &&
+      (maxP === null || Number.isNaN(maxP) || displaySell <= maxP);
+
+    return (
+      matchesSearch &&
+      matchesCat &&
+      matchesConnection &&
+      matchesBrand &&
+      matchesLow &&
+      matchesTier &&
+      matchesPrice
+    );
   });
 
   const totalInventoryCostValue = products.reduce(
@@ -217,6 +285,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       supplierPriceDisplay: convertFromIls(380),
       connectionType: 'هجين',
       stockAvailability: 'متوفر',
+      isPopular: false,
       imageUrl: '',
       thumbnailUrl: undefined,
       galleryImages: [],
@@ -242,6 +311,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       supplierPriceDisplay: convertFromIls(prod.supplierPrice || prod.costPrice),
       connectionType: resolveConnectionType(prod),
       stockAvailability: resolveStockAvailability(prod),
+      isPopular: Boolean(prod.isPopular),
       imageUrl: prod.imageUrl || '',
       thumbnailUrl: prod.thumbnailUrl,
       galleryImages: Array.isArray(prod.galleryImages) ? prod.galleryImages : [],
@@ -331,6 +401,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         supplierName: formState.supplierName,
         connectionType: formState.connectionType,
         stockAvailability: formState.stockAvailability,
+        isPopular: formState.isPopular,
         imageUrl: resolvedImg,
         thumbnailUrl: formState.thumbnailUrl || undefined,
         galleryImages: cleanGallery,
@@ -355,6 +426,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         supplierName: formState.supplierName,
         connectionType: formState.connectionType,
         stockAvailability: formState.stockAvailability,
+        isPopular: formState.isPopular,
         imageUrl: resolvedImg,
         thumbnailUrl: formState.thumbnailUrl || undefined,
         galleryImages: cleanGallery,
@@ -482,56 +554,34 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         </div>
       )}
 
-      {/* Filters, Low-Stock Toggle, View Switcher & Search */}
+      {/* Filters, Search, Category Tabs, Expandable Filter Drawer & Popular Strip */}
       <div className="flex flex-col gap-3 bg-slate-900/80 p-4 rounded-2xl border border-slate-800">
-        <div className="flex flex-wrap gap-2">
-          {categories.map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => setSelectedCategory(cat.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition ${
-                selectedCategory === cat.id
-                  ? 'bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/20'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
-              }`}
-            >
-              {cat.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Quick Connection Type Filter */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
-          <span className="text-[11px] font-bold text-slate-400">تصنيف نوع النظام:</span>
-          {CONNECTION_TYPE_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setSelectedConnectionType(opt.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
-                selectedConnectionType === opt.id
-                  ? 'bg-sky-500 text-slate-950 border-sky-400 shadow-sm'
-                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600 hover:text-white'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between pt-2 border-t border-slate-800/80">
-          <div className="relative flex-1 max-w-md">
+        <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
+          <div className="relative flex-1 max-w-xl">
             <Search className="absolute right-3.5 top-2.5 w-4 h-4 text-slate-400" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="بحث بالاسم، الماركة، الموديل، الكود SKU، أو المورد..."
+              placeholder="🔍 ابحث بالاسم أو الموديل أو القدرة..."
               className="w-full bg-slate-950 text-white text-xs rounded-xl pr-10 pl-4 py-2 border border-slate-700 focus:outline-none focus:ring-1 focus:ring-amber-400"
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className={`px-3 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
+                filtersOpen || selectedBrand !== 'all' || stockTierFilter !== 'all' || priceMin || priceMax || selectedConnectionType !== 'all'
+                  ? 'bg-sky-500/20 border-sky-500/45 text-sky-300'
+                  : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>⚙️ فلاتر</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setOnlyLowStock((prev) => !prev)}
@@ -569,14 +619,174 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Category Tabs */}
+        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800/80">
+          {categories.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSelectedCategory(cat.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition ${
+                selectedCategory === cat.id
+                  ? 'bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/20'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Expandable Filter Panel */}
+        {filtersOpen && (
+          <div className="pt-3 border-t border-slate-800 space-y-3 text-xs bg-slate-950/50 rounded-xl p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold text-slate-400">الماركة (Brand):</span>
+              <button
+                type="button"
+                onClick={() => setSelectedBrand('all')}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                  selectedBrand === 'all'
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                الكل
+              </button>
+              {brandChips.map((br) => (
+                <button
+                  key={br}
+                  type="button"
+                  onClick={() => setSelectedBrand(br)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                    selectedBrand.toLowerCase() === br.toLowerCase()
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {br}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 mb-1">حالة المخزون المتاح للبيع:</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { id: 'all' as const, label: 'الكل' },
+                    { id: 'high' as const, label: 'متوفر (>20)' },
+                    { id: 'low' as const, label: 'منخفض (1-20)' },
+                    { id: 'zero' as const, label: 'نفذ (0)' },
+                  ].map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setStockTierFilter(st.id)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                        stockTierFilter === st.id
+                          ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 mb-1">نوع النظام:</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {CONNECTION_TYPE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSelectedConnectionType(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                        selectedConnectionType === opt.id
+                          ? 'bg-sky-500 text-slate-950 border-sky-400'
+                          : 'bg-slate-900 text-slate-300 border-slate-800 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 mb-1">
+                  نطاق سعر البيع ({currencySymbol}):
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="من"
+                    value={priceMin}
+                    onChange={(e) => setPriceMin(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white font-mono"
+                  />
+                  <span className="text-slate-500">—</span>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="إلى"
+                    value={priceMax}
+                    onChange={(e) => setPriceMax(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Popular Products Strip */}
+      {popularProducts.length > 0 && (
+        <div className="bg-amber-500/5 border border-amber-500/25 rounded-2xl p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-black text-amber-300 flex items-center gap-1.5">
+              <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+              ⭐ الأكثر استخداماً
+            </span>
+            <span className="text-[11px] text-slate-400">اضغط على أي صنف لاستعراض تفاصيله وحجوزاته</span>
+          </div>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {popularProducts.map((pop) => {
+              const av = getProductAvailability(pop, effectiveReserved);
+              return (
+                <button
+                  key={`inv-pop-${pop.id}`}
+                  type="button"
+                  onClick={() => setDetailsModalProduct(pop)}
+                  className="shrink-0 min-w-[200px] max-w-[230px] text-right p-2.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-amber-500/45 transition space-y-1"
+                >
+                  <div className="font-bold text-white text-xs truncate">{pop.name}</div>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                      {formatMoney(pop.sellingPrice)}
+                    </span>
+                    <span className={`font-mono tabular-nums ${av.availableQty === 0 ? 'text-rose-400' : 'text-slate-300'}`}>
+                      متاح: {av.availableQty}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {onlyLowStock && (
         <div className="bg-red-500/10 border border-red-500/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs font-bold text-red-300">
             <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
             <span>
-              يتم الآن عرض أصناف المخزون الحرجة فقط (الكمية أقل من أو تساوي حد التنبيه: {filteredProducts.length} صنف)
+              يتم الآن عرض أصناف المخزون الحرجة فقط (المتاح أقل من أو يساوي حد التنبيه: {filteredProducts.length} صنف)
             </span>
           </div>
           <button
@@ -593,7 +803,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       {viewMode === 'grid' ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {filteredProducts.map((prod) => {
-            const isLow = prod.stockQty <= prod.minLimit;
+            const avail = getProductAvailability(prod, effectiveReserved);
+            const isLow = avail.availableQty <= prod.minLimit;
             const fallbackThumb = getCategoryFallbackImage(prod.category, prod.brand || prod.name);
             const imgSrc = prod.thumbnailUrl || prod.imageUrl || fallbackThumb;
             const galleryCount = Array.isArray(prod.galleryImages) ? prod.galleryImages.length : 0;
@@ -618,6 +829,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <span className="absolute top-2 right-2 text-[10px] font-bold px-2 py-0.5 rounded bg-slate-950/85 text-amber-400 border border-amber-500/30">
                       {CATEGORY_LABELS[prod.category] || prod.category}
                     </span>
+                    {onUpdateProduct && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateProduct({ ...prod, isPopular: !prod.isPopular })}
+                        title={prod.isPopular ? 'إزالة من الأكثر استخداماً' : 'تثبيت في الأكثر استخداماً'}
+                        className={`absolute top-2 left-2 p-1.5 rounded-lg bg-slate-950/85 border transition ${
+                          prod.isPopular
+                            ? 'border-amber-400 text-amber-400'
+                            : 'border-slate-700 text-slate-400 hover:text-amber-300'
+                        }`}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${prod.isPopular ? 'fill-amber-400' : ''}`} />
+                      </button>
+                    )}
                     {galleryCount > 1 && (
                       <span className="absolute bottom-2 right-2 text-[10px] font-bold px-2 py-0.5 rounded bg-slate-950/85 text-sky-300 border border-sky-500/35">
                         +{galleryCount} صور
@@ -626,11 +851,6 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     {prod.sku && (
                       <span className="absolute bottom-2 left-2 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-950/85 text-slate-300 border border-slate-700">
                         {prod.sku}
-                      </span>
-                    )}
-                    {isLow && (
-                      <span className="absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded bg-red-600/90 text-white">
-                        نقص (حد {prod.minLimit})
                       </span>
                     )}
                   </div>
@@ -644,12 +864,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       >
                         {resolveConnectionType(prod)}
                       </span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${getStockAvailabilityBadgeClass(
-                          resolveStockAvailability(prod)
-                        )}`}
-                      >
-                        {resolveStockAvailability(prod)}
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${avail.badgeClass}`}>
+                        {avail.badgeText}
                       </span>
                     </div>
                     <h3 className="font-bold text-white text-sm leading-snug line-clamp-2">{prod.name}</h3>
@@ -659,6 +875,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </span>
                     </div>
                     {prod.specs && <p className="text-[11px] text-slate-400 line-clamp-2">{prod.specs}</p>}
+
+                    {/* Warehouse Stock / Reserved / Available Breakdown */}
+                    <div className="grid grid-cols-3 gap-1.5 text-center text-[10px] bg-slate-950/80 rounded-xl p-2 border border-slate-800">
+                      <div>
+                        <span className="text-slate-400 block">بالمستودع</span>
+                        <strong className="font-mono text-white text-xs tabular-nums">{avail.stockQty}</strong>
+                      </div>
+                      <div>
+                        <span className="text-amber-300 block">محجوز للعقود</span>
+                        <strong className="font-mono text-amber-400 text-xs tabular-nums">{avail.reservedQty}</strong>
+                      </div>
+                      <div>
+                        <span className="text-emerald-300 block">المتاح للبيع</span>
+                        <strong
+                          className={`font-mono text-xs tabular-nums ${
+                            isLow ? 'text-rose-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {avail.availableQty}
+                        </strong>
+                      </div>
+                    </div>
 
                     <div className="bg-slate-950/70 rounded-xl p-2.5 border border-slate-800 space-y-1 text-xs">
                       <div className="flex justify-between">
@@ -682,7 +920,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                 <div className="px-4 pb-4 space-y-2">
                   <div className="flex items-center justify-between bg-slate-950/60 px-2.5 py-1.5 rounded-xl border border-slate-800">
-                    <span className="text-[11px] text-slate-400">المتوفر ({prod.unit}):</span>
+                    <span className="text-[11px] text-slate-400">رصيد المستودع ({prod.unit}):</span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -705,6 +943,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </div>
 
                   <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDetailsModalProduct(prod)}
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:bg-sky-500/25 text-[11px] font-bold flex items-center gap-1"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      تفاصيل
+                    </button>
                     <button
                       type="button"
                       onClick={() => setSerialModalProduct(prod)}
@@ -1305,6 +1551,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               </div>
 
+              <label className="flex items-center gap-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3.5 py-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={formState.isPopular}
+                  onChange={(e) => setFormState({ ...formState, isPopular: e.target.checked })}
+                  className="accent-amber-500 w-4 h-4"
+                />
+                <span className="text-xs font-bold text-amber-200">
+                  ⭐ تمييز هذا الصنف ضمن «الأكثر استخداماً» للاختيار السريع في العروض والعقود
+                </span>
+              </label>
+
               {formPriceWarnings.length > 0 && (
                 <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 space-y-1">
                   {formPriceWarnings.map((w, i) => (
@@ -1335,6 +1593,127 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Product Details Modal */}
+      {detailsModalProduct && (() => {
+        const dAvail = getProductAvailability(detailsModalProduct, effectiveReserved);
+        const fallbackThumb = getCategoryFallbackImage(
+          detailsModalProduct.category,
+          detailsModalProduct.brand || detailsModalProduct.name
+        );
+        const imgSrc = detailsModalProduct.thumbnailUrl || detailsModalProduct.imageUrl || fallbackThumb;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+            onClick={() => setDetailsModalProduct(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-slate-900 border border-amber-500/35 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden"
+            >
+              <div className="relative h-52 bg-slate-950 border-b border-slate-800 flex items-center justify-center">
+                <img
+                  src={imgSrc}
+                  alt={detailsModalProduct.name}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    if (e.currentTarget.src !== fallbackThumb) e.currentTarget.src = fallbackThumb;
+                  }}
+                  className="w-full h-full object-contain p-2"
+                />
+                <button
+                  type="button"
+                  onClick={() => setDetailsModalProduct(null)}
+                  className="absolute top-3 left-3 p-2 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-300 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-lg font-black text-white">{detailsModalProduct.name}</h3>
+                    <p className="text-slate-400 mt-0.5">
+                      {detailsModalProduct.brand} {detailsModalProduct.model ? `• ${detailsModalProduct.model}` : ''}
+                      {detailsModalProduct.sku ? ` • SKU: ${detailsModalProduct.sku}` : ''}
+                    </p>
+                  </div>
+                  <span className={`px-2.5 py-1 rounded-md border font-bold text-[11px] ${dAvail.badgeClass}`}>
+                    {dAvail.badgeText}
+                  </span>
+                </div>
+
+                {detailsModalProduct.specs && (
+                  <p className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 text-slate-300 leading-relaxed">
+                    {detailsModalProduct.specs}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-3 gap-2 text-center bg-slate-950/80 border border-slate-800 rounded-xl p-3">
+                  <div>
+                    <span className="text-slate-400 block">الكمية بالمستودع</span>
+                    <strong className="font-mono text-white text-base tabular-nums">{dAvail.stockQty}</strong>
+                  </div>
+                  <div>
+                    <span className="text-amber-300 block">محجوز للعقود</span>
+                    <strong className="font-mono text-amber-400 text-base tabular-nums">{dAvail.reservedQty}</strong>
+                  </div>
+                  <div>
+                    <span className="text-emerald-300 block">المتاح للبيع</span>
+                    <strong className="font-mono text-emerald-400 text-base tabular-nums">{dAvail.availableQty}</strong>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+                  <div>
+                    <span className="text-slate-400 block">سعر التوريد / الشراء</span>
+                    <strong className="font-mono text-amber-400 text-sm">
+                      {formatMoney(detailsModalProduct.supplierPrice || detailsModalProduct.costPrice)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">سعر البيع المعتمد</span>
+                    <strong className="font-mono text-emerald-400 text-sm">
+                      {formatMoney(detailsModalProduct.sellingPrice)}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailsModalProduct;
+                      setDetailsModalProduct(null);
+                      setSerialModalProduct(target);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold flex items-center gap-1.5"
+                  >
+                    <Barcode className="w-4 h-4" />
+                    <span>سجل السيريال ({detailsModalProduct.serialNumbers?.length || 0})</span>
+                  </button>
+                  {onUpdateProduct && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = detailsModalProduct;
+                        setDetailsModalProduct(null);
+                        openEditModal(target);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1.5"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                      <span>تعديل الصنف</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
