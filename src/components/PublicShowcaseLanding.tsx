@@ -49,7 +49,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import heroSolarImg from '../assets/images/rawafid_solar_hero_1795963600124.jpg';
+import heroSolarImg from '../assets/images/hero_solar_farm_aerial_1796117501127.jpg';
 import hybridStorageImg from '../assets/images/rawafid_hybrid_storage_1795963600759.jpg';
 import windCommercialImg from '../assets/images/rawafid_wind_commercial_1795963600837.jpg';
 import sysResidentialImg from '../assets/images/solar_system_residential_1795966109946.jpg';
@@ -910,190 +910,184 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
           {/* SECTION 1: COMPANY HOMEPAGE */}
           {activeSection === 'home' && (
             <>
-              {/* 1. Modern Split Hero & Interactive Slider Section (White + Dark Navy) */}
+              {/* 1. Full-Bleed Atmospheric Solar Farm Hero Section */}
               <section
                 onMouseEnter={() => setHeroPaused(true)}
                 onMouseLeave={() => setHeroPaused(false)}
-                className="relative overflow-hidden bg-gradient-to-b from-white via-white to-[#f8fafc] dark:from-slate-950 dark:via-slate-950 dark:to-slate-900/80 py-12 lg:py-20 border-b border-slate-200 dark:border-slate-800"
+                className="relative overflow-hidden bg-[#061326] text-white py-16 sm:py-20 lg:py-24 border-b border-slate-800/80"
               >
-                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12 relative">
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-                    <motion.div
-                      key={activeSlide?.id || 'hero-copy'}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.35, ease: 'easeOut' }}
-                      className="lg:col-span-6 flex flex-col justify-center space-y-6"
+                {/* Full-Bleed Background Photograph + Measured Contrast Scrims */}
+                <div className="absolute inset-0 pointer-events-none select-none">
+                  {!heroImgFailed ? (
+                    <motion.img
+                      key={resolvedHeroImage}
+                      initial={{ opacity: 0.75, scale: 1.02 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ duration: 0.55, ease: 'easeOut' }}
+                      src={resolvedHeroImage}
+                      alt={
+                        activeSlide?.title ||
+                        siteConfig.heroTitle ||
+                        'محطة طاقة شمسية كبرى لشركة الروافد لحلول الطاقة البديلة'
+                      }
+                      loading="eager"
+                      fetchPriority="high"
+                      referrerPolicy="no-referrer"
+                      onError={() => setHeroImgFailed(true)}
+                      className="w-full h-full object-cover object-center"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-[#061326] via-[#0c2345] to-[#1e1b18]" />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-b from-[#071122]/82 via-[#09182e]/70 to-[#060f1e]/95" />
+                  <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(245,158,11,0.16),transparent_62%)]" />
+                </div>
+
+                {/* Hero Slider Arrows (if multiple CMS slides) */}
+                {heroSlides.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="الشريحة السابقة"
+                      onClick={() =>
+                        setHeroSlideIdx((curr) => (curr - 1 + heroSlides.length) % heroSlides.length)
+                      }
+                      className="hidden sm:flex absolute top-1/2 -translate-y-1/2 right-4 z-20 w-10 h-10 rounded-full bg-[#061326]/70 hover:bg-[#f37021] text-white items-center justify-center border border-white/15 transition"
                     >
-                      <div className="flex items-center gap-2 text-xs font-bold text-[#f37021]">
-                        {activeSlide?.badge && activeSlide.id !== 'default-hero' ? (
-                          <span>{activeSlide.badge}</span>
-                        ) : (
-                          <>
-                            <span>{company.locationAr || 'الخليل - فلسطين'}</span>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-slate-600 dark:text-slate-400">
-                              {company.agentsAr || COMPANY_INFO.agentsAr}
-                            </span>
-                          </>
-                        )}
-                      </div>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="الشريحة التالية"
+                      onClick={() => setHeroSlideIdx((curr) => (curr + 1) % heroSlides.length)}
+                      className="hidden sm:flex absolute top-1/2 -translate-y-1/2 left-4 z-20 w-10 h-10 rounded-full bg-[#061326]/70 hover:bg-[#f37021] text-white items-center justify-center border border-white/15 transition"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
 
-                      <h1 className="text-3xl sm:text-4xl lg:text-[2.85rem] font-black text-[#06294e] dark:text-white leading-[1.22] text-balance max-w-2xl">
-                        {activeSlide?.title || siteConfig.heroTitle}
-                      </h1>
-
-                      <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                        {activeSlide?.subtitle || siteConfig.heroSubtitle}
-                      </p>
-
-                      {/* Primary CTA + Clean Secondary Controls */}
-                      <div className="flex flex-wrap items-center gap-3 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => navigateTargetSection(activeSlide?.targetSection || 'contact')}
-                          className="px-6 py-3 rounded-lg bg-[#f37021] hover:bg-[#d95d14] text-white text-sm font-black flex items-center gap-2 transition shadow-sm hover:shadow-md whitespace-nowrap"
-                        >
-                          <MessageCircle className="w-4 h-4 shrink-0" />
-                          <span>{activeSlide?.ctaLabel || siteConfig.heroPrimaryCta || 'اطلب معاينة وعرض سعر'}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSmartCenterTab('calculator');
-                            setSmartCenterOpen(true);
-                          }}
-                          className="px-5 py-3 rounded-lg bg-[#06294e] hover:bg-[#0b396b] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-bold flex items-center gap-2 transition whitespace-nowrap"
-                        >
-                          <Bot className="w-4 h-4 shrink-0 text-[#f37021]" />
-                          <span>مركز الطاقة الذكي</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => switchSection('products')}
-                          className="px-5 py-3 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#06294e] dark:text-slate-100 text-sm font-bold flex items-center gap-2 transition whitespace-nowrap"
-                        >
-                          <span>تصفح المنتجات</span>
-                          <ArrowUpLeft className="w-4 h-4 shrink-0" />
-                        </button>
-                      </div>
-                    </motion.div>
-
-                    <div className="lg:col-span-6">
-                      <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-[#06294e] aspect-[16/9] lg:h-full lg:aspect-auto min-h-[300px] shadow-md">
-                        {!heroImgFailed ? (
-                          <motion.img
-                            key={resolvedHeroImage}
-                            initial={{ opacity: 0.75, scale: 1.02 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            transition={{ duration: 0.45, ease: 'easeOut' }}
-                            src={resolvedHeroImage}
-                            alt={activeSlide?.title || siteConfig.heroTitle || 'تركيب منظومة طاقة شمسية متكاملة'}
-                            loading="eager"
-                            fetchPriority="high"
-                            referrerPolicy="no-referrer"
-                            onError={() => setHeroImgFailed(true)}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex flex-col items-center justify-center bg-[#06294e] p-8 text-center gap-3">
-                            <Sun className="w-12 h-12 text-[#f37021]" />
-                            <span className="text-sm font-bold text-slate-200">
-                              {company.companyNameAr || COMPANY_INFO.nameAr}
-                            </span>
-                          </div>
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-[#06294e]/90 via-[#06294e]/25 to-transparent pointer-events-none" />
-
-                        {/* Hero Slider Arrows & Indicators */}
-                        {heroSlides.length > 1 && (
-                          <>
-                            <button
-                              type="button"
-                              aria-label="الشريحة السابقة"
-                              onClick={() =>
-                                setHeroSlideIdx((curr) => (curr - 1 + heroSlides.length) % heroSlides.length)
-                              }
-                              className="absolute top-1/2 -translate-y-1/2 right-3 w-9 h-9 rounded-full bg-[#06294e]/75 hover:bg-[#f37021] text-white flex items-center justify-center border border-white/15 transition"
-                            >
-                              <ChevronRight className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="الشريحة التالية"
-                              onClick={() => setHeroSlideIdx((curr) => (curr + 1) % heroSlides.length)}
-                              className="absolute top-1/2 -translate-y-1/2 left-3 w-9 h-9 rounded-full bg-[#06294e]/75 hover:bg-[#f37021] text-white flex items-center justify-center border border-white/15 transition"
-                            >
-                              <ChevronLeft className="w-4 h-4" />
-                            </button>
-                          </>
-                        )}
-
-                        <div className="absolute bottom-4 right-5 left-5 flex items-center justify-between gap-2 text-xs text-white">
-                          <span className="font-bold">
-                            {activeSlide?.caption || siteConfig.heroImageCaption}
+                <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 text-center space-y-10">
+                  <motion.div
+                    key={activeSlide?.id || 'hero-copy'}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.35, ease: 'easeOut' }}
+                    className="space-y-6"
+                  >
+                    <div className="flex flex-wrap items-center justify-center gap-2 text-xs sm:text-sm font-semibold text-amber-300">
+                      {activeSlide?.badge && activeSlide.id !== 'default-hero' ? (
+                        <span>{activeSlide.badge}</span>
+                      ) : (
+                        <>
+                          <span>{company.locationAr || 'الخليل - فلسطين'}</span>
+                          <span aria-hidden="true" className="text-white/40">
+                            ·
                           </span>
-                          {heroSlides.length > 1 ? (
-                            <div className="flex items-center gap-1.5" role="tablist" aria-label="شرائح العرض">
-                              {heroSlides.map((sl, idx) => (
-                                <button
-                                  key={sl.id || idx}
-                                  type="button"
-                                  aria-label={`شريحة ${idx + 1}`}
-                                  onClick={() => setHeroSlideIdx(idx)}
-                                  className={`h-1.5 rounded-full transition-all ${
-                                    idx === heroSlideIdx % heroSlides.length
-                                      ? 'w-6 bg-[#f37021]'
-                                      : 'w-2 bg-white/45 hover:bg-white/75'
-                                  }`}
-                                />
-                              ))}
-                            </div>
-                          ) : (
-                            <span className="text-slate-300 font-semibold">Deye · Jinko · LiFePO4</span>
-                          )}
-                        </div>
-                      </div>
+                          <span className="text-slate-200/90">
+                            {company.agentsAr || COMPANY_INFO.agentsAr}
+                          </span>
+                        </>
+                      )}
                     </div>
-                  </div>
 
-                  {/* Full-width 4-Metric Proof Row */}
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-8 border-t border-slate-200 dark:border-slate-800">
+                    <h1 className="text-3xl sm:text-5xl lg:text-[3.25rem] font-black text-white leading-[1.2] text-balance max-w-4xl mx-auto drop-shadow-sm">
+                      {activeSlide?.title || siteConfig.heroTitle}
+                    </h1>
+
+                    <p className="text-base sm:text-lg text-slate-200 leading-relaxed max-w-2xl mx-auto">
+                      {activeSlide?.subtitle || siteConfig.heroSubtitle}
+                    </p>
+
+                    {/* Primary CTA + Clean Secondary Controls */}
+                    <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => navigateTargetSection(activeSlide?.targetSection || 'contact')}
+                        className="px-6 py-3 rounded-lg bg-gradient-to-r from-[#f37021] to-[#f59e0b] hover:from-[#de5f14] hover:to-[#d97706] text-white text-sm font-black flex items-center gap-2 transition shadow-md whitespace-nowrap shrink-0"
+                      >
+                        <MessageCircle className="w-4 h-4 shrink-0" />
+                        <span>
+                          {activeSlide?.ctaLabel || siteConfig.heroPrimaryCta || 'اطلب معاينة وعرض سعر'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSmartCenterTab('calculator');
+                          setSmartCenterOpen(true);
+                        }}
+                        className="px-5 py-3 rounded-lg bg-[#0d2240]/85 hover:bg-[#143057] backdrop-blur-sm border border-white/20 text-white text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0"
+                      >
+                        <Bot className="w-4 h-4 shrink-0 text-amber-400" />
+                        <span>مركز الطاقة الذكي</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => switchSection('products')}
+                        className="px-5 py-3 rounded-lg bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/20 text-white text-sm font-bold flex items-center gap-2 transition whitespace-nowrap shrink-0"
+                      >
+                        <span>تصفح المنتجات</span>
+                        <ArrowUpLeft className="w-4 h-4 shrink-0" />
+                      </button>
+                    </div>
+
+                    {heroSlides.length > 1 && (
+                      <div className="flex items-center justify-center gap-2 pt-1" role="tablist" aria-label="شرائح العرض">
+                        {heroSlides.map((sl, idx) => (
+                          <button
+                            key={sl.id || idx}
+                            type="button"
+                            aria-label={`شريحة ${idx + 1}`}
+                            onClick={() => setHeroSlideIdx(idx)}
+                            className={`h-1.5 rounded-full transition-all ${
+                              idx === heroSlideIdx % heroSlides.length
+                                ? 'w-7 bg-amber-400'
+                                : 'w-2.5 bg-white/40 hover:bg-white/75'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </motion.div>
+
+                  {/* Full-width 4-Metric Clean Proof Strip (matching reference layout) */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 pt-8 border-t border-white/15">
                     <button
                       type="button"
                       onClick={() => switchSection('products')}
-                      className="text-right bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#06294e] dark:hover:border-[#f37021] hover:-translate-y-0.5 rounded-xl p-5 transition-all shadow-xs"
+                      className="text-center group py-2 px-3 rounded-lg hover:bg-white/5 transition-colors"
                     >
-                      <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white font-mono tabular-nums">
-                        {availableProductsCount}+
+                      <div className="text-2xl sm:text-3xl font-black text-amber-400 font-mono tabular-nums group-hover:text-amber-300 transition-colors">
+                        +{availableProductsCount}
                       </div>
-                      <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      <div className="text-xs sm:text-sm text-slate-300 mt-1">
                         صنف ومعدّة جاهزة بالمستودع
                       </div>
                     </button>
                     <button
                       type="button"
                       onClick={() => switchSection('systems')}
-                      className="text-right bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#f37021] hover:-translate-y-0.5 rounded-xl p-5 transition-all shadow-xs"
+                      className="text-center group py-2 px-3 rounded-lg hover:bg-white/5 transition-colors"
                     >
-                      <div className="text-2xl sm:text-3xl font-black text-[#f37021] font-mono tabular-nums">
+                      <div className="text-2xl sm:text-3xl font-black text-amber-400 font-mono tabular-nums group-hover:text-amber-300 transition-colors">
                         {visibleSystems.length}
                       </div>
-                      <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      <div className="text-xs sm:text-sm text-slate-300 mt-1">
                         منظومات طاقة معتمدة ومتكاملة
                       </div>
                     </button>
                     <button
                       type="button"
                       onClick={() => switchSection('projects')}
-                      className="text-right bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#06294e] dark:hover:border-[#f37021] hover:-translate-y-0.5 rounded-xl p-5 transition-all shadow-xs"
+                      className="text-center group py-2 px-3 rounded-lg hover:bg-white/5 transition-colors"
                     >
-                      <div className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white font-mono tabular-nums">
+                      <div className="text-2xl sm:text-3xl font-black text-amber-400 font-mono tabular-nums group-hover:text-amber-300 transition-colors">
                         {visibleProjects.length > 0 ? visibleProjects.length : '100%'}
                       </div>
-                      <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      <div className="text-xs sm:text-sm text-slate-300 mt-1">
                         {visibleProjects.length > 0
                           ? 'مشاريع منشورة في السجل الحي'
                           : 'إشراف هندسي وعقود موثقة'}
@@ -1102,12 +1096,12 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     <button
                       type="button"
                       onClick={() => switchSection('services')}
-                      className="text-right bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-600 hover:-translate-y-0.5 rounded-xl p-5 transition-all shadow-xs"
+                      className="text-center group py-2 px-3 rounded-lg hover:bg-white/5 transition-colors"
                     >
-                      <div className="text-2xl sm:text-3xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
+                      <div className="text-2xl sm:text-3xl font-black text-amber-400 font-mono tabular-nums group-hover:text-amber-300 transition-colors">
                         {siteConfig.heroMetric4Value || '25 سنة'}
                       </div>
-                      <div className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      <div className="text-xs sm:text-sm text-slate-300 mt-1">
                         {siteConfig.heroMetric4Label || 'ضمان إنتاج الألواح الشمسية'}
                       </div>
                     </button>
