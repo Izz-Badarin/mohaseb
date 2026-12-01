@@ -24,11 +24,15 @@ import {
   SolarSystemPackage,
 } from '../../types';
 import {
+  BMS_SELL_PRICE_ILS,
   buildAutoProjectTitle,
-  buildItemsFromSystemAndPricing,
+  buildEquipmentItemsFromSpec,
   buildQuotationVersionSnapshot,
+  CABINET_SELL_PRICE_ILS,
   computePricingFromBreakdown,
   DEFAULT_QUOTATION_NOTES,
+  READY_CAPACITY_PRESETS,
+  ReadyCapacityPreset,
 } from '../../services/quotationWorkflow';
 import { MATAHT_ALSHAMS_PRODUCTS } from '../../mockData';
 
@@ -49,26 +53,10 @@ interface QuickQuotationModalProps {
   onSaveFastQuotation: (quote: SavedQuotation, options?: QuickQuotationSaveOptions) => void;
 }
 
-const BMS_SELL_PRICE_ILS = 3360; // BMS High Voltage Control Box (ما تحت الشمس)
-const CABINET_SELL_PRICE_ILS = 7200; // LVTOPSUN Cabinet LVTS-512314-G4 16kWh (ما تحت الشمس)
-
 const isMatahtProduct = (p: Product): boolean =>
   p.supplierId === 'sup-mataht-alshams' ||
   (p.supplierName || '').includes('تحت الشمس') ||
   p.id.startsWith('mts-');
-
-const READY_CAPACITY_PRESETS = [
-  { kw: 6, label: 'نظام 6kW', panels: 10, panelW: 620, panelPrice: 385, inverter: 'SUN-5K-OG01LP1-EU-AM2 (5kW / 1 فاز)', inverterPrice: 1265, phase: '1-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'Deye SE-F5 PLUS (5kWh)', batteries: 1, batteryPrice: 3480, bms: 0, cabinet: 0, steel: 1600, breakers: 1005, profit: 2000, total: 13200 },
-  { kw: 8, label: 'نظام 8kW', panels: 13, panelW: 620, panelPrice: 385, inverter: 'SUN-8KSG05LP1-EU-SM2 (8kW / 1 فاز)', inverterPrice: 4140, phase: '1-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'Deye SE-F5 PLUS + Pack (10kWh)', batteries: 2, batteryPrice: 3120, bms: 0, cabinet: 0, steel: 2100, breakers: 1215, profit: 2800, total: 21500 },
-  { kw: 10, label: 'نظام 10kW', panels: 16, panelW: 620, panelPrice: 385, inverter: 'SUN-10KSG02LP1-EU-AM3 (10kW / 1 فاز)', inverterPrice: 6900, phase: '1-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'LVTOPSUN LVTS-512314-G4 (16kWh)', batteries: 0, batteryPrice: 2760, bms: 0, cabinet: 1, steel: 2500, breakers: 1440, profit: 2800, total: 27000 },
-  { kw: 16, label: 'نظام 16kW', panels: 26, panelW: 620, panelPrice: 385, inverter: 'SUN-16K-SG01LP1-EU (16kW / 1 فاز)', inverterPrice: 9200, phase: '1-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'LVTOPSUN 16kWh + SE-F5 Pack (21kWh)', batteries: 1, batteryPrice: 2760, bms: 0, cabinet: 1, steel: 3200, breakers: 1630, profit: 3500, total: 37500 },
-  { kw: 20, label: 'نظام 20kW', panels: 32, panelW: 620, panelPrice: 385, inverter: 'SUN-20K-SG05LP3-EU-SM2 (20kW / 3 فاز)', inverterPrice: 10350, phase: '3-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'Deye LV 4×5kWh (20kWh)', batteries: 4, batteryPrice: 2940, bms: 0, cabinet: 0, steel: 4000, breakers: 2070, profit: 4500, total: 45000 },
-  { kw: 25, label: 'نظام 25kW', panels: 40, panelW: 620, panelPrice: 385, inverter: 'SUN-25K-SG01HP3-EU-AM2 HV (3 فاز)', inverterPrice: 9200, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (25kWh)', batteries: 5, batteryPrice: 3360, bms: 1, cabinet: 0, steel: 4800, breakers: 2440, profit: 5500, total: 57500 },
-  { kw: 30, label: 'نظام 30kW', panels: 48, panelW: 620, panelPrice: 385, inverter: 'SUN-30K-SG02HP3-EU-AM3 HV (3 فاز)', inverterPrice: 12650, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (30kWh)', batteries: 6, batteryPrice: 3360, bms: 1, cabinet: 0, steel: 5600, breakers: 2750, profit: 6500, total: 69500 },
-  { kw: 40, label: 'نظام 40kW', panels: 65, panelW: 620, panelPrice: 385, inverter: 'SUN-50KSG01HP3-EU-BM4 HV (3 فاز)', inverterPrice: 17250, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (40kWh)', batteries: 8, batteryPrice: 3360, bms: 1, cabinet: 0, steel: 7000, breakers: 3485, profit: 7500, total: 90500 },
-  { kw: 50, label: 'نظام 50kW', panels: 80, panelW: 620, panelPrice: 385, inverter: 'SUN-50KSG01HP3-EU-BM4 HV (3 فاز)', inverterPrice: 17250, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (50kWh)', batteries: 10, batteryPrice: 3360, bms: 1, cabinet: 0, steel: 8400, breakers: 4090, profit: 9500, total: 107000 },
-  { kw: 60, label: 'نظام 60kW', panels: 96, panelW: 620, panelPrice: 385, inverter: '2× SUN-30K-SG02HP3-EU-AM3 HV (3 فاز)', inverterPrice: 25300, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (60kWh)', batteries: 12, batteryPrice: 3360, bms: 2, cabinet: 0, steel: 9800, breakers: 4900, profit: 11000, total: 135000 },
-];
 
 export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
   open,
@@ -158,9 +146,13 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
         breakersAndAccessories: breakersCost,
         extraCosts,
         profit,
+        pricingMode: 'cost_plus',
       }),
     [materialsCost, steelCost, breakersCost, extraCosts, profit]
   );
+
+  const totalCostBeforeProfit = materialsCost + Math.max(0, steelCost) + Math.max(0, breakersCost) + Math.max(0, extraCosts);
+  const profitMarginPct = pricing.totalPrice > 0 ? Number(((profit / pricing.totalPrice) * 100).toFixed(1)) : 0;
 
   const currentTotalKwp = useMemo(() => {
     const kwp = Number((((Number(panelQty) || 0) * (Number(panelPower) || 620)) / 1000).toFixed(2));
@@ -241,7 +233,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
     ]);
   };
 
-  const handleQuickAddPresetToComparison = (preset: (typeof READY_CAPACITY_PRESETS)[number]) => {
+  const handleQuickAddPresetToComparison = (preset: ReadyCapacityPreset) => {
     setComparisonWarning(null);
     const capKw = Number((((preset.panels * preset.panelW) / 1000)).toFixed(2)) || preset.kw;
     const batKwh = preset.batteries * 5 + preset.cabinet * 16;
@@ -290,7 +282,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
     setComparisonOffers((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const applyPreset = (preset: (typeof READY_CAPACITY_PRESETS)[number]) => {
+  const applyPreset = (preset: ReadyCapacityPreset) => {
     setSystemMode('ready');
     setReadySystemId('');
     setReadySystemName(preset.label);
@@ -391,7 +383,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
       storageCabinet: { quantity: Math.max(0, Number(cabinetQty) || 0), unitPrice: CABINET_SELL_PRICE_ILS },
     };
 
-    const items = isComparison ? [] : buildItemsFromSystemAndPricing(spec, pricing);
+    const items = isComparison ? [] : buildEquipmentItemsFromSpec(spec);
     const primaryOffer = effectiveOffers.find((o) => o.isRecommended) || effectiveOffers[0];
     const effectivePricing: QuotationPricingBreakdown = isComparison
       ? {
@@ -401,6 +393,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
           extraCosts: 0,
           profit: Math.round((primaryOffer?.finalPriceIls || 0) * 0.2),
           totalPrice: primaryOffer?.finalPriceIls || 0,
+          pricingMode: 'cost_plus',
         }
       : pricing;
 
@@ -875,22 +868,24 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
           </div>
         </div>
 
-        {/* 3. Pricing Breakdown + Add to Comparison CTA */}
+        {/* 3. Pricing Breakdown + Editable Final Price + Add to Comparison CTA */}
         <div className="bg-slate-950/75 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-            <span className="font-bold text-slate-200 flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-amber-400" />
-              3. التسعير المباشر للنظام الحالي (بالشيكل)
-            </span>
-            <div className="flex items-center gap-2">
-              <span className="font-mono font-black text-amber-400 text-base tabular-nums">
-                الإجمالي: {formatMoney(pricing.totalPrice)}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-slate-200 flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-amber-400" />
+                3. التسعير المباشر للنظام الحالي (بالشيكل)
               </span>
+              <span className="text-[11px] font-mono tabular-nums text-emerald-400 font-bold">
+                التكلفة: {formatMoney(totalCostBeforeProfit)} · الهامش: {profitMarginPct}%
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
               {quoteMode === 'comparison' && (
                 <button
                   type="button"
                   onClick={handleAddCurrentToComparison}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black flex items-center gap-1 shadow"
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black flex items-center gap-1 shadow whitespace-nowrap"
                 >
                   <Plus className="w-4 h-4" />
                   <span>إضافة للمقارنة</span>
@@ -899,7 +894,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <div>
               <label className="block text-slate-400 mb-1">المواد</label>
               <div className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 font-mono text-slate-200 tabular-nums">
@@ -913,7 +908,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
                 min={0}
                 value={steelCost}
                 onChange={(e) => setSteelCost(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono tabular-nums"
               />
             </div>
             <div>
@@ -923,7 +918,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
                 min={0}
                 value={breakersCost}
                 onChange={(e) => setBreakersCost(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono tabular-nums"
               />
             </div>
             <div>
@@ -933,17 +928,30 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
                 min={0}
                 value={extraCosts}
                 onChange={(e) => setExtraCosts(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono tabular-nums"
               />
             </div>
             <div>
-              <label className="block text-emerald-400 mb-1 font-bold">الربح</label>
+              <label className="block text-emerald-400 mb-1 font-bold">الربح (₪)</label>
               <input
                 type="number"
                 min={0}
                 value={profit}
                 onChange={(e) => setProfit(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full bg-slate-900 border border-emerald-500/40 rounded-xl px-3 py-2 text-emerald-300 font-mono font-bold"
+                className="w-full bg-slate-900 border border-emerald-500/40 rounded-xl px-3 py-2 text-emerald-300 font-mono font-bold tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-amber-400 mb-1 font-black">السعر النهائي للعميل</label>
+              <input
+                type="number"
+                min={0}
+                value={pricing.totalPrice}
+                onChange={(e) => {
+                  const desiredTotal = Math.max(0, Number(e.target.value) || 0);
+                  setProfit(Math.max(0, Math.round(desiredTotal - totalCostBeforeProfit)));
+                }}
+                className="w-full bg-amber-500/10 border border-amber-500/60 rounded-xl px-3 py-2 text-amber-300 font-mono font-black tabular-nums"
               />
             </div>
           </div>

@@ -3,7 +3,7 @@ import { Coins, Lock } from 'lucide-react';
 import { Product, SavedQuotation } from '../../types';
 import {
   computeQuotationInternalCosting,
-  computeQuotationTotals,
+  resolveQuotationFinancials,
 } from '../../services/quotationWorkflow';
 
 interface PricingSummaryProps {
@@ -20,7 +20,7 @@ export const PricingSummary: React.FC<PricingSummaryProps> = ({
   vatRate = 16,
 }) => {
   const adminCosting = computeQuotationInternalCosting(quotation, products, vatRate);
-  const totals = computeQuotationTotals(quotation.items, quotation.discount, quotation.taxMode, vatRate);
+  const resolvedFinancials = resolveQuotationFinancials(quotation, vatRate);
   const offers = quotation.comparisonOffers || [];
   const isComparison = Boolean(quotation.isComparisonOffer && offers.length > 0);
   const prices = offers.map((o) => Number(o.finalPriceIls) || 0).filter((p) => p > 0);
@@ -111,7 +111,7 @@ export const PricingSummary: React.FC<PricingSummaryProps> = ({
             {quotation.taxMode !== 'none' && (
               <div className="flex justify-between text-slate-400 text-[11px]">
                 <span>الضريبة ({vatRate}% {quotation.taxMode === 'inclusive' ? 'مشمولة' : 'مضافة'}):</span>
-                <span className="font-mono tabular-nums">{formatMoney(totals.taxAmount)}</span>
+                <span className="font-mono tabular-nums">{formatMoney(resolvedFinancials.taxAmount)}</span>
               </div>
             )}
             <div className="flex justify-between text-slate-200 pt-1.5 border-t border-slate-800/70">

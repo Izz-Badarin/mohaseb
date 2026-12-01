@@ -2,6 +2,7 @@ import React from 'react';
 import { AppSettings, Product, QuotationItem, QuotationTemplateType, SavedQuotation } from '../../types';
 import {
   DEFAULT_QUOTATION_NOTES,
+  hasLegacyServiceItems,
   resolveQuotationFinancials,
   sanitizeQuotationNotes,
   summarizeQuotationSystem,
@@ -135,8 +136,55 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
     'عزالدين بدارين';
 
   const validityDays = Math.max(1, Number(quotation.validityDays) || 15);
-  const items = quotation.items || [];
+  const rawItems = quotation.items || [];
   const showItemPrices = Boolean(quotation.showItemPrices);
+  const items: QuotationItem[] = React.useMemo(() => {
+    const list = [...rawItems];
+    const pr = quotation.pricing;
+    if (!hasLegacyServiceItems(list) && pr) {
+      if (pr.steelAndInstallation > 0) {
+        list.push({
+          productId: 'srv-steel-install',
+          name: 'الهياكل والحديد والتركيب الهندسي',
+          description: 'هياكل تركيب معدنية مجلفنة مقاومة للصدأ وأجور التركيب والفحص والتشغيل',
+          warranty: '5 سنوات ضد التآكل + كفالة تشغيل',
+          qty: 1,
+          price: pr.steelAndInstallation,
+        });
+      }
+      if (pr.breakersAndAccessories > 0) {
+        list.push({
+          productId: 'srv-breakers',
+          name: 'القواطع والحماية والكوابل والمستلزمات',
+          description: 'قواطع حماية DC/AC وموصلات MC4 وحماية صواعق SPD وكوابل الطاقة المعتمدة',
+          warranty: '5 سنوات استبدال',
+          qty: 1,
+          price: pr.breakersAndAccessories,
+        });
+      }
+      if (pr.extraCosts > 0) {
+        list.push({
+          productId: 'srv-extra',
+          name: 'مستلزمات إضافية وتشغيل تجريبي',
+          description: 'أعمال فحص ومعايرة وتشغيل النظام في الموقع',
+          warranty: 'كفالة تركيب وتشغيل',
+          qty: 1,
+          price: pr.extraCosts,
+        });
+      }
+      if (pr.pricingMode === 'cost_plus' && showItemPrices && pr.profit > 0) {
+        list.push({
+          productId: 'srv-engineering-margin',
+          name: 'أجور الهندسة والتركيب والإشراف الفني',
+          description: 'إدارة المشروع والفحص والمعايرة والتسليم النهائي',
+          warranty: 'كفالة تشغيل معتمدة',
+          qty: 1,
+          price: pr.profit,
+        });
+      }
+    }
+    return list;
+  }, [rawItems, quotation.pricing, showItemPrices]);
 
   const renderLetterhead = (compactMode = false, continuationLabel?: string) => (
     <div
@@ -999,7 +1047,7 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
                         label: 'التوفير الشهري التقديري',
                         render: (o: (typeof chunk)[number]) => (
                           <strong style={{ fontFamily: 'monospace', color: '#0369a1' }}>
-                            ≈ {formatMoney(o.expectedMonthlySavingsIls || Math.round((o.expectedMonthlyKwh || o.capacityKw * 161.3) * 0.58))}
+                            ≈ {formatMoney(o.expectedMonthlySavingsIls || Math.round((o.expectedMonthlyKwh || o.capacityKw * 161.3) * (quotation.kwhTariffIls || 0.58)))}
                           </strong>
                         ),
                       },

@@ -307,6 +307,8 @@ export interface QuotationSystemSpec {
   };
 }
 
+export type QuotationPricingMode = 'sell_prices' | 'cost_plus';
+
 export interface QuotationPricingBreakdown {
   materials: number;
   steelAndInstallation: number;
@@ -314,6 +316,7 @@ export interface QuotationPricingBreakdown {
   extraCosts: number;
   profit: number;
   totalPrice: number;
+  pricingMode?: QuotationPricingMode;
 }
 
 export interface QuotationComparisonOffer {
