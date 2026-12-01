@@ -9,6 +9,8 @@ import {
   DEFAULT_CONTRACT_CATALOG,
   DEFAULT_CONTRACT_SUPPLIERS,
   initialDailyGoals,
+  MATAHT_ALSHAMS_SUPPLIER,
+  MATAHT_ALSHAMS_PRODUCTS,
 } from './mockData';
 import {
   Project,
@@ -104,6 +106,7 @@ import {
   ERP_COLLECTIONS,
   ErpCollectionName,
   seedInitialWorkspaceDataIfNeeded,
+  seedMissingMatahtAlshamsCatalog,
   subscribeErpCollection,
   syncErpCollectionDiff,
 } from './services/firestoreErp';
@@ -209,6 +212,42 @@ function findMatchingClient(list: Client[], clientId?: string, clientName?: stri
   const normalized = (clientName || '').trim().toLowerCase();
   if (!normalized) return undefined;
   return list.find((c) => c.name.trim().toLowerCase() === normalized);
+}
+
+const AUDIT_FALLBACK_STORAGE_KEY = 'erp_audit_logs_fallback_v1';
+
+function loadCachedAuditLogs(): AuditLogRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(AUDIT_FALLBACK_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AuditLogRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedAuditLogs(logs: AuditLogRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUDIT_FALLBACK_STORAGE_KEY, JSON.stringify(logs.slice(0, 500)));
+  } catch {
+    // Ignore quota/storage errors
+  }
+}
+
+function mergeAuditLogLists(primary: AuditLogRecord[], secondary: AuditLogRecord[]): AuditLogRecord[] {
+  const byId = new Map<string, AuditLogRecord>();
+  for (const item of secondary) {
+    if (item?.id) byId.set(item.id, item);
+  }
+  for (const item of primary) {
+    if (item?.id) byId.set(item.id, item);
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
+    .slice(0, 1000);
 }
 
 function findMatchingSupplier(list: Supplier[], supplierId?: string, supplierName?: string): Supplier | undefined {
@@ -371,6 +410,7 @@ function AppContent() {
     canViewSecurityAuditLogs,
     canEditRecords,
     canDeleteRecords,
+    canManageSuppliers,
     isSigningIn,
     authError,
     signInWithGoogle,
@@ -640,18 +680,17 @@ function AppContent() {
       subscribeErpCollection<T>(
         colName,
         (items, meta) => {
+          if (!(items.length === 0 && options?.keepDefaultsIfEmpty)) {
+            const finalList = options?.transform ? options.transform(items) : items;
+            ref.current = finalList;
+            setter(finalList);
+          }
           if (meta.fromServer) {
             serverLoaded.add(colName);
             if (meta.empty) emptyFromServer.add(colName);
             else emptyFromServer.delete(colName);
             checkAndSeedInitialCatalog();
           }
-          if (items.length === 0 && options?.keepDefaultsIfEmpty) {
-            return;
-          }
-          const finalList = options?.transform ? options.transform(items) : items;
-          ref.current = finalList;
-          setter(finalList);
         },
         (err) => {
           console.warn(`Firestore subscription notice (${colName}):`, err.message);
@@ -662,10 +701,26 @@ function AppContent() {
       bindCollection<Project>(ERP_COLLECTIONS.projects, projectsRef, setProjects),
       bindCollection<Product>(ERP_COLLECTIONS.products, productsRef, setProducts, {
         keepDefaultsIfEmpty: true,
+        transform: (items) => {
+          if (canManageSuppliers && !mtsLocalFallbackActiveRef.current) return items;
+          const existingIds = new Set(items.map((p) => p.id));
+          const missing = MATAHT_ALSHAMS_PRODUCTS.filter((p) => !existingIds.has(p.id));
+          return missing.length > 0 ? [...items, ...missing] : items;
+        },
       }),
       bindCollection<Client>(ERP_COLLECTIONS.clients, clientsRef, setClients),
       bindCollection<Supplier>(ERP_COLLECTIONS.suppliers, suppliersRef, setSuppliers, {
         keepDefaultsIfEmpty: true,
+        transform: (items) => {
+          if (canManageSuppliers && !mtsLocalFallbackActiveRef.current) return items;
+          const hasMtsSup = items.some(
+            (s) =>
+              s.id === MATAHT_ALSHAMS_SUPPLIER.id ||
+              s.name.trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim() ||
+              (s.companyName || '').trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim()
+          );
+          return hasMtsSup ? items : [MATAHT_ALSHAMS_SUPPLIER, ...items];
+        },
       }),
       bindCollection<Invoice>(ERP_COLLECTIONS.invoices, invoicesRef, setInvoices),
       bindCollection<DailySale>(ERP_COLLECTIONS.dailySales, dailySalesRef, setDailySales),
@@ -733,7 +788,7 @@ function AppContent() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, isAuthorizedTeamMember, canEditRecords, profile?.email]);
+  }, [authReady, isAuthorizedTeamMember, canEditRecords, canManageSuppliers, profile?.email]);
 
   useEffect(() => {
     if (!authReady || !canManageUsers) {
@@ -751,12 +806,18 @@ function AppContent() {
       setAuditLogs([]);
       return;
     }
+    const cached = loadCachedAuditLogs();
+    if (cached.length > 0) {
+      setAuditLogs((prev) => mergeAuditLogLists(prev, cached));
+    }
     return subscribeErpCollection<AuditLogRecord>(
       ERP_COLLECTIONS.auditLogs,
       (items) =>
-        setAuditLogs(
-          [...items].sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
-        ),
+        setAuditLogs((prev) => {
+          const merged = mergeAuditLogLists(items, mergeAuditLogLists(prev, loadCachedAuditLogs()));
+          saveCachedAuditLogs(merged);
+          return merged;
+        }),
       () => {}
     );
   }, [authReady, canAccessAuditCenter]);
@@ -773,17 +834,92 @@ function AppContent() {
   const appendAuditLogs = useCallback(
     (entries: AuditLogRecord[]) => {
       if (!entries || entries.length === 0) return;
-      setAuditLogs((prev) =>
-        [...entries, ...prev]
-          .sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
-          .slice(0, 1000)
-      );
+      setAuditLogs((prev) => {
+        const merged = mergeAuditLogLists(entries, prev);
+        saveCachedAuditLogs(merged);
+        return merged;
+      });
       for (const entry of entries) {
         void appendErpAuditLog(entry, profile?.email);
       }
     },
     [profile?.email]
   );
+
+  const mtsLocalFallbackActiveRef = useRef(false);
+
+  const runMatahtAlshamsCatalogSync = useCallback(
+    async (forceMissingItems = false) => {
+      if (!profile?.email) {
+        return { supplierAdded: false, productsAdded: 0, error: 'يرجى تسجيل الدخول أولاً' };
+      }
+      const res = await seedMissingMatahtAlshamsCatalog({
+        actorEmail: profile.email,
+        supplier: MATAHT_ALSHAMS_SUPPLIER,
+        products: MATAHT_ALSHAMS_PRODUCTS,
+        forceMissingItems,
+      });
+
+      if (res.error) {
+        mtsLocalFallbackActiveRef.current = true;
+        // Ensure supplier & catalog appear cleanly in session UI even if Firestore rules blocked remote write
+        setSuppliers((prev) => {
+          const hasSup = prev.some(
+            (s) =>
+              s.id === MATAHT_ALSHAMS_SUPPLIER.id ||
+              s.name.trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim()
+          );
+          const next = hasSup ? prev : [MATAHT_ALSHAMS_SUPPLIER, ...prev];
+          suppliersRef.current = next;
+          return next;
+        });
+        setProducts((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const missing = MATAHT_ALSHAMS_PRODUCTS.filter((p) => !existingIds.has(p.id));
+          const next = missing.length > 0 ? [...prev, ...missing] : prev;
+          productsRef.current = next;
+          return next;
+        });
+      } else {
+        mtsLocalFallbackActiveRef.current = false;
+        if (res.supplierAdded || res.productsAdded > 0) {
+        const logs: AuditLogRecord[] = [];
+        if (res.supplierAdded) {
+          logs.push(
+            buildSupplierAuditLog({
+              supplier: MATAHT_ALSHAMS_SUPPLIER,
+              operationType: 'create',
+              reason: 'مزامنة المورد الافتراضي المعتمد: ما تحت الشمس (التلاحمة)',
+              actor: auditActor,
+            })
+          );
+        }
+        if (res.productsAdded > 0) {
+          logs.push(
+            buildProductLifecycleAuditLog({
+              product: MATAHT_ALSHAMS_PRODUCTS[0],
+              operationType: 'create',
+              reason: `مزامنة كتالوج ما تحت الشمس في المستودع (${res.productsAdded} صنف)`,
+              actor: auditActor,
+            })
+          );
+        }
+        appendAuditLogs(logs);
+        }
+      }
+      return res;
+    },
+    [profile?.email, auditActor, appendAuditLogs]
+  );
+
+  // Automatically insert Mataht Al-Shams supplier + 20-item catalog into existing Firestore workspaces if absent
+  const mtsCatalogSyncedRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !isAuthorizedTeamMember || !canManageSuppliers || !profile?.email) return;
+    if (mtsCatalogSyncedRef.current) return;
+    mtsCatalogSyncedRef.current = true;
+    void runMatahtAlshamsCatalogSync(false);
+  }, [authReady, isAuthorizedTeamMember, canManageSuppliers, profile?.email, runMatahtAlshamsCatalogSync]);
 
   // Subscribe & seed EnergySettings (fallback smoothly to localStorage if rules aren't deployed yet)
   const seededEnergyRef = useRef(false);
@@ -1641,10 +1777,26 @@ function AppContent() {
   };
 
   const handleReseedMissingProducts = (): number => {
+    const hasMtsSupplier = suppliersRef.current.some(
+      (s) =>
+        s.id === MATAHT_ALSHAMS_SUPPLIER.id ||
+        s.name.trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim() ||
+        (s.companyName || '').trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim()
+    );
+    if (!hasMtsSupplier && canManageSuppliers) {
+      handleAddSupplier(MATAHT_ALSHAMS_SUPPLIER);
+      const dirEntry = DEFAULT_CONTRACT_SUPPLIERS.find((d) => d.id === MATAHT_ALSHAMS_SUPPLIER.id);
+      if (dirEntry && canAccessSettings) {
+        setSuppliersDirectory((prev) => [dirEntry, ...prev.filter((d) => d.id !== dirEntry.id)]);
+      }
+    }
     const existingIds = new Set(products.map((p) => p.id));
     const missing = initialProducts.filter((p) => !existingIds.has(p.id));
     const migrated = migrateInitialProducts(products);
     updateProducts(migrated);
+    if (canManageSuppliers) {
+      void runMatahtAlshamsCatalogSync(true);
+    }
     return missing.length;
   };
 
@@ -3383,6 +3535,9 @@ function AppContent() {
                         onUpdateStock={handleUpdateStock}
                         onUpdateSerials={handleUpdateSerials}
                         onAddMissingSupplier={handleAddSupplierWithDirectory}
+                        onSyncMatahtCatalog={
+                          canManageSuppliers ? () => runMatahtAlshamsCatalogSync(true) : undefined
+                        }
                         initialOnlyLowStock={inventoryOnlyLowStock}
                         initialSupplierFilter={inventorySupplierFilter}
                         initialAddSupplierName={inventoryPreselectSupplierForAdd}

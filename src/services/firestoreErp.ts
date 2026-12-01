@@ -134,15 +134,31 @@ function unpackMetaFromTextField(rawText: unknown): { text: string; meta: Record
   return { text, meta };
 }
 
+const legacySchemaCollections = new Set<ErpCollectionName>();
+
+function isPermissionDeniedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code || '').toLowerCase() : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code.endsWith('/permission-denied') ||
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+}
+
 function serializeErpDocForFirestore(
   colName: ErpCollectionName,
   rawId: string,
   item: Record<string, unknown>,
   actorEmail?: string,
-  overrideCreatedAt?: Timestamp
+  overrideCreatedAt?: Timestamp,
+  forceLegacySchema?: boolean
 ): { docId: string; payload: Record<string, unknown> } {
   const docId = normalizeDocId(rawId);
   const clean = stripUndefinedDeep({ ...item }) as Record<string, unknown>;
+  const useLegacySchema = Boolean(forceLegacySchema || legacySchemaCollections.has(colName));
 
   // Pack UI extension fields cleanly inside permitted schema fields
   if (colName === ERP_COLLECTIONS.projects) {
@@ -164,12 +180,54 @@ function serializeErpDocForFirestore(
   if (colName === ERP_COLLECTIONS.products) {
     const meta: Record<string, unknown> = {};
     if (clean.isPopular === true) meta.pop = 1;
+    if (useLegacySchema) {
+      if (typeof clean.supplierId === 'string' && clean.supplierId.trim()) {
+        meta.sid = clean.supplierId.trim().slice(0, 120);
+      }
+      if (typeof clean.profitPercentage === 'number' && Number.isFinite(clean.profitPercentage)) {
+        meta.pp = clean.profitPercentage;
+      }
+      if (typeof clean.warranty === 'string' && clean.warranty.trim()) {
+        meta.war = clean.warranty.trim().slice(0, 200);
+      }
+      if (typeof clean.active === 'boolean') {
+        meta.act = clean.active ? 1 : 0;
+      }
+      delete clean.supplierId;
+      delete clean.profitPercentage;
+      delete clean.warranty;
+      delete clean.active;
+    }
     if (Object.keys(meta).length > 0 || typeof clean.specs === 'string') {
       const packed = packMetaIntoTextField(clean.specs, meta);
       if (packed) clean.specs = packed;
       else delete clean.specs;
     }
     delete clean.isPopular;
+  }
+
+  if (colName === ERP_COLLECTIONS.suppliers && useLegacySchema) {
+    const meta: Record<string, unknown> = {};
+    if (typeof clean.status === 'string' && clean.status) {
+      meta.st = clean.status;
+    }
+    if (typeof clean.address === 'string' && clean.address.trim()) {
+      meta.addr = clean.address.trim().slice(0, 240);
+    }
+    if (typeof clean.notes === 'string' && clean.notes.trim()) {
+      meta.nt = clean.notes.trim().slice(0, 800);
+    }
+    const baseCountry =
+      typeof clean.country === 'string' && clean.country.trim()
+        ? clean.country
+        : typeof clean.address === 'string' && clean.address.trim()
+          ? clean.address.trim()
+          : 'فلسطين';
+    const packed = packMetaIntoTextField(baseCountry, meta);
+    if (packed) clean.country = packed;
+    delete clean.status;
+    delete clean.address;
+    delete clean.notes;
   }
 
   if (colName === ERP_COLLECTIONS.quotations) {
@@ -343,6 +401,18 @@ function deserializeErpDocFromFirestore<T>(
     const { text, meta } = unpackMetaFromTextField(copy.specs);
     copy.specs = text || undefined;
     if (meta.pop === 1) copy.isPopular = true;
+    if (typeof meta.sid === 'string' && !copy.supplierId) copy.supplierId = meta.sid;
+    if (typeof meta.pp === 'number' && copy.profitPercentage === undefined) copy.profitPercentage = meta.pp;
+    if (typeof meta.war === 'string' && !copy.warranty) copy.warranty = meta.war;
+    if (typeof meta.act === 'number' && copy.active === undefined) copy.active = meta.act !== 0;
+  }
+
+  if (colName === ERP_COLLECTIONS.suppliers) {
+    const { text, meta } = unpackMetaFromTextField(copy.country);
+    copy.country = text || undefined;
+    if (typeof meta.st === 'string' && !copy.status) copy.status = meta.st;
+    if (typeof meta.addr === 'string' && !copy.address) copy.address = meta.addr;
+    if (typeof meta.nt === 'string' && !copy.notes) copy.notes = meta.nt;
   }
 
   if (colName === ERP_COLLECTIONS.quotations) {
@@ -493,8 +563,7 @@ export async function upsertErpDoc(
       existingCreatedAt
     );
 
-    try {
-      await setDoc(ref, payload);
+    const recordCreatedAt = async () => {
       if (!existingCreatedAt) {
         try {
           const createdSnap = await getDocFromServer(ref);
@@ -506,7 +575,34 @@ export async function upsertErpDoc(
           // Will populate from onSnapshot
         }
       }
+    };
+
+    try {
+      await setDoc(ref, payload);
+      await recordCreatedAt();
     } catch (err) {
+      if (
+        (colName === ERP_COLLECTIONS.products || colName === ERP_COLLECTIONS.suppliers) &&
+        isPermissionDeniedError(err) &&
+        !legacySchemaCollections.has(colName)
+      ) {
+        legacySchemaCollections.add(colName);
+        const { payload: legacyPayload } = serializeErpDocForFirestore(
+          colName,
+          docId,
+          item,
+          actorEmail,
+          existingCreatedAt,
+          true
+        );
+        try {
+          await setDoc(ref, legacyPayload);
+          await recordCreatedAt();
+          return;
+        } catch (retryErr) {
+          handleFirestoreError(retryErr, OperationType.WRITE, `${colName}/${docId}`);
+        }
+      }
       handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
     }
   });
@@ -603,17 +699,36 @@ export async function batchSeedErpCollection<T extends Record<string, any>>(
   }
 
   for (const chunk of chunks) {
-    const batch = writeBatch(db);
-    for (const item of chunk) {
-      const { docId, payload } = serializeErpDocForFirestore(
-        colName,
-        getId(item),
-        item,
-        options.actorEmail
-      );
-      batch.set(doc(db, colName, docId), payload);
+    const commitChunk = async (forceLegacy?: boolean) => {
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const { docId, payload } = serializeErpDocForFirestore(
+          colName,
+          getId(item),
+          item,
+          options.actorEmail,
+          undefined,
+          forceLegacy
+        );
+        batch.set(doc(db, colName, docId), payload);
+      }
+      await batch.commit();
+    };
+
+    try {
+      await commitChunk();
+    } catch (err) {
+      if (
+        (colName === ERP_COLLECTIONS.products || colName === ERP_COLLECTIONS.suppliers) &&
+        isPermissionDeniedError(err) &&
+        !legacySchemaCollections.has(colName)
+      ) {
+        legacySchemaCollections.add(colName);
+        await commitChunk(true);
+      } else {
+        throw err;
+      }
     }
-    await batch.commit();
   }
 }
 
@@ -670,6 +785,117 @@ export async function seedInitialWorkspaceDataIfNeeded(params: {
   } catch (err) {
     console.warn('Initial ERP seed check skipped:', err);
   }
+}
+
+export async function seedMissingMatahtAlshamsCatalog(params: {
+  actorEmail: string;
+  supplier: Supplier;
+  products: Product[];
+  forceMissingItems?: boolean;
+}): Promise<{ supplierAdded: boolean; productsAdded: number; error?: string }> {
+  let supplierAdded = false;
+  let productsAdded = 0;
+
+  try {
+    const [supSnap, prodSnap] = await Promise.all([
+      getDocs(query(collection(db, ERP_COLLECTIONS.suppliers), where('workspaceId', '==', WORKSPACE_ID))),
+      getDocs(query(collection(db, ERP_COLLECTIONS.products), where('workspaceId', '==', WORKSPACE_ID))),
+    ]);
+
+    const existingSupIds = new Set<string>();
+    const existingSupNames = new Set<string>();
+    supSnap.docs.forEach((d) => {
+      existingSupIds.add(d.id);
+      const data = d.data() as Record<string, unknown>;
+      const n = String(data.name || '').trim().toLowerCase();
+      const cn = String(data.companyName || '').trim().toLowerCase();
+      if (n) existingSupNames.add(n);
+      if (cn) existingSupNames.add(cn);
+    });
+
+    const targetSupId = normalizeDocId(params.supplier.id);
+    const targetSupName = (params.supplier.name || '').trim().toLowerCase();
+    const targetSupCompany = (params.supplier.companyName || '').trim().toLowerCase();
+    const hasSupplier =
+      existingSupIds.has(targetSupId) ||
+      (targetSupName && existingSupNames.has(targetSupName)) ||
+      (targetSupCompany && existingSupNames.has(targetSupCompany));
+
+    const existingProdIds = new Set<string>();
+    const existingProdSkus = new Set<string>();
+
+    prodSnap.docs.forEach((d) => {
+      existingProdIds.add(d.id);
+      const data = d.data() as Record<string, unknown>;
+      const sku = String(data.sku || '').trim().toLowerCase();
+      if (sku) existingProdSkus.add(sku);
+    });
+
+    const missingProducts = params.products.filter((p) => {
+      const pId = normalizeDocId(p.id);
+      const pSku = (p.sku || '').trim().toLowerCase();
+      if (existingProdIds.has(pId)) return false;
+      if (pSku && existingProdSkus.has(pSku)) return false;
+      return true;
+    });
+
+    if (hasSupplier && missingProducts.length === 0) {
+      return { supplierAdded: false, productsAdded: 0 };
+    }
+
+    const commitCatalogBatch = async (forceLegacy?: boolean) => {
+      const batch = writeBatch(db);
+      let sAdded = false;
+      let pAdded = 0;
+      if (!hasSupplier) {
+        const { docId, payload } = serializeErpDocForFirestore(
+          ERP_COLLECTIONS.suppliers,
+          params.supplier.id,
+          params.supplier as unknown as Record<string, unknown>,
+          params.actorEmail,
+          undefined,
+          forceLegacy
+        );
+        batch.set(doc(db, ERP_COLLECTIONS.suppliers, docId), payload);
+        sAdded = true;
+      }
+
+      for (const prod of missingProducts) {
+        const { docId, payload } = serializeErpDocForFirestore(
+          ERP_COLLECTIONS.products,
+          prod.id,
+          prod as unknown as Record<string, unknown>,
+          params.actorEmail,
+          undefined,
+          forceLegacy
+        );
+        batch.set(doc(db, ERP_COLLECTIONS.products, docId), payload);
+        pAdded += 1;
+      }
+
+      await batch.commit();
+      supplierAdded = sAdded;
+      productsAdded = pAdded;
+    };
+
+    try {
+      await commitCatalogBatch();
+    } catch (commitErr) {
+      if (isPermissionDeniedError(commitErr)) {
+        legacySchemaCollections.add(ERP_COLLECTIONS.suppliers);
+        legacySchemaCollections.add(ERP_COLLECTIONS.products);
+        await commitCatalogBatch(true);
+      } else {
+        throw commitErr;
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('Mataht Al-Shams catalog sync notice:', err);
+    return { supplierAdded: false, productsAdded: 0, error: msg };
+  }
+
+  return { supplierAdded, productsAdded };
 }
 
 // Workspace Settings & Public Site Config Sync

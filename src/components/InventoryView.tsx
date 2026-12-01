@@ -55,6 +55,7 @@ import {
   getDefaultProfitPercentageForCategory,
 } from '../utils/pricingPolicy';
 import { AUDIT_OPERATION_LABELS } from '../services/auditService';
+import { MATAHT_ALSHAMS_PRODUCTS, MATAHT_ALSHAMS_SUPPLIER } from '../mockData';
 
 interface InventoryViewProps {
   products: Product[];
@@ -70,6 +71,7 @@ interface InventoryViewProps {
   onUpdateStock: (productId: string, newQty: number, reason?: string) => void;
   onUpdateSerials?: (productId: string, serialNumbers: string[]) => void;
   onAddMissingSupplier?: (supplier: Supplier, dirItem: ContractSupplierDirectoryItem) => void;
+  onSyncMatahtCatalog?: () => Promise<{ supplierAdded: boolean; productsAdded: number; error?: string }>;
   initialOnlyLowStock?: boolean;
   initialSupplierFilter?: string;
   initialAddSupplierName?: string | null;
@@ -146,6 +148,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onUpdateStock,
   onUpdateSerials,
   onAddMissingSupplier,
+  onSyncMatahtCatalog,
   initialOnlyLowStock = false,
   initialSupplierFilter = 'all',
   initialAddSupplierName = null,
@@ -218,6 +221,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     total: number;
     message?: string;
   }>({ running: false, done: 0, total: 0 });
+  const [mtsSyncing, setMtsSyncing] = useState(false);
+
+  const hasMatahtSupplier = useMemo(
+    () =>
+      suppliers.some(
+        (s) =>
+          s.id === MATAHT_ALSHAMS_SUPPLIER.id ||
+          s.name.trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim() ||
+          (s.companyName || '').trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim()
+      ),
+    [suppliers]
+  );
+
+  const missingMatahtCount = useMemo(() => {
+    const existingIds = new Set(products.map((p) => p.id));
+    const existingSkus = new Set(products.map((p) => (p.sku || '').trim().toLowerCase()).filter(Boolean));
+    return MATAHT_ALSHAMS_PRODUCTS.filter(
+      (p) => !existingIds.has(p.id) && !(p.sku && existingSkus.has(p.sku.trim().toLowerCase()))
+    ).length;
+  }, [products]);
 
   const defaultSupplierName =
     suppliers.find((s) => s.status !== 'archived')?.companyName ||
@@ -843,6 +866,32 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <span className="text-slate-400">قيمة المخزون (التكلفة): </span>
             <span className="font-mono font-bold text-emerald-400 tabular-nums">{formatMoney(totalInventoryCostValue)}</span>
           </div>
+          {onSyncMatahtCatalog && (!hasMatahtSupplier || missingMatahtCount > 0) && (
+            <button
+              type="button"
+              disabled={mtsSyncing}
+              onClick={async () => {
+                setMtsSyncing(true);
+                try {
+                  await onSyncMatahtCatalog();
+                } finally {
+                  setMtsSyncing(false);
+                }
+              }}
+              className="px-3.5 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+            >
+              {mtsSyncing ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RotateCcw className="w-4 h-4" />
+              )}
+              <span>
+                {mtsSyncing
+                  ? 'جاري المزامنة...'
+                  : `مزامنة كتالوج ما تحت الشمس (${missingMatahtCount > 0 ? missingMatahtCount : 1})`}
+              </span>
+            </button>
+          )}
           {canEditProducts && onUpdateProduct && missingImagesList.length > 0 && (
             <button
               type="button"
