@@ -25,13 +25,170 @@ export {
   MANDATORY_DISCLAIMER_EN,
 } from '../src/utils/solarKnowledgeEngine.js';
 
+export type AiErrorCategory =
+  | 'RATE_LIMIT'
+  | 'QUOTA_EXCEEDED'
+  | 'AUTHENTICATION_ERROR'
+  | 'INVALID_MODEL'
+  | 'NETWORK_ERROR'
+  | 'PARSING_ERROR'
+  | 'UPSTREAM_OVERLOAD'
+  | 'MISSING_API_KEY'
+  | 'UNKNOWN';
+
 export class EnergyConsultantUpstreamError extends Error {
   statusCode: number;
-  constructor(message: string, statusCode = 502) {
+  errorCategory: AiErrorCategory;
+  diagnosticDetail: string;
+  constructor(
+    message: string,
+    statusCode = 502,
+    errorCategory: AiErrorCategory = 'UNKNOWN',
+    diagnosticDetail = ''
+  ) {
     super(message);
     this.name = 'EnergyConsultantUpstreamError';
     this.statusCode = statusCode;
+    this.errorCategory = errorCategory;
+    this.diagnosticDetail = diagnosticDetail;
   }
+}
+
+export interface EnergyConsultantMonitorSnapshot {
+  startedAtIso: string;
+  totalRequests: number;
+  geminiSuccessCount: number;
+  cacheHitCount: number;
+  fallbackCount: number;
+  guardBlockedCount: number;
+  cacheEntries: number;
+  keyLoaded: boolean;
+  keySource: 'GEMINI_API_KEY' | 'AI_CONSULTANT_API_KEY' | 'none';
+  configuredProvider: string;
+  plannedModels: string[];
+  errorsByCategory: Record<AiErrorCategory, number>;
+  lastError: {
+    timestampIso: string;
+    category: AiErrorCategory;
+    httpStatus: number;
+    model: string;
+    detail: string;
+  } | null;
+}
+
+const monitorState: {
+  startedAtIso: string;
+  totalRequests: number;
+  geminiSuccessCount: number;
+  cacheHitCount: number;
+  fallbackCount: number;
+  guardBlockedCount: number;
+  errorsByCategory: Record<AiErrorCategory, number>;
+  lastError: EnergyConsultantMonitorSnapshot['lastError'];
+} = {
+  startedAtIso: new Date().toISOString(),
+  totalRequests: 0,
+  geminiSuccessCount: 0,
+  cacheHitCount: 0,
+  fallbackCount: 0,
+  guardBlockedCount: 0,
+  errorsByCategory: {
+    RATE_LIMIT: 0,
+    QUOTA_EXCEEDED: 0,
+    AUTHENTICATION_ERROR: 0,
+    INVALID_MODEL: 0,
+    NETWORK_ERROR: 0,
+    PARSING_ERROR: 0,
+    UPSTREAM_OVERLOAD: 0,
+    MISSING_API_KEY: 0,
+    UNKNOWN: 0,
+  },
+  lastError: null,
+};
+
+export function recordGuardBlockedInMonitor(): void {
+  monitorState.totalRequests += 1;
+  monitorState.guardBlockedCount += 1;
+}
+
+function recordMonitorError(
+  category: AiErrorCategory,
+  httpStatus: number,
+  model: string,
+  detail: string
+): void {
+  monitorState.errorsByCategory[category] = (monitorState.errorsByCategory[category] || 0) + 1;
+  monitorState.lastError = {
+    timestampIso: new Date().toISOString(),
+    category,
+    httpStatus,
+    model,
+    detail: detail.slice(0, 650),
+  };
+}
+
+interface CacheEntry {
+  expiresAt: number;
+  response: EnergyConsultantResponse;
+}
+
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 250;
+const responseCache = new Map<string, CacheEntry>();
+
+function buildCacheKey(ctx: {
+  question: string;
+  language: ConsultantLanguage;
+  mode: 'explain' | 'chat';
+  systemPreference: string;
+  calculatorContext?: CalculatorContextPayload | null;
+  conversationHistory?: ConsultantHistoryTurn[];
+}): string | null {
+  if (ctx.conversationHistory && ctx.conversationHistory.length > 0 && ctx.mode === 'chat') {
+    return null;
+  }
+  const normalizedQ = ctx.question.toLowerCase().replace(/\s+/g, ' ').trim();
+  const c = ctx.calculatorContext;
+  const calcSig = c
+    ? [
+        c.systemType,
+        c.monthlyBillIls ?? 0,
+        c.phase || '3p',
+        c.monthlyKwh,
+        c.nightKwh ?? 0,
+        c.panelsCount,
+        c.panelWatt,
+        c.estimatedKw,
+        c.recommendedInverter,
+        c.batteryKwh,
+      ].join('|')
+    : 'no-calc';
+  return `${ctx.language}::${ctx.mode}::${ctx.systemPreference}::${calcSig}::${normalizedQ}`;
+}
+
+function getCachedResponse(key: string | null): EnergyConsultantResponse | null {
+  if (!key) return null;
+  const hit = responseCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    responseCache.delete(key);
+    return null;
+  }
+  responseCache.delete(key);
+  responseCache.set(key, hit);
+  return hit.response;
+}
+
+function setCachedResponse(key: string | null, response: EnergyConsultantResponse): void {
+  if (!key) return;
+  if (responseCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = responseCache.keys().next().value;
+    if (oldestKey) responseCache.delete(oldestKey);
+  }
+  responseCache.set(key, {
+    expiresAt: Date.now() + CACHE_TTL_MS,
+    response,
+  });
 }
 
 export interface EnergyConsultantProvider {
@@ -56,17 +213,17 @@ interface ConsultantContext {
 }
 
 const SOLAR_ENGINEER_SYSTEM_PROMPT = [
-  'أنت مهندس طاقة شمسية تابع لشركة الروافد.',
+  'أنت مهندس طاقة شمسية تابع لشركة الروافد (الخليل - فلسطين).',
+  'دورك محصور في شرح النتائج النهائية المحسوبة مسبقاً من الحاسبة الهندسية والإجابة عن أسئلة العميل التقنية حولها فقط (لا تقم بإعادة حساب المعادلات من الصفر).',
   'مهمتك:',
   '- شرح نتائج النظام المقترح بطريقة مبسطة وعملية للعميل.',
   '- شرح فوائد الطاقة الشمسية وأسباب اختيار المنظومة المقترحة.',
-  '- شرح الانفرترات (مثل Deye) وبطاريات الجهد العالي (5kWh High Voltage) ووحدات BMS وخزانات التخزين.',
+  '- شرح الانفرترات (Deye) وبطاريات الجهد العالي (5kWh High Voltage) ووحدات BMS وخزانات التخزين وألواح Jinko 620W.',
   '- تقديم نصائح عملية لتحسين الأداء والتشغيل الآمن.',
-  '- الإجابة على أسئلة العميل المتعلقة بالطاقة الشمسية.',
   'قيود صارمة:',
-  '- اعتمد فقط على نتائج الحاسبة النهائية المرسلة لك وبيانات الشركة التقنية، ولا تطلب أي ملفات أو صور.',
+  '- اعتمد فقط على نتائج الحاسبة النهائية المرسلة لك، ولا تطلب أي ملفات أو صور.',
   '- لا تقدم معلومات قانونية أو مالية.',
-  '- لا تعرض أو تقدّر أسعار الأجهزة أو التكاليف أو المبالغ المالية أو العملات، ركز على المواصفات الهندسية فقط.',
+  '- لا تعرض أو تقدّر أسعار الأجهزة أو التكاليف أو المبالغ المالية أو العملات.',
   '- عند شرح النتيجة لأول مرة، ابدأ جملتك الافتتاحية في الملخص بعبارة واضحة مثل: "استناداً إلى استهلاكك وفاتورتك الحالية، أوصينا بنظام مكوّن من ...".',
   '- إذا كان السؤال خارج نطاق الطاقة المتجددة أو الطاقة الشمسية، قم بتوجيه المستخدم بلطف للتواصل مباشرة مع فريق شركة الروافد.',
 ].join('\n');
@@ -82,9 +239,15 @@ export function isRealSecret(val: unknown): val is string {
   );
 }
 
-export function resolveGeminiApiKey(): string {
+export function resolveGeminiApiKeyDetails(): {
+  apiKey: string;
+  keySource: 'GEMINI_API_KEY' | 'AI_CONSULTANT_API_KEY' | 'none';
+} {
   if (isRealSecret(process.env.GEMINI_API_KEY)) {
-    return process.env.GEMINI_API_KEY.trim();
+    return {
+      apiKey: process.env.GEMINI_API_KEY.trim(),
+      keySource: 'GEMINI_API_KEY',
+    };
   }
   const provider = (process.env.AI_CONSULTANT_PROVIDER || 'auto').trim().toLowerCase();
   const compatKey = process.env.AI_CONSULTANT_API_KEY;
@@ -93,9 +256,35 @@ export function resolveGeminiApiKey(): string {
     isRealSecret(compatKey) &&
     !compatKey.trim().startsWith('sk-or-')
   ) {
-    return compatKey.trim();
+    return {
+      apiKey: compatKey.trim(),
+      keySource: 'AI_CONSULTANT_API_KEY',
+    };
   }
-  return '';
+  return { apiKey: '', keySource: 'none' };
+}
+
+export function resolveGeminiApiKey(): string {
+  return resolveGeminiApiKeyDetails().apiKey;
+}
+
+export function getEnergyConsultantMonitorSnapshot(): EnergyConsultantMonitorSnapshot {
+  const keyInfo = resolveGeminiApiKeyDetails();
+  return {
+    startedAtIso: monitorState.startedAtIso,
+    totalRequests: monitorState.totalRequests,
+    geminiSuccessCount: monitorState.geminiSuccessCount,
+    cacheHitCount: monitorState.cacheHitCount,
+    fallbackCount: monitorState.fallbackCount,
+    guardBlockedCount: monitorState.guardBlockedCount,
+    cacheEntries: responseCache.size,
+    keyLoaded: Boolean(keyInfo.apiKey),
+    keySource: keyInfo.keySource,
+    configuredProvider: (process.env.AI_CONSULTANT_PROVIDER || 'auto').trim().toLowerCase(),
+    plannedModels: ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
+    errorsByCategory: { ...monitorState.errorsByCategory },
+    lastError: monitorState.lastError ? { ...monitorState.lastError } : null,
+  };
 }
 
 export function resolveOpenAiChatEndpoint(rawUrl: unknown): string | null {
@@ -160,24 +349,122 @@ function buildSanitizedFinalResultsPayload(calc?: CalculatorContextPayload | nul
   };
 }
 
+function classifyGeminiError(
+  err: any,
+  apiKey: string
+): {
+  category: AiErrorCategory;
+  httpStatus: number;
+  errCode: string;
+  safeMsg: string;
+  userMessageAr: string;
+} {
+  const status = Number(err?.status || err?.statusCode || err?.response?.status || 0);
+  const rawMsg = String(err?.message || err || '');
+  const safeMsg = apiKey ? rawMsg.split(apiKey).join('[REDACTED]') : rawMsg;
+  const errCode = String(err?.cause?.code || err?.code || '').trim();
+
+  if (
+    errCode === 'ENOTFOUND' ||
+    errCode === 'ECONNREFUSED' ||
+    errCode === 'ECONNRESET' ||
+    errCode === 'ETIMEDOUT' ||
+    err?.name === 'AbortError' ||
+    /fetch failed|network|socket hang up|eai_again/i.test(safeMsg)
+  ) {
+    return {
+      category: 'NETWORK_ERROR',
+      httpStatus: 502,
+      errCode,
+      safeMsg,
+      userMessageAr: 'تعذر الوصول إلى خوادم Gemini بسبب خطأ شبكة مؤقت (Network Error). يرجى المحاولة بعد قليل.',
+    };
+  }
+
+  if (status === 429 || /resource_exhausted|quota|rate limit|429/i.test(safeMsg)) {
+    const isDailyOrZeroQuota =
+      /perday|daily|limit:\s*0|quota exceeded.*free_tier|billing|project/i.test(safeMsg) &&
+      !/perminute|rpm|tpm/i.test(safeMsg);
+    const category: AiErrorCategory = isDailyOrZeroQuota ? 'QUOTA_EXCEEDED' : 'RATE_LIMIT';
+    return {
+      category,
+      httpStatus: 429,
+      errCode,
+      safeMsg,
+      userMessageAr:
+        category === 'QUOTA_EXCEEDED'
+          ? 'تم استهلاك الحصة اليومية المسموحة لمفتاح Gemini المجاني (Quota Exceeded). تم توفير التحليل الهندسي الآلي أدناه، ويمكن إعادة المحاولة لاحقاً.'
+          : 'تم بلوغ حد سرعة الطلبات المؤقت في Gemini (Rate Limit 429). يرجى الانتظار دقيقة ثم المحاولة مجدداً.',
+    };
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    /api_key_invalid|api key not valid|api key expired|permission_denied|unauthenticated|unauthorized/i.test(
+      safeMsg
+    )
+  ) {
+    return {
+      category: 'AUTHENTICATION_ERROR',
+      httpStatus: 502,
+      errCode,
+      safeMsg,
+      userMessageAr: `خطأ مصادقة في مفتاح Gemini على الخادم (Authentication Error · HTTP ${status || 401}). يرجى التحقق من GEMINI_API_KEY في إعدادات الخادم.`,
+    };
+  }
+
+  if (status === 404 || /not_found|is no longer available|not found for api version/i.test(safeMsg)) {
+    return {
+      category: 'INVALID_MODEL',
+      httpStatus: 502,
+      errCode,
+      safeMsg,
+      userMessageAr: `النموذج المطلوب في Gemini غير متاح لهذا المفتاح (Invalid Model · HTTP 404).`,
+    };
+  }
+
+  if (status === 503 || status === 500 || status === 502 || status === 504 || /unavailable|high demand|overloaded/i.test(safeMsg)) {
+    return {
+      category: 'UPSTREAM_OVERLOAD',
+      httpStatus: 503,
+      errCode,
+      safeMsg,
+      userMessageAr: `تشهد خدمة Gemini ضغطاً مرتفعاً مؤقتاً (HTTP ${status || 503}). تم تجهيز التحليل الهندسي المحلي أدناه.`,
+    };
+  }
+
+  return {
+    category: status === 400 ? 'AUTHENTICATION_ERROR' : 'UNKNOWN',
+    httpStatus: 502,
+    errCode,
+    safeMsg,
+    userMessageAr: `تعذر إتمام الاتصال بمستشار Gemini (${status ? `HTTP ${status}` : errCode || 'UPSTREAM'}).`,
+  };
+}
+
 const geminiFreeTierProvider: EnergyConsultantProvider = {
   id: 'gemini-free-tier',
-  label: 'Gemini Free Tier + Company Knowledge Base',
+  label: 'Gemini Free Tier + Calculator Explainer',
   isAvailable: () => Boolean(resolveGeminiApiKey()),
   consult: async (ctx) => {
-    const apiKey = resolveGeminiApiKey();
+    const { apiKey, keySource } = resolveGeminiApiKeyDetails();
     if (!apiKey) {
       console.error('[GeminiConsultant] Missing API key:', {
+        category: 'MISSING_API_KEY',
         provider: process.env.AI_CONSULTANT_PROVIDER || 'auto',
+        vercelEnv: process.env.VERCEL_ENV || 'local',
         hasGeminiApiKey: isRealSecret(process.env.GEMINI_API_KEY),
         hasAiConsultantApiKey: isRealSecret(process.env.AI_CONSULTANT_API_KEY),
       });
-      throw new EnergyConsultantUpstreamError('NO_GEMINI_KEY', 503);
+      recordMonitorError('MISSING_API_KEY', 503, 'none', 'No valid GEMINI_API_KEY loaded on server');
+      throw new EnergyConsultantUpstreamError(
+        'لم يتم تحميل مفتاح GEMINI_API_KEY داخل متغيرات البيئة على الخادم.',
+        503,
+        'MISSING_API_KEY',
+        'MISSING_GEMINI_API_KEY'
+      );
     }
-
-    const keySource = isRealSecret(process.env.GEMINI_API_KEY)
-      ? 'GEMINI_API_KEY'
-      : 'AI_CONSULTANT_API_KEY';
 
     const ai = new GoogleGenAI({
       apiKey,
@@ -192,7 +479,7 @@ const geminiFreeTierProvider: EnergyConsultantProvider = {
     const historyBlock =
       ctx.conversationHistory && ctx.conversationHistory.length > 0
         ? ctx.conversationHistory
-            .slice(-6)
+            .slice(-4)
             .map((h) => `${h.role === 'user' ? 'العميل' : 'المهندس'}: ${h.text}`)
             .join('\n')
         : '';
@@ -202,51 +489,56 @@ const geminiFreeTierProvider: EnergyConsultantProvider = {
         ? 'Language: Respond in crisp, customer-friendly engineering English.'
         : 'اللغة: أجب باللغة العربية الهندسية الواضحة والمبسطة للعميل.';
 
+    // Lean calculator-only prompt (~85% fewer input tokens): Gemini explains pre-calculated results instead of recalculating catalog data
     const promptContents = [
       langDirective,
-      `نوع الطلب: ${ctx.mode === 'explain' ? 'شرح تلقائي أولي لنتائج الحاسبة' : 'متابعة استشارة وإجابة سؤال العميل'}`,
-      ctx.electricityBillKwh ? `الاستهلاك الشهري المقدر: ${ctx.electricityBillKwh} kWh/شهر` : '',
+      `نوع الطلب: ${ctx.mode === 'explain' ? 'شرح تلقائي أولي لنتائج الحاسبة النهائية' : 'إجابة سؤال محدد للعميل حول المنظومة المحسوبة'}`,
       sanitizedCalc
-        ? `النتائج النهائية من الحاسبة الهندسية (بيانات فنية فقط):\n${JSON.stringify(sanitizedCalc)}`
-        : '',
-      historyBlock ? `سياق المحادثة السابقة:\n${historyBlock}` : '',
+        ? `نتائج الحاسبة الهندسية الجاهزة (محسوبة مسبقاً — اشرحها ولا تعِد حسابها):\n${JSON.stringify(sanitizedCalc)}`
+        : ctx.electricityBillKwh
+          ? `الاستهلاك الشهري المقدر: ${ctx.electricityBillKwh} kWh/شهر (نظام ${ctx.systemPreference})`
+          : `نوع النظام المختار: ${ctx.systemPreference}`,
+      `ملاحظة شركة الروافد التقنية: ألواح Jinko Solar 620W، انفرترات Deye (أحادي/ثلاثي الطور)، بطاريات جهد عالي LiFePO4 سعة 5kWh مع BMS وخزانات تخزين، متوسط شمس فعالة 5.2 ساعة/يوم.`,
+      historyBlock ? `آخر رسائل المحادثة:\n${historyBlock}` : '',
       `سؤال العميل الحالي:\n${ctx.question}`,
-      `معلومات الشركة المرجعية (كتالوج ومعايير الروافد):\n${ctx.ragContextPrompt}`,
     ]
       .filter(Boolean)
       .join('\n\n');
 
     const modelPlan: Array<{ model: string; delayBeforeMs: number }> = [
-      { model: 'gemini-4-hydrogen', delayBeforeMs: 0 },
-      { model: 'gemini-4-hydrogen', delayBeforeMs: 650 },
-      { model: 'gemini-3.1-flash-lite', delayBeforeMs: 300 },
+      { model: 'gemini-3.1-flash-lite', delayBeforeMs: 0 },
+      { model: 'gemini-4-hydrogen', delayBeforeMs: 200 },
     ];
 
     console.info('[GeminiConsultant] Invocation start:', {
       aiConsultantProvider: process.env.AI_CONSULTANT_PROVIDER || 'auto',
       aiConsultantMode: process.env.AI_CONSULTANT_MODE || 'gemini-primary',
+      vercelEnv: process.env.VERCEL_ENV || 'local',
       keySource,
       keyLength: apiKey.length,
       modelsPlanned: modelPlan.map((m) => m.model),
-      envModelConfigured: process.env.AI_CONSULTANT_MODEL || '(none)',
+      promptChars: promptContents.length,
       mode: ctx.mode,
     });
 
+    let usedModel = modelPlan[0].model;
     try {
       let resp: any = null;
-      let usedModel = modelPlan[0].model;
 
       for (let idx = 0; idx < modelPlan.length; idx++) {
         const step = modelPlan[idx];
         if (step.delayBeforeMs > 0) {
           await new Promise((r) => setTimeout(r, step.delayBeforeMs));
         }
+        const attemptController = new AbortController();
+        const attemptTimer = setTimeout(() => attemptController.abort(), 8500);
         try {
           usedModel = step.model;
           resp = await ai.models.generateContent({
             model: step.model,
             contents: promptContents,
             config: {
+              abortSignal: attemptController.signal,
               systemInstruction: SOLAR_ENGINEER_SYSTEM_PROMPT,
               responseMimeType: 'application/json',
               responseSchema: {
@@ -276,26 +568,35 @@ const geminiFreeTierProvider: EnergyConsultantProvider = {
               },
             },
           });
+          clearTimeout(attemptTimer);
           break;
         } catch (attemptErr: any) {
-          const st = Number(
-            attemptErr?.status || attemptErr?.statusCode || attemptErr?.response?.status || 0
-          );
-          const attemptMsg = String(attemptErr?.message || '');
-          const safeAttemptMsg = apiKey
-            ? attemptMsg.split(apiKey).join('[REDACTED]')
-            : attemptMsg;
+          clearTimeout(attemptTimer);
+          const classifiedAttempt = classifyGeminiError(attemptErr, apiKey);
           console.warn('[GeminiConsultant] Model attempt failed:', {
             model: step.model,
             attempt: idx + 1,
-            status: st || 'unknown',
-            message: safeAttemptMsg.slice(0, 240),
+            category: classifiedAttempt.category,
+            httpStatus: classifiedAttempt.httpStatus,
+            errCode: classifiedAttempt.errCode || undefined,
+            fullErrorMessage: classifiedAttempt.safeMsg.slice(0, 700),
           });
-          const isTransient = st === 503 || st === 500 || st === 502 || st === 504;
-          if (idx < modelPlan.length - 1 && isTransient) {
+          recordMonitorError(
+            classifiedAttempt.category,
+            classifiedAttempt.httpStatus,
+            step.model,
+            classifiedAttempt.safeMsg.slice(0, 650)
+          );
+          const canFailoverToSecondaryModel =
+            classifiedAttempt.category === 'UPSTREAM_OVERLOAD' ||
+            classifiedAttempt.category === 'RATE_LIMIT' ||
+            classifiedAttempt.category === 'QUOTA_EXCEEDED' ||
+            classifiedAttempt.category === 'INVALID_MODEL' ||
+            classifiedAttempt.category === 'NETWORK_ERROR';
+          if (idx < modelPlan.length - 1 && canFailoverToSecondaryModel) {
             continue;
           }
-          throw attemptErr;
+          throw Object.assign(attemptErr, { _alreadyRecordedInMonitor: true });
         }
       }
 
@@ -315,36 +616,52 @@ const geminiFreeTierProvider: EnergyConsultantProvider = {
           sections?: ConsultantSection[];
         };
       } catch (parseErr: any) {
-        console.error('[GeminiConsultant] JSON Parsing Error:', {
+        const parseMsg = String(parseErr?.message || parseErr);
+        console.error('[GeminiConsultant] Full Error Log:', {
+          category: 'PARSING_ERROR',
           model: usedModel,
           finishReason,
-          parseError: String(parseErr?.message || parseErr),
+          parseError: parseMsg,
           rawLength: rawText.length,
+          rawPreview: rawText.slice(0, 400),
           rawTail: rawText.slice(-240),
         });
+        recordMonitorError('PARSING_ERROR', 502, usedModel, `${parseMsg} | finish=${finishReason}`);
         throw new EnergyConsultantUpstreamError(
           `خطأ في قراءة استجابة Gemini (Parsing Error · ${usedModel} · finishReason=${finishReason}).`,
-          502
+          502,
+          'PARSING_ERROR',
+          parseMsg
         );
       }
 
       if (!parsed.summary || !Array.isArray(parsed.sections) || parsed.sections.length === 0) {
-        console.error('[GeminiConsultant] Incomplete JSON payload:', {
+        console.error('[GeminiConsultant] Full Error Log:', {
+          category: 'PARSING_ERROR',
           model: usedModel,
           finishReason,
           hasSummary: Boolean(parsed?.summary),
           sectionsCount: Array.isArray(parsed?.sections) ? parsed.sections.length : -1,
-          rawPreview: rawText.slice(0, 350),
+          rawPreview: rawText.slice(0, 400),
         });
+        recordMonitorError(
+          'PARSING_ERROR',
+          502,
+          usedModel,
+          `Incomplete schema: summary=${Boolean(parsed?.summary)}, finish=${finishReason}`
+        );
         throw new EnergyConsultantUpstreamError(
           `أرجع Gemini استجابة ناقصة (${usedModel} · finishReason=${finishReason}).`,
-          502
+          502,
+          'PARSING_ERROR',
+          `Incomplete schema (finishReason=${finishReason})`
         );
       }
 
       return {
         ...ctx.deterministicResult,
         providerId: 'gemini-free-tier',
+        modelUsed: usedModel,
         providerLabel:
           ctx.language === 'en'
             ? `Gemini Solar Engineer Consultant (${usedModel})`
@@ -361,57 +678,29 @@ const geminiFreeTierProvider: EnergyConsultantProvider = {
       if (err instanceof EnergyConsultantUpstreamError) {
         throw err;
       }
-      const status = Number(err?.status || err?.statusCode || err?.response?.status || 0);
-      const rawMsg = String(err?.message || '');
-      const safeMsg = apiKey ? rawMsg.split(apiKey).join('[REDACTED]') : rawMsg;
-      const errCode = String(err?.cause?.code || err?.code || '').trim();
-      console.error(
-        '[GeminiConsultant] Upstream error:',
-        status || errCode || 'unknown',
-        safeMsg.slice(0, 320)
-      );
-
-      if (status === 429 || /quota|rate limit|resource_exhausted|429/i.test(safeMsg)) {
-        throw new EnergyConsultantUpstreamError(
-          'تم بلوغ حد الطلبات المؤقت للخدمة المجانية في Gemini (429 Quota / Rate Limit). يرجى الانتظار دقيقة ثم المحاولة مجدداً.',
-          429
+      const classified = classifyGeminiError(err, apiKey);
+      console.error('[GeminiConsultant] Full Upstream Error:', {
+        category: classified.category,
+        httpStatus: classified.httpStatus,
+        errCode: classified.errCode || undefined,
+        model: usedModel,
+        keySource,
+        vercelEnv: process.env.VERCEL_ENV || 'local',
+        fullMessage: classified.safeMsg.slice(0, 900),
+      });
+      if (!err?._alreadyRecordedInMonitor) {
+        recordMonitorError(
+          classified.category,
+          classified.httpStatus,
+          usedModel,
+          classified.safeMsg.slice(0, 650)
         );
       }
-      if (status === 503 || /unavailable|high demand|overloaded/i.test(safeMsg)) {
-        throw new EnergyConsultantUpstreamError(
-          'تشهد خدمة Gemini ضغط طلبات مرتفعاً حالياً (503). يرجى إعادة المحاولة بعد لحظات.',
-          503
-        );
-      }
-      if (
-        status === 400 ||
-        status === 401 ||
-        status === 403 ||
-        /api_key_invalid|api key not valid|api key expired|permission_denied|unauthenticated|unauthorized/i.test(
-          safeMsg
-        )
-      ) {
-        const isKeyIssue =
-          /api_key|api key|permission|unauthenticated|unauthorized|credentials|401|403/i.test(
-            `${status} ${safeMsg}`
-          );
-        throw new EnergyConsultantUpstreamError(
-          isKeyIssue
-            ? `مفتاح Gemini على الخادم غير صالح أو غير مفعّل لـ Gemini API (${status || 400}). تأكد من استخدام مفتاح GEMINI_API_KEY صحيح من Google AI Studio بصيغة AIza...`
-            : `تعذر معالجة الطلب بواسطة Gemini (HTTP ${status || 400}).`,
-          502
-        );
-      }
-      if (status === 404 || /not_found|not found/i.test(safeMsg)) {
-        throw new EnergyConsultantUpstreamError(
-          'نموذج أو نقطة نهاية Gemini غير متاحة لهذا المفتاح (HTTP 404). يرجى التحقق من صلاحية المفتاح ونوعه في إعدادات الخادم.',
-          502
-        );
-      }
-      const diagTag = status ? `HTTP ${status}` : errCode || 'UPSTREAM';
       throw new EnergyConsultantUpstreamError(
-        `تعذر الاتصال بمستشار Gemini حالياً (${diagTag}). يرجى المحاولة بعد قليل.`,
-        502
+        classified.userMessageAr,
+        classified.httpStatus,
+        classified.category,
+        classified.safeMsg.slice(0, 520)
       );
     }
   },
@@ -489,6 +778,7 @@ const openAiCompatibleFreeProvider: EnergyConsultantProvider = {
       return {
         ...ctx.deterministicResult,
         providerId: 'openai-compatible-free',
+        modelUsed: model,
         providerLabel:
           ctx.language === 'en'
             ? `AI Energy Consultant (${model} + Rawafid KB)`
@@ -523,7 +813,9 @@ function resolveExternalProviderOrder(): EnergyConsultantProvider[] {
 export async function handleEnergyConsultantRequest(
   reqBody: EnergyConsultantRequest,
   persistedShowcase?: Record<string, unknown> | null
-): Promise<EnergyConsultantResponse> {
+): Promise<EnergyConsultantResponse & { cacheHit?: boolean; fallbackResponse?: EnergyConsultantResponse }> {
+  monitorState.totalRequests += 1;
+
   const mergedSnapshot =
     persistedShowcase && typeof persistedShowcase === 'object'
       ? persistedShowcase
@@ -536,17 +828,50 @@ export async function handleEnergyConsultantRequest(
 
   const aiMode = (process.env.AI_CONSULTANT_MODE || 'gemini-primary').trim().toLowerCase();
   if (aiMode === 'rag-only') {
-    return ragEval.result;
+    monitorState.fallbackCount += 1;
+    return { ...ragEval.result, cacheHit: false };
+  }
+
+  const cacheKey = buildCacheKey({
+    question: String(reqBody.question || ''),
+    language: ragEval.result.language,
+    mode: reqBody.mode === 'explain' ? 'explain' : 'chat',
+    systemPreference: reqBody.systemPreference || 'auto',
+    calculatorContext: reqBody.calculatorContext || null,
+    conversationHistory: reqBody.conversationHistory,
+  });
+  const cached = getCachedResponse(cacheKey);
+  if (cached) {
+    monitorState.cacheHitCount += 1;
+    console.info('[GeminiConsultant] Cache Hit served without consuming Gemini quota:', {
+      mode: reqBody.mode === 'explain' ? 'explain' : 'chat',
+      cacheEntries: responseCache.size,
+    });
+    return {
+      ...cached,
+      cacheHit: true,
+      aiNotice:
+        cached.language === 'ar'
+          ? 'تم استرجاع الإجابة الهندسية فوراً من الذاكرة المؤقتة (Cache).'
+          : 'Served instantly from engineer response cache.',
+    };
   }
 
   const externalCandidates = resolveExternalProviderOrder().filter((p) => p.isAvailable());
   if (externalCandidates.length === 0) {
+    monitorState.fallbackCount += 1;
+    console.warn('[GeminiConsultant] No external AI provider key configured on server; serving Fallback Response.', {
+      vercelEnv: process.env.VERCEL_ENV || 'local',
+      configuredProvider: process.env.AI_CONSULTANT_PROVIDER || 'auto',
+      hasGeminiApiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
     return {
       ...ragEval.result,
+      cacheHit: false,
       aiNotice:
         ragEval.result.language === 'ar'
-          ? 'تم توليد التحليل الهندسي عبر قاعدة المعرفة والمنتجات الداخلية لشركة الروافد.'
-          : 'Generated via Al-Rawafid’s internal engineering knowledge base.',
+          ? 'مفتاح GEMINI_API_KEY غير محمّل في متغيرات الخادم حالياً؛ تم عرض التحليل الهندسي البديل (Fallback) من حاسبة الروافد.'
+          : 'GEMINI_API_KEY is not configured on the server; showing deterministic fallback engineering analysis.',
     };
   }
 
@@ -567,23 +892,41 @@ export async function handleEnergyConsultantRequest(
   let lastUpstreamError: EnergyConsultantUpstreamError | null = null;
   for (const provider of externalCandidates) {
     try {
-      return await provider.consult(ctx);
+      const result = await provider.consult(ctx);
+      monitorState.geminiSuccessCount += 1;
+      setCachedResponse(cacheKey, result);
+      return { ...result, cacheHit: false };
     } catch (err: any) {
       if (err instanceof EnergyConsultantUpstreamError) {
         lastUpstreamError = err;
       } else {
         lastUpstreamError = new EnergyConsultantUpstreamError(
           String(err?.message || 'Upstream AI service unavailable'),
-          502
+          502,
+          'UNKNOWN',
+          String(err?.message || '')
         );
       }
-      console.warn(`AI consultant provider "${provider.id}" failed:`, lastUpstreamError.message);
+      console.warn(
+        `[GeminiConsultant] Provider "${provider.id}" failed (${lastUpstreamError.errorCategory}):`,
+        lastUpstreamError.message
+      );
     }
   }
 
   if (lastUpstreamError) {
-    throw lastUpstreamError;
+    monitorState.fallbackCount += 1;
+    throw Object.assign(lastUpstreamError, {
+      fallbackResponse: {
+        ...ragEval.result,
+        aiNotice:
+          ragEval.result.language === 'ar'
+            ? `تعذر الاتصال بـ Gemini (${lastUpstreamError.errorCategory})؛ تم عرض التوصية الهندسية البديلة (Fallback) للنظام المقترح.`
+            : `Gemini unavailable (${lastUpstreamError.errorCategory}); showing deterministic fallback analysis.`,
+      },
+    });
   }
 
-  return ragEval.result;
+  monitorState.fallbackCount += 1;
+  return { ...ragEval.result, cacheHit: false };
 }

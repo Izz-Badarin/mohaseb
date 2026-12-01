@@ -1,6 +1,7 @@
 import {
   EnergyConsultantUpstreamError,
   handleEnergyConsultantRequest,
+  recordGuardBlockedInMonitor,
 } from '../../server/energyConsultant.js';
 import {
   evaluateEnergyConsultantGuard,
@@ -27,6 +28,7 @@ export default async function handler(req: any, res: any) {
   try {
     guard = evaluateEnergyConsultantGuard(req, body);
     if (guard.ok === false) {
+      recordGuardBlockedInMonitor();
       if (guard.retryAfterSeconds) {
         res.setHeader('Retry-After', String(guard.retryAfterSeconds));
       }
@@ -75,14 +77,18 @@ export default async function handler(req: any, res: any) {
         status: result.providerId === 'local-knowledge-engine' ? 'fallback' : 'success',
         userKey: guard.userKey,
         modelUsed:
-          result.providerId === 'gemini-free-tier' ? 'gemini-4-hydrogen' : result.providerId,
+          result.modelUsed ||
+          (result.providerId === 'gemini-free-tier' ? 'gemini-4-hydrogen' : result.providerId),
         mode: guard.mode,
+        cacheHit: Boolean(result.cacheHit),
       },
     });
   } catch (err: any) {
     console.error('[Vercel /api/ai/energy-consultant] Handler error:', {
       name: err?.name || 'Error',
       statusCode: err?.statusCode || 502,
+      errorCategory: err?.errorCategory || 'UNKNOWN',
+      diagnosticDetail: String(err?.diagnosticDetail || '').slice(0, 400),
       message: String(err?.message || err).slice(0, 320),
     });
 
@@ -100,7 +106,10 @@ export default async function handler(req: any, res: any) {
       res.status(err.statusCode).json({
         ok: false,
         error: err.message,
+        errorCategory: err.errorCategory,
+        diagnosticDetail: err.diagnosticDetail,
         status: mappedStatus,
+        fallbackResponse: (err as any).fallbackResponse || null,
         usageMeta: {
           ...fallbackMeta,
           status: mappedStatus,
@@ -112,6 +121,7 @@ export default async function handler(req: any, res: any) {
     res.status(502).json({
       ok: false,
       error: `تعذر إتمام الاستشارة الهندسية على الخادم (${String(err?.message || 'Internal Error').slice(0, 120)}).`,
+      errorCategory: 'UNKNOWN',
       status: 'error',
       usageMeta: {
         ...fallbackMeta,

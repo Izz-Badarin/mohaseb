@@ -83,6 +83,7 @@ export interface EnergyConsultantUsageMeta {
   userKey: string;
   modelUsed: string;
   mode: 'explain' | 'chat';
+  cacheHit?: boolean;
 }
 
 export interface EnergyConsultantResponse {
@@ -90,12 +91,14 @@ export interface EnergyConsultantResponse {
   language: ConsultantLanguage;
   providerId: 'local-knowledge-engine' | 'gemini-free-tier' | 'openai-compatible-free';
   providerLabel: string;
+  modelUsed?: string;
   summary: string;
   sections: ConsultantSection[];
   matchedItems: ConsultantMatchedItem[];
   quoteDraft: ConsultantQuoteDraft;
   disclaimer: string;
   aiNotice?: string;
+  cacheHit?: boolean;
   usageMeta?: EnergyConsultantUsageMeta;
   capabilities: {
     supportsPdfAnalysisReady: boolean;
@@ -844,21 +847,58 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
       ? `استناداً إلى استهلاكك وفاتورتك الحالية${calcCtx.monthlyBillIls ? ` (${calcCtx.monthlyBillIls.toLocaleString()} ₪)` : ''} وتصميم التوسع الهندسي (${calcCtx.monthlyKwh} kWh/شهر): `
       : '';
 
-    const summary = usingCalcBaseline && calcCtx
-      ? `${calcPrefixAr}أوصينا بنظام ${targetConnectionAr} مكوّن من ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W (${calcCtx.estimatedKw} kWp) مع انفرتر ${inverterRec}${snappedBatteryKwh > 0 ? ` و${calcCtx.hvModulesCount ?? calcCtx.batteryCount ?? Math.max(1, Math.ceil(snappedBatteryKwh / 5))} بطارية High Voltage (${snappedBatteryKwh} kWh)${calcCtx.bmsCount ? ` + ${calcCtx.bmsCount} BMS` : ''}${calcCtx.storageCabinetsCount ? ` + ${calcCtx.storageCabinetsCount} خزانة تخزين` : ''}` : ''}${calcCtx.coveragePercent ? ` ليغطي نحو ${calcCtx.coveragePercent}% من احتياجك الشهري.` : '.'}`
-      : intent.targetKw
-        ? `لمشروع بقدرة ${estimatedKw} كيلوواط (${targetConnectionAr}) باستخدام ألواح جينكو ${panelWatts} واط وانفرترات Deye، يلزم كحد أدنى ${minPanelsExact} لوحاً (${pvKwExact} kWp)، ويُوصى هندسياً بتركيب ${recommendedPanelsOversized} لوحاً (${pvKwRecommended} kWp) بإنتاج متوقع ~${estDailyGen} kWh/يوم.`
-        : intent.dailyKwh
-          ? `يُنصح بمنظومة شمسية بقدرة تقارب ${estimatedKw} كيلوواط (${minPanelsExact}–${recommendedPanelsOversized} لوح Jinko ${panelWatts}W) مع ${snappedBatteryKwh > 0 ? `بنك بطاريات ليثيوم بسعة ${snappedBatteryKwh} kWh` : 'ربط شبكي On-Grid'}، بإنتاج شمسي متوقع ~${estDailyGen} kWh/يوم (~${annualYieldKwh.toLocaleString()} kWh/سنة).`
-          : matchedProducts.length > 0
-            ? `اعتماداً على قاعدة بيانات المنتجات في شركة الروافد (${matchedProducts[0].title}) والمعايير الهندسية المعتمدة، إليك التوصية الفنية المبدئية (لقدرة مرجعية ${estimatedKw} كيلوواط):`
-            : `وفق قاعدة المعرفة الهندسية لشركة الروافد ومنتجات Deye وJinko المعتمدة، إليك التوصية الهندسية الأولية وحساب الكميات المبدئي لقدرة مرجعية ${estimatedKw} كيلوواط:`;
+    const isExplainMode = req.mode === 'explain';
+    const qNormFallback = normalizeDigits(question).toLowerCase();
+    const hasAnySolarDomainTerm =
+      Boolean(
+        intent.targetKw ||
+          intent.dailyKwh ||
+          intent.monthlyKwh ||
+          intent.asksDeye ||
+          intent.asksJinko ||
+          intent.asksBattery ||
+          intent.asksHybrid ||
+          intent.asksOffGrid ||
+          intent.asksOnGrid ||
+          intent.asksPump ||
+          intent.asksSavings
+      ) ||
+      /شمس|طاقة|كهرباء|فاتور|فاز|واط|كيلو|نظام|منظوم|تخزين|شحن|صيان|كفال|solar|pv|kwh|kw|watt|inverter|panel|battery|phase|bill|roof|grid/i.test(
+        qNormFallback
+      );
+
+    let summary: string;
+    if (!isExplainMode && question.length >= 3 && !hasAnySolarDomainTerm) {
+      summary =
+        'هذا المستشار متخصص في شرح نتائج منظومات الطاقة الشمسية (الألواح، الانفرترات، والبطاريات) لشركة الروافد. للاستفسارات العامة خارج نطاق الطاقة المتجددة أو لطلبات الدراسة الميدانية، يُرجى التواصل مباشرة مع فريق شركة الروافد.';
+    } else if (!isExplainMode && usingCalcBaseline && calcCtx && intent.asksBattery && !intent.asksDeye && !intent.asksJinko) {
+      summary =
+        snappedBatteryKwh > 0
+          ? `بخصوص التخزين الليلي في منظومتك المقترحة: تم تخصيص ${calcCtx.hvModulesCount ?? calcCtx.batteryCount ?? Math.max(1, Math.ceil(snappedBatteryKwh / 5))} وحدة بطارية High Voltage بسعة إجمالية ${snappedBatteryKwh} kWh${calcCtx.bmsCount ? ` مع ${calcCtx.bmsCount} وحدة BMS` : ''}${calcCtx.storageCabinetsCount ? ` و${calcCtx.storageCabinetsCount} خزانة تخزين` : ''} لتغطية استهلاكك الليلي البالغ ${calcCtx.nightKwh ?? 0} kWh/يوم بكفاءة وأمان.`
+          : `وفق معطيات الحاسبة الحالية تم اختيار نظام متصل بالشبكة On-Grid (بدون بطاريات). إذا كنت ترغب بتغطية أحمال ليلية أو الحماية من انقطاع الكهرباء، ننصح بالتحويل إلى نظام هجين (Hybrid) مع بطاريات LiFePO4 بسعة تبدأ من 5–10 kWh.`;
+    } else if (!isExplainMode && usingCalcBaseline && calcCtx && intent.asksDeye && !intent.asksBattery) {
+      summary = `بخصوص الانفرتر المقترح في نتيجتك: تم ترشيح ${inverterRec} ليتوافق مع تغذية (${calcCtx.phase === '1p' ? 'فاز واحد 230V' : '3 فاز 380V'}) ومع ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W (${calcCtx.estimatedKw} kWp)، مع دعم المراقبة الذكية والتحول الفوري للنظام الهجين.`;
+    } else if (!isExplainMode && usingCalcBaseline && calcCtx && (intent.asksJinko || /شتاء|غيم|غيوم|غبار|سطح|مساح/i.test(qNormFallback))) {
+      summary = `بخصوص الألواح الشمسية في نتيجتك: تعتمد المنظومة على ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W N-Type بقدرة إجمالية ${calcCtx.estimatedKw} kWp (محسوبة على متوسط 5.2 ساعة شمس فعالة يومياً)، وتتميز ألواح N-Type بأداء مستقر في الحرارة العالية والأجواء الغائمة الجزئية.`;
+    } else if (!isExplainMode && usingCalcBaseline && calcCtx && (intent.asksSavings || /توفير|فاتور|استهلاك/i.test(qNormFallback))) {
+      summary = `بخصوص التوفير في فاتورتك (${calcCtx.monthlyBillIls ? `${calcCtx.monthlyBillIls.toLocaleString()} ₪` : `${calcCtx.monthlyKwh} kWh/شهر`}): تُنتج المنظومة المقترحة (${calcCtx.estimatedKw} kWp) ما يقارب ${estDailyGen} kWh يومياً لتغطية نحو ${calcCtx.coveragePercent ?? 90}% من استهلاكك وتخفيض الفاتورة الشهرية بشكل ملموس.`;
+    } else if (usingCalcBaseline && calcCtx) {
+      summary = `${calcPrefixAr}أوصينا بنظام ${targetConnectionAr} مكوّن من ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W (${calcCtx.estimatedKw} kWp) مع انفرتر ${inverterRec}${snappedBatteryKwh > 0 ? ` و${calcCtx.hvModulesCount ?? calcCtx.batteryCount ?? Math.max(1, Math.ceil(snappedBatteryKwh / 5))} بطارية High Voltage (${snappedBatteryKwh} kWh)${calcCtx.bmsCount ? ` + ${calcCtx.bmsCount} BMS` : ''}${calcCtx.storageCabinetsCount ? ` + ${calcCtx.storageCabinetsCount} خزانة تخزين` : ''}` : ''}${calcCtx.coveragePercent ? ` ليغطي نحو ${calcCtx.coveragePercent}% من احتياجك الشهري.` : '.'}`;
+    } else if (intent.targetKw) {
+      summary = `لمشروع بقدرة ${estimatedKw} كيلوواط (${targetConnectionAr}) باستخدام ألواح جينكو ${panelWatts} واط وانفرترات Deye، يلزم كحد أدنى ${minPanelsExact} لوحاً (${pvKwExact} kWp)، ويُوصى هندسياً بتركيب ${recommendedPanelsOversized} لوحاً (${pvKwRecommended} kWp) بإنتاج متوقع ~${estDailyGen} kWh/يوم.`;
+    } else if (intent.dailyKwh) {
+      summary = `يُنصح بمنظومة شمسية بقدرة تقارب ${estimatedKw} كيلوواط (${minPanelsExact}–${recommendedPanelsOversized} لوح Jinko ${panelWatts}W) مع ${snappedBatteryKwh > 0 ? `بنك بطاريات ليثيوم بسعة ${snappedBatteryKwh} kWh` : 'ربط شبكي On-Grid'}، بإنتاج شمسي متوقع ~${estDailyGen} kWh/يوم (~${annualYieldKwh.toLocaleString()} kWh/سنة).`;
+    } else if (matchedProducts.length > 0) {
+      summary = `اعتماداً على قاعدة بيانات المنتجات في شركة الروافد (${matchedProducts[0].title}) والمعايير الهندسية المعتمدة، إليك التوصية الفنية المبدئية (لقدرة مرجعية ${estimatedKw} كيلوواط):`;
+    } else {
+      summary = `وفق قاعدة المعرفة الهندسية لشركة الروافد ومنتجات Deye وJinko المعتمدة، إليك التوصية الهندسية الأولية وحساب الكميات المبدئي لقدرة مرجعية ${estimatedKw} كيلوواط:`;
+    }
 
     result = {
       ok: true,
       language: 'ar',
       providerId: 'local-knowledge-engine',
-      providerLabel: 'محرك المعرفة الهندسي للروافد (RAG · تقني بدون أسعار)',
+      providerLabel: 'محرك المعرفة الهندسي للروافد (Fallback الآمن)',
       summary,
       sections: [
         {

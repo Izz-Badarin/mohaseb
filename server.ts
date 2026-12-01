@@ -8,8 +8,10 @@ import { GoogleGenAI, Type } from '@google/genai';
 import {
   EnergyConsultantUpstreamError,
   extractJsonObject,
+  getEnergyConsultantMonitorSnapshot,
   handleEnergyConsultantRequest,
   isRealSecret,
+  recordGuardBlockedInMonitor,
   resolveGeminiApiKey,
   resolveOpenAiChatEndpoint,
 } from './server/energyConsultant.js';
@@ -824,10 +826,13 @@ async function startServer() {
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const mail = getEmailDeliveryStatus();
+    const aiMonitor = getEnergyConsultantMonitorSnapshot();
     res.json({
       ok: true,
       service: 'rawafid-erp',
+      vercelEnv: process.env.VERCEL_ENV || 'local',
       freeImageGeneration: true,
       ragConsultantReady: true,
       aiConfigured: Boolean(
@@ -838,6 +843,7 @@ async function startServer() {
       ),
       emailConfigured: mail.emailConfigured,
       emailProvider: mail.provider,
+      aiMonitor,
     });
   });
 
@@ -1140,6 +1146,7 @@ async function startServer() {
     const guard = evaluateEnergyConsultantGuard(req, body);
 
     if (guard.ok === false) {
+      recordGuardBlockedInMonitor();
       if (guard.retryAfterSeconds) {
         res.setHeader('Retry-After', String(guard.retryAfterSeconds));
       }
@@ -1200,19 +1207,30 @@ async function startServer() {
           status: response.providerId === 'local-knowledge-engine' ? 'fallback' : 'success',
           userKey: guard.userKey,
           modelUsed:
-            response.providerId === 'gemini-free-tier'
+            response.modelUsed ||
+            (response.providerId === 'gemini-free-tier'
               ? 'gemini-4-hydrogen'
-              : response.providerId,
+              : response.providerId),
           mode: guard.mode,
+          cacheHit: Boolean(response.cacheHit),
         },
       });
     } catch (err: any) {
       if (err instanceof EnergyConsultantUpstreamError) {
         const mappedStatus = err.statusCode === 429 ? 'rate_limited' : 'error';
+        console.error('[Server /api/ai/energy-consultant] Upstream failure:', {
+          statusCode: err.statusCode,
+          errorCategory: err.errorCategory,
+          diagnosticDetail: err.diagnosticDetail,
+          message: err.message,
+        });
         res.status(err.statusCode).json({
           ok: false,
           error: err.message,
+          errorCategory: err.errorCategory,
+          diagnosticDetail: err.diagnosticDetail,
           status: mappedStatus,
+          fallbackResponse: (err as any).fallbackResponse || null,
           usageMeta: {
             charCount: guard.charCount,
             requestCountInHour: guard.hourCount,
@@ -1230,6 +1248,7 @@ async function startServer() {
       res.status(502).json({
         ok: false,
         error: 'تعذر معالجة طلب الاستشارة الهندسية حالياً. يرجى المحاولة بعد قليل.',
+        errorCategory: 'UNKNOWN',
         status: 'error',
         usageMeta: {
           charCount: guard.charCount,

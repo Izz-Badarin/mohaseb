@@ -744,6 +744,8 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
             : `خطأ من الخادم (HTTP ${resp.status}${rawSnippet ? `: ${rawSnippet}` : ''}).`;
         console.error('[SmartEnergyCenter] Consultant API HTTP error:', {
           status: resp.status,
+          errorCategory: data?.errorCategory || 'UNKNOWN',
+          diagnosticDetail: data?.diagnosticDetail || undefined,
           contentType,
           error: errMsg,
           rawPreview: rawText.slice(0, 300),
@@ -751,6 +753,26 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
         setAiError(errMsg);
         if (resp.status === 429) {
           setCooldownRemainingSec(Math.max(4, Number(data?.retryAfterSeconds) || 4));
+        }
+        if (data?.fallbackResponse && typeof data.fallbackResponse?.summary === 'string') {
+          const fallbackRes = data.fallbackResponse as EnergyConsultantResponse;
+          onChangeConsultationResult(fallbackRes);
+          setChatMessages((prev) => [
+            ...prev.slice(-10),
+            {
+              id: `u-${Date.now()}`,
+              role: 'user',
+              text: q,
+              timestampIso: new Date().toISOString(),
+            },
+            {
+              id: `a-${Date.now() + 1}`,
+              role: 'assistant',
+              text: fallbackRes.summary,
+              result: fallbackRes,
+              timestampIso: new Date().toISOString(),
+            },
+          ]);
         }
         const meta = data?.usageMeta;
         void recordAiUsageLog({
@@ -766,7 +788,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
           provider: 'guard',
           mode,
           systemType: calcState.systemType,
-          errorReason: errMsg.slice(0, 220),
+          errorReason: `${data?.errorCategory ? `[${data.errorCategory}] ` : ''}${errMsg}`.slice(0, 220),
           userLabel: clientSessionId,
         });
         return;
@@ -2310,6 +2332,11 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                             </span>
                           )}
                         </div>
+                        {msg.result?.aiNotice && (
+                          <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                            {msg.result.aiNotice}
+                          </div>
+                        )}
                         <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed">
                           {msg.text}
                         </p>
@@ -2356,6 +2383,11 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                       {consultationResult.providerLabel}
                     </span>
                   </div>
+                  {consultationResult.aiNotice && (
+                    <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                      {consultationResult.aiNotice}
+                    </div>
+                  )}
                   <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed">
                     {consultationResult.summary}
                   </p>

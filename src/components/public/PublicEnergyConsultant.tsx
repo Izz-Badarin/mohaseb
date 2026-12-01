@@ -135,7 +135,16 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
           typeof data?.error === 'string'
             ? data.error
             : 'تعذر إتمام الاستشارة الهندسية الآن. يرجى المحاولة بعد قليل.';
+        console.error('[PublicEnergyConsultant] Consultant API HTTP error:', {
+          status: resp.status,
+          errorCategory: data?.errorCategory || 'UNKNOWN',
+          diagnosticDetail: data?.diagnosticDetail || undefined,
+          error: errMsg,
+        });
         setErrorMsg(errMsg);
+        if (data?.fallbackResponse && typeof data.fallbackResponse?.summary === 'string') {
+          setResult(data.fallbackResponse as EnergyConsultantResponse);
+        }
         void recordAiUsageLog({
           requestCount: Number(data?.usageMeta?.requestCountInHour) || 1,
           charCount: qText.length,
@@ -148,7 +157,7 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
               : 'error',
           provider: 'guard',
           mode: 'chat',
-          errorReason: errMsg.slice(0, 220),
+          errorReason: `${data?.errorCategory ? `[${data.errorCategory}] ` : ''}${errMsg}`.slice(0, 220),
           userLabel: clientSessionId,
         });
         return;
