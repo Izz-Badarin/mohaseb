@@ -445,12 +445,6 @@ function saveInquiryRecipients(rawList: unknown): string[] {
 }
 
 function resolveInquiryRecipients(): string[] {
-  const fromEnv = (process.env.INQUIRY_RECIPIENT_EMAILS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(isValidEmailAddress);
-  if (fromEnv.length > 0) return fromEnv;
-
   try {
     if (fs.existsSync(INQUIRY_RECIPIENTS_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(INQUIRY_RECIPIENTS_FILE, 'utf8'));
@@ -460,8 +454,14 @@ function resolveInquiryRecipients(): string[] {
       }
     }
   } catch {
-    // Fallback to defaults
+    // Fallback to environment defaults
   }
+
+  const fromEnv = (process.env.INQUIRY_RECIPIENT_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(isValidEmailAddress);
+  if (fromEnv.length > 0) return fromEnv;
 
   return DEFAULT_INQUIRY_RECIPIENTS;
 }
@@ -772,6 +772,10 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
         typeof restSite.whatsappNumber === 'string'
           ? restSite.whatsappNumber.trim().slice(0, 32)
           : undefined,
+      contactEmail:
+        typeof restSite.contactEmail === 'string'
+          ? restSite.contactEmail.trim().slice(0, 160)
+          : undefined,
       outOfStockProductIds: Array.isArray(restSite.outOfStockProductIds)
         ? restSite.outOfStockProductIds.slice(0, 120).map((id: unknown) => String(id || '').slice(0, 80))
         : [],
@@ -871,6 +875,7 @@ async function startServer() {
       inquiries,
       emailConfigured: mail.emailConfigured,
       provider: mail.provider,
+      inquiryRecipients: resolveInquiryRecipients(),
     });
   });
 

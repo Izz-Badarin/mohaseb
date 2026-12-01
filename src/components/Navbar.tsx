@@ -37,6 +37,7 @@ import { ActiveTab } from './Sidebar';
 import { NotificationCenter } from './NotificationCenter';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { useAuth } from '../contexts/AuthContext';
+import { AuthErrorAlert } from './AuthErrorAlert';
 
 export interface ThemeOption {
   id: string;
@@ -702,17 +703,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {authError && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-2">
-          <div className="bg-red-500/15 border border-red-500/40 text-red-300 rounded-xl px-3 py-1.5 text-xs flex items-center justify-between gap-2">
-            <span>{authError}</span>
-            <button
-              type="button"
-              onClick={clearAuthError}
-              className="text-red-200 hover:text-white p-0.5"
-              aria-label="إغلاق رسالة الخطأ"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <AuthErrorAlert variant="dark" compact />
         </div>
       )}
     </header>

@@ -77,6 +77,7 @@ import { PublicShowcaseLanding } from './components/PublicShowcaseLanding';
 import { PublicSiteAdminView } from './components/PublicSiteAdminView';
 import { SettingsProvider, useAppSettings } from './contexts/SettingsContext';
 import { useAuth } from './contexts/AuthContext';
+import { AuthErrorAlert } from './components/AuthErrorAlert';
 import {
   BatteryWarrantyAlert,
   computeBatteryWarrantyInfo,
@@ -2609,20 +2610,7 @@ function AppContent() {
                 </p>
               </div>
 
-              {authError && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold text-right flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span className="flex-1">{authError}</span>
-                  <button
-                    type="button"
-                    onClick={clearAuthError}
-                    className="text-red-500 hover:text-red-800"
-                    aria-label="إغلاق"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
+              <AuthErrorAlert variant="light" />
 
               <div className="flex flex-col gap-2.5 pt-1">
                 <button

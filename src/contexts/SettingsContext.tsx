@@ -60,6 +60,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   });
   const [settingsSyncError, setSettingsSyncError] = useState<string | null>(null);
   const settingsRef = useRef<AppSettings>(settings);
+  const latestPublicSiteConfigRef = useRef<AppSettings['publicSiteConfig'] | undefined>(undefined);
   const saveTimerRef = useRef<number | null>(null);
   const pendingPublicSiteOnlyRef = useRef(false);
   const pendingFullSettingsRef = useRef(false);
@@ -74,7 +75,9 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...remote,
         theme: loadSavedUiTheme() || remote.theme || settingsRef.current.theme || 'light',
         publicSiteConfig:
-          remote.publicSiteConfig || settingsRef.current.publicSiteConfig,
+          latestPublicSiteConfigRef.current ||
+          remote.publicSiteConfig ||
+          settingsRef.current.publicSiteConfig,
       };
       settingsRef.current = merged;
       setSettings(merged);
@@ -82,6 +85,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     const unsubPublicSite = subscribePublicSiteConfigDoc((pubCfg) => {
       if (!pubCfg) return;
+      latestPublicSiteConfigRef.current = pubCfg;
       const merged: AppSettings = {
         ...settingsRef.current,
         publicSiteConfig: pubCfg,

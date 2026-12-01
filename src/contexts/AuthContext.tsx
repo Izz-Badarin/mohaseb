@@ -37,6 +37,7 @@ export interface AuthContextValue {
   canDeleteRecords: boolean;
   isSigningIn: boolean;
   authError: string | null;
+  unauthorizedDomain: string | null;
   signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   clearAuthError: () => void;
@@ -202,6 +203,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authReady, setAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const dirUnsubRef = useRef<(() => void) | null>(null);
   const seededForEmailRef = useRef<string | null>(null);
 
@@ -270,9 +272,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGoogle = useCallback(async () => {
     setIsSigningIn(true);
     setAuthError(null);
+    setUnauthorizedDomain(null);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: string }).code || '')
+          : '';
+      if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined' && window.location?.hostname) {
+        setUnauthorizedDomain(window.location.hostname);
+      }
       setAuthError(mapFirebaseAuthError(err));
     } finally {
       setIsSigningIn(false);
@@ -281,6 +291,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(async () => {
     setAuthError(null);
+    setUnauthorizedDomain(null);
     try {
       await signOut(auth);
       setProfile(null);
@@ -291,6 +302,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
+    setUnauthorizedDomain(null);
   }, []);
 
   const role: UserRole = profile?.role || 'user';
@@ -324,6 +336,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         canDeleteRecords,
         isSigningIn,
         authError,
+        unauthorizedDomain,
         signInWithGoogle,
         logout,
         clearAuthError,
@@ -351,6 +364,7 @@ export function useAuth(): AuthContextValue {
       canDeleteRecords: false,
       isSigningIn: false,
       authError: null,
+      unauthorizedDomain: null,
       signInWithGoogle: async () => {},
       logout: async () => {},
       clearAuthError: () => {},

@@ -903,6 +903,7 @@ export interface PublicSiteConfig {
   contactTitle?: string;
   contactSubtitle?: string;
   whatsappNumber?: string;
+  contactEmail?: string;
   officesTitle?: string;
   offices?: PublicOfficeConfig[];
   inquiryEmails?: string[];

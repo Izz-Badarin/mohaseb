@@ -30,11 +30,13 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Mail,
   MapPin,
   Megaphone,
   MessageCircle,
   Moon,
   Package,
+  Phone,
   Quote,
   ShieldCheck,
   ShoppingBag,
@@ -57,6 +59,7 @@ import projVillaImg from '../assets/images/project_villa_hebron_1795966109694.jp
 import projIndustrialImg from '../assets/images/project_industrial_plant_1795966110429.jpg';
 import { COMPANY_INFO } from '../mockData';
 import { useAuth } from '../contexts/AuthContext';
+import { AuthErrorAlert } from './AuthErrorAlert';
 import {
   DEFAULT_PUBLIC_CERTIFICATIONS,
   DEFAULT_PUBLIC_FAQS,
@@ -1977,51 +1980,111 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </p>
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>الواتساب المباشر</span>
+                        </div>
+                        <a
+                          href={`tel:${primaryPhone.replace(/[^\d+]/g, '')}`}
+                          dir="ltr"
+                          className="inline-block font-mono text-sm font-black text-[#06294e] dark:text-white hover:text-[#f37021] transition"
+                        >
+                          {primaryPhone}
+                        </a>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openWhatsAppInquiry(
+                            `السلام عليكم ${company.companyNameAr}، أود الاستفسار عن أنظمة الطاقة الشمسية.`
+                          )
+                        }
+                        className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shrink-0 transition"
+                      >
+                        مراسلة
+                      </button>
+                    </div>
+
+                    {siteConfig.contactEmail && siteConfig.contactEmail.trim() && (
+                      <a
+                        href={`mailto:${siteConfig.contactEmail.trim()}`}
+                        className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#f37021]/60 rounded-2xl p-4 flex items-center justify-between gap-3 transition"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="text-[11px] font-bold text-[#f37021] flex items-center gap-1.5">
+                            <Mail className="w-3.5 h-3.5 shrink-0" />
+                            <span>البريد الإلكتروني الرسمي</span>
+                          </div>
+                          <div
+                            dir="ltr"
+                            className="font-mono text-xs sm:text-sm font-black text-[#06294e] dark:text-white truncate"
+                          >
+                            {siteConfig.contactEmail.trim()}
+                          </div>
+                        </div>
+                        <ArrowUpLeft className="w-4 h-4 text-slate-400 shrink-0" />
+                      </a>
+                    )}
+                  </div>
+
                   <div className="space-y-3">
                     <div className="text-xs font-black text-[#06294e] dark:text-slate-300">
                       {siteConfig.officesTitle || 'مكاتبنا ومراكز الخدمة'}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {officesList.map((office) => (
-                        <div
-                          key={office.id}
-                          className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 flex flex-col justify-between"
-                        >
-                          <div className="space-y-2.5">
-                            <span className="text-xs font-bold text-[#f37021] flex items-center gap-1.5">
-                              <MapPin className="w-3.5 h-3.5 shrink-0" />
-                              <span>فرع معتمد</span>
-                            </span>
-                            <div className="font-black text-[#06294e] dark:text-white text-base">
-                              {office.name}
-                            </div>
-                            <div className="text-xs text-slate-600 dark:text-slate-400">
-                              {office.address}
-                            </div>
-                            {office.hours && (
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                                <Clock className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
-                                <span>{office.hours}</span>
+                      {officesList.map((office) => {
+                        const officePhone = (office.phone || '').trim() || primaryPhone;
+                        return (
+                          <div
+                            key={office.id}
+                            className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 flex flex-col justify-between"
+                          >
+                            <div className="space-y-2.5">
+                              <span className="text-xs font-bold text-[#f37021] flex items-center gap-1.5">
+                                <MapPin className="w-3.5 h-3.5 shrink-0" />
+                                <span>فرع معتمد</span>
+                              </span>
+                              <div className="font-black text-[#06294e] dark:text-white text-base">
+                                {office.name}
                               </div>
-                            )}
-                          </div>
-
-                          <div className="pt-2">
-                            <a
-                              href={buildWhatsAppUrl(
-                                office.phone || primaryPhone,
-                                `السلام عليكم ${company.companyNameAr} (${office.name})، أود الاستفسار عن أنظمة الطاقة الشمسية.`
+                              <div className="text-xs text-slate-600 dark:text-slate-400">
+                                {office.address}
+                              </div>
+                              {office.hours && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5 text-[#f37021] shrink-0" />
+                                  <span>{office.hours}</span>
+                                </div>
                               )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                              <span>تواصل عبر واتساب</span>
-                            </a>
+                              <a
+                                href={`tel:${officePhone.replace(/[^\d+]/g, '')}`}
+                                className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-[#06294e] dark:text-amber-300 hover:text-[#f37021] transition"
+                              >
+                                <Phone className="w-3.5 h-3.5 shrink-0" />
+                                <span dir="ltr">{officePhone}</span>
+                              </a>
+                            </div>
+
+                            <div className="pt-2">
+                              <a
+                                href={buildWhatsAppUrl(
+                                  officePhone,
+                                  `السلام عليكم ${company.companyNameAr} (${office.name})، أود الاستفسار عن أنظمة الطاقة الشمسية.`
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span>تواصل عبر واتساب</span>
+                              </a>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -2178,6 +2241,26 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
                 <div className="text-[11px] text-slate-300">
                   {siteConfig.footerNote || 'الخليل — فلسطين · وكلاء Deye & Jinko المعتمدون'}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px] text-slate-300">
+                  <a
+                    href={buildWhatsAppUrl(primaryPhone, `السلام عليكم ${company.companyNameAr}`)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 font-mono transition"
+                  >
+                    <MessageCircle className="w-3 h-3 shrink-0" />
+                    <span dir="ltr">{primaryPhone}</span>
+                  </a>
+                  {siteConfig.contactEmail && siteConfig.contactEmail.trim() && (
+                    <a
+                      href={`mailto:${siteConfig.contactEmail.trim()}`}
+                      className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 font-mono transition"
+                    >
+                      <Mail className="w-3 h-3 shrink-0" />
+                      <span dir="ltr">{siteConfig.contactEmail.trim()}</span>
+                    </a>
+                  )}
                 </div>
               </div>
             </div>
@@ -2360,22 +2443,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </p>
                   </div>
 
-                  {authError && (
-                    <div className="p-3 rounded-xl bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/40 text-red-700 dark:text-red-200 text-xs font-bold text-right">
-                      <div className="flex items-start gap-2">
-                        <AlertTriangle className="w-4 h-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
-                        <div className="flex-1 leading-relaxed">{authError}</div>
-                        <button
-                          type="button"
-                          onClick={clearAuthError}
-                          className="text-red-600 dark:text-red-300 hover:text-red-900 dark:hover:text-white"
-                          aria-label="إخفاء الخطأ"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  <AuthErrorAlert variant="auto" />
 
                   <button
                     type="button"

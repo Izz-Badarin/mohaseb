@@ -2,6 +2,8 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -59,9 +61,22 @@ export type ErpCollectionName = (typeof ERP_COLLECTIONS)[keyof typeof ERP_COLLEC
 
 // Cache original Firestore server createdAt Timestamps per collection/docId so updates satisfy `d.createdAt == existing().createdAt`
 const createdAtRegistry = new Map<string, Timestamp>();
+const docWriteQueues = new Map<string, Promise<void>>();
 
 function regKey(colName: string, docId: string): string {
   return `${colName}::${docId}`;
+}
+
+function enqueueDocWrite(key: string, task: () => Promise<void>): Promise<void> {
+  const prev = docWriteQueues.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  const tracked = next.finally(() => {
+    if (docWriteQueues.get(key) === tracked) {
+      docWriteQueues.delete(key);
+    }
+  });
+  docWriteQueues.set(key, tracked);
+  return next;
 }
 
 export function normalizeDocId(rawId: string): string {
@@ -96,29 +111,30 @@ function serializeErpDocForFirestore(
   colName: ErpCollectionName,
   rawId: string,
   item: Record<string, unknown>,
-  actorEmail?: string
+  actorEmail?: string,
+  overrideCreatedAt?: Timestamp
 ): { docId: string; payload: Record<string, unknown> } {
   const docId = normalizeDocId(rawId);
   const clean = stripUndefinedDeep({ ...item }) as Record<string, unknown>;
 
   // Map domain string ISO fields away from Firestore server Timestamp fields
-  if (
-    (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) &&
-    typeof clean.updatedAt === 'string'
-  ) {
-    clean.updatedAtIso = clean.updatedAt;
+  if (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) {
+    clean.updatedAtIso =
+      typeof clean.updatedAt === 'string' && clean.updatedAt.trim()
+        ? clean.updatedAt.trim().slice(0, 64)
+        : new Date().toISOString();
   }
-  if (
-    colName === ERP_COLLECTIONS.wizardTemplates &&
-    typeof clean.createdAt === 'string'
-  ) {
-    clean.createdAtIso = clean.createdAt;
+  if (colName === ERP_COLLECTIONS.wizardTemplates) {
+    clean.createdAtIso =
+      typeof clean.createdAt === 'string' && clean.createdAt.trim()
+        ? clean.createdAt.trim().slice(0, 64)
+        : new Date().toISOString();
   }
 
   delete clean.createdAt;
   delete clean.updatedAt;
 
-  const existingCreatedAt = createdAtRegistry.get(regKey(colName, docId));
+  const existingCreatedAt = overrideCreatedAt || createdAtRegistry.get(regKey(colName, docId));
 
   const payload: Record<string, unknown> = {
     ...clean,
@@ -216,18 +232,63 @@ export async function upsertErpDoc(
   item: Record<string, unknown>,
   actorEmail?: string
 ): Promise<void> {
-  const { docId, payload } = serializeErpDocForFirestore(
-    colName,
-    rawId,
-    item,
-    actorEmail
-  );
-  const ref = doc(db, colName, docId);
-  try {
-    await setDoc(ref, payload);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
-  }
+  const docId = normalizeDocId(rawId);
+  const queueKey = regKey(colName, docId);
+  return enqueueDocWrite(queueKey, async () => {
+    const ref = doc(db, colName, docId);
+    let existingCreatedAt = createdAtRegistry.get(queueKey);
+
+    if (!existingCreatedAt) {
+      try {
+        const serverSnap = await getDocFromServer(ref);
+        if (serverSnap.exists()) {
+          const data = serverSnap.data() as Record<string, unknown>;
+          if (data?.createdAt instanceof Timestamp) {
+            existingCreatedAt = data.createdAt;
+            createdAtRegistry.set(queueKey, existingCreatedAt);
+          }
+        }
+      } catch {
+        try {
+          const cacheSnap = await getDoc(ref);
+          if (cacheSnap.exists()) {
+            const data = cacheSnap.data() as Record<string, unknown>;
+            if (data?.createdAt instanceof Timestamp) {
+              existingCreatedAt = data.createdAt;
+              createdAtRegistry.set(queueKey, existingCreatedAt);
+            }
+          }
+        } catch {
+          // Proceed with create timestamp if unreadable
+        }
+      }
+    }
+
+    const { payload } = serializeErpDocForFirestore(
+      colName,
+      docId,
+      item,
+      actorEmail,
+      existingCreatedAt
+    );
+
+    try {
+      await setDoc(ref, payload);
+      if (!existingCreatedAt) {
+        try {
+          const createdSnap = await getDocFromServer(ref);
+          const createdTs = createdSnap.data()?.createdAt;
+          if (createdTs instanceof Timestamp) {
+            createdAtRegistry.set(queueKey, createdTs);
+          }
+        } catch {
+          // Will populate from onSnapshot
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `${colName}/${docId}`);
+    }
+  });
 }
 
 export async function deleteErpDoc(
@@ -235,13 +296,16 @@ export async function deleteErpDoc(
   rawId: string
 ): Promise<void> {
   const docId = normalizeDocId(rawId);
-  const ref = doc(db, colName, docId);
-  try {
-    await deleteDoc(ref);
-    createdAtRegistry.delete(regKey(colName, docId));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `${colName}/${docId}`);
-  }
+  const queueKey = regKey(colName, docId);
+  return enqueueDocWrite(queueKey, async () => {
+    const ref = doc(db, colName, docId);
+    try {
+      await deleteDoc(ref);
+      createdAtRegistry.delete(queueKey);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `${colName}/${docId}`);
+    }
+  });
 }
 
 export async function syncErpCollectionDiff<T extends Record<string, any>>(
@@ -425,19 +489,39 @@ export async function saveWorkspaceSettingsDoc(
   settings: AppSettings,
   actorEmail?: string
 ): Promise<void> {
-  const ref = doc(db, 'workspace_settings', 'main');
-  const clean = stripUndefinedDeep({ ...settings }) as Record<string, unknown>;
-  try {
-    await setDoc(ref, {
-      ...clean,
-      workspaceId: WORKSPACE_ID,
-      ...(actorEmail ? { updatedBy: actorEmail.slice(0, 160) } : {}),
-      createdAt: settingsCreatedAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'workspace_settings/main');
-  }
+  return enqueueDocWrite('workspace_settings::main', async () => {
+    const ref = doc(db, 'workspace_settings', 'main');
+    if (!settingsCreatedAt) {
+      try {
+        const snap = await getDocFromServer(ref);
+        const ts = snap.data()?.createdAt;
+        if (ts instanceof Timestamp) settingsCreatedAt = ts;
+      } catch {
+        // Ignore if new or offline
+      }
+    }
+    const clean = stripUndefinedDeep({ ...settings }) as Record<string, unknown>;
+    try {
+      await setDoc(ref, {
+        ...clean,
+        workspaceId: WORKSPACE_ID,
+        ...(actorEmail ? { updatedBy: actorEmail.slice(0, 160) } : {}),
+        createdAt: settingsCreatedAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (!settingsCreatedAt) {
+        try {
+          const snap = await getDocFromServer(ref);
+          const ts = snap.data()?.createdAt;
+          if (ts instanceof Timestamp) settingsCreatedAt = ts;
+        } catch {
+          // Will populate from onSnapshot
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'workspace_settings/main');
+    }
+  });
 }
 
 export function subscribePublicSiteConfigDoc(
@@ -471,19 +555,39 @@ export async function savePublicSiteConfigDoc(
   publicSiteConfig: PublicSiteConfig,
   actorEmail?: string
 ): Promise<void> {
-  const ref = doc(db, 'public_site_config', 'main');
-  const clean = stripUndefinedDeep(publicSiteConfig);
-  try {
-    await setDoc(ref, {
-      workspaceId: WORKSPACE_ID,
-      publicSiteConfig: clean,
-      ...(actorEmail ? { updatedBy: actorEmail.slice(0, 160) } : {}),
-      createdAt: publicConfigCreatedAt || serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'public_site_config/main');
-  }
+  return enqueueDocWrite('public_site_config::main', async () => {
+    const ref = doc(db, 'public_site_config', 'main');
+    if (!publicConfigCreatedAt) {
+      try {
+        const snap = await getDocFromServer(ref);
+        const ts = snap.data()?.createdAt;
+        if (ts instanceof Timestamp) publicConfigCreatedAt = ts;
+      } catch {
+        // Ignore if new or offline
+      }
+    }
+    const clean = stripUndefinedDeep(publicSiteConfig);
+    try {
+      await setDoc(ref, {
+        workspaceId: WORKSPACE_ID,
+        publicSiteConfig: clean,
+        ...(actorEmail ? { updatedBy: actorEmail.slice(0, 160) } : {}),
+        createdAt: publicConfigCreatedAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (!publicConfigCreatedAt) {
+        try {
+          const snap = await getDocFromServer(ref);
+          const ts = snap.data()?.createdAt;
+          if (ts instanceof Timestamp) publicConfigCreatedAt = ts;
+        } catch {
+          // Will populate from onSnapshot
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'public_site_config/main');
+    }
+  });
 }
 
 export type ErpSyncedSnapshot = {

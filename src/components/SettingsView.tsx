@@ -452,6 +452,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-amber-500"
               />
             </div>
+            <div>
+              <label className="block text-emerald-300 font-medium mb-1">رقم الواتساب الرسمي للموقع</label>
+              <input
+                type="text"
+                dir="ltr"
+                value={settings.publicSiteConfig?.whatsappNumber || ''}
+                onChange={(e) =>
+                  updateSettings({
+                    publicSiteConfig: {
+                      ...(settings.publicSiteConfig || {}),
+                      whatsappNumber: e.target.value,
+                    },
+                  })
+                }
+                placeholder="0599973304"
+                className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-2 text-emerald-300 font-mono focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+            <div>
+              <label className="block text-sky-300 font-medium mb-1">البريد الإلكتروني الرسمي للموقع</label>
+              <input
+                type="email"
+                dir="ltr"
+                value={settings.publicSiteConfig?.contactEmail || ''}
+                onChange={(e) =>
+                  updateSettings({
+                    publicSiteConfig: {
+                      ...(settings.publicSiteConfig || {}),
+                      contactEmail: e.target.value,
+                    },
+                  })
+                }
+                placeholder="info@rawafid-energy.com"
+                className="w-full bg-slate-950 border border-sky-500/40 rounded-xl px-3 py-2 text-sky-300 font-mono focus:outline-none focus:border-sky-400"
+              />
+            </div>
           </div>
 
           {/* Authorized Managers */}

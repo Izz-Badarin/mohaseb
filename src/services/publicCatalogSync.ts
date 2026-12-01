@@ -688,6 +688,7 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   contactSubtitle:
     'احجز موعد معاينة ميدانية لموقعك أو راسل فريقنا الهندسي مباشرة عبر واتساب لاختيار السعة والبطاريات الأنسب لاستهلاكك الفعلي.',
   whatsappNumber: '0599973304',
+  contactEmail: '',
   officesTitle: 'مكاتبنا ومراكز الخدمة',
   offices: DEFAULT_PUBLIC_OFFICES,
   inquiryEmails: DEFAULT_INQUIRY_RECIPIENT_EMAILS,
@@ -1005,6 +1006,10 @@ export function sanitizePublicSiteConfig(
         ? (preserveEmpty ? cfg.whatsappNumber : cfg.whatsappNumber.trim()).slice(0, 32) ||
           (preserveEmpty ? '' : DEFAULT_PUBLIC_SITE_CONFIG.whatsappNumber || '0599973304')
         : DEFAULT_PUBLIC_SITE_CONFIG.whatsappNumber || '0599973304',
+    contactEmail:
+      typeof cfg.contactEmail === 'string'
+        ? (preserveEmpty ? cfg.contactEmail : cfg.contactEmail.trim()).slice(0, 160)
+        : '',
     officesTitle: str(cfg.officesTitle, DEFAULT_PUBLIC_SITE_CONFIG.officesTitle || 'مكاتبنا ومراكز الخدمة', 120),
     offices: rawOffices.map((off, idx) => ({
       id: String(off?.id || `off-${idx + 1}`).slice(0, 40),
@@ -1462,10 +1467,12 @@ export async function fetchAdminInquiries(): Promise<{
   inquiries: PublicInquiryRecord[];
   emailConfigured: boolean;
   provider: string;
+  inquiryRecipients: string[];
 }> {
   const byId = new Map<string, PublicInquiryRecord>();
   let emailConfigured = false;
   let provider = 'none';
+  let inquiryRecipients: string[] = [];
 
   try {
     const snap = await getDocs(collection(db, 'public_inquiries'));
@@ -1503,9 +1510,15 @@ export async function fetchAdminInquiries(): Promise<{
         inquiries?: PublicInquiryRecord[];
         emailConfigured?: boolean;
         provider?: string;
+        inquiryRecipients?: string[];
       };
       emailConfigured = Boolean(data.emailConfigured);
       provider = data.provider || 'none';
+      if (Array.isArray(data.inquiryRecipients)) {
+        inquiryRecipients = data.inquiryRecipients
+          .map((e) => String(e || '').trim().toLowerCase())
+          .filter(Boolean);
+      }
       if (Array.isArray(data.inquiries)) {
         data.inquiries.forEach((item) => {
           if (!byId.has(item.id)) {
@@ -1530,6 +1543,7 @@ export async function fetchAdminInquiries(): Promise<{
     inquiries: sorted,
     emailConfigured,
     provider,
+    inquiryRecipients,
   };
 }
 

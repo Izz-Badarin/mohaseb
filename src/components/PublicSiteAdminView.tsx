@@ -247,6 +247,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     configured: false,
     provider: 'none',
   });
+  const [serverInquiryRecipients, setServerInquiryRecipients] = useState<string[]>([]);
   const [newInquiryEmail, setNewInquiryEmail] = useState('');
 
   const loadInquiries = useCallback(async (silent = false) => {
@@ -258,6 +259,9 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
       const res = await fetchAdminInquiries();
       setInquiries(res.inquiries);
       setEmailStatus({ configured: res.emailConfigured, provider: res.provider });
+      if (Array.isArray(res.inquiryRecipients) && res.inquiryRecipients.length > 0) {
+        setServerInquiryRecipients(res.inquiryRecipients);
+      }
     } catch (err: any) {
       if (!silent) {
         setInquiriesError(err?.message || 'تعذر تحميل سجل طلبات الزبائن حالياً.');
@@ -472,7 +476,9 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
   const inquiryEmailsList: string[] =
     siteConfig.inquiryEmails && siteConfig.inquiryEmails.length > 0
       ? siteConfig.inquiryEmails
-      : DEFAULT_INQUIRY_RECIPIENT_EMAILS;
+      : serverInquiryRecipients.length > 0
+        ? serverInquiryRecipients
+        : DEFAULT_INQUIRY_RECIPIENT_EMAILS;
 
   const handleAddInquiryEmail = () => {
     const normalized = newInquiryEmail.trim().toLowerCase();
@@ -1849,21 +1855,37 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   )}
                 </div>
               </div>
-              <div className="md:col-span-2 lg:col-span-3">
-                <label className="block text-xs font-bold text-emerald-300 mb-1.5">
-                  رقم الواتساب الرسمي للموقع الخارجي (يُستخدم في جميع أزرار الواتساب وطلبات الأسعار والاستشارات)
-                </label>
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="md:col-span-2 lg:col-span-3 grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                <div>
+                  <label className="block text-xs font-bold text-emerald-300 mb-1.5">
+                    رقم الواتساب الرسمي للموقع الخارجي (يُستخدم في جميع أزرار الواتساب وطلبات الأسعار)
+                  </label>
                   <input
                     type="text"
                     dir="ltr"
                     value={siteConfig.whatsappNumber || ''}
                     onChange={(e) => patchSiteConfig({ whatsappNumber: e.target.value })}
                     placeholder="0599973304 أو +970599973304"
-                    className="w-full sm:w-72 px-3 py-2.5 rounded-xl bg-slate-950 border border-emerald-500/40 text-sm text-emerald-300 font-mono tabular-nums focus:outline-none focus:border-emerald-400"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-emerald-500/40 text-sm text-emerald-300 font-mono tabular-nums focus:outline-none focus:border-emerald-400"
                   />
-                  <span className="text-[11px] text-slate-400">
-                    في حال تغييره والضغط على «حفظ ونشر التعديلات»، تُوجَّه جميع رسائل الزوار مباشرة للرقم الجديد.
+                  <span className="block text-[11px] text-slate-400 mt-1">
+                    عند الحفظ والنشر، تُوجَّه جميع رسائل الزوار مباشرة للرقم الجديد.
+                  </span>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-sky-300 mb-1.5">
+                    البريد الإلكتروني الرسمي للتواصل (يظهر للزوار في صفحة التواصل والتذييل)
+                  </label>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={siteConfig.contactEmail || ''}
+                    onChange={(e) => patchSiteConfig({ contactEmail: e.target.value })}
+                    placeholder="info@rawafid-energy.com"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-sky-500/40 text-sm text-sky-300 font-mono focus:outline-none focus:border-sky-400"
+                  />
+                  <span className="block text-[11px] text-slate-400 mt-1">
+                    يظهر كقناة مراسلة رسمية في الواجهة الخارجية (اتركه فارغاً لإخفائه).
                   </span>
                 </div>
               </div>
@@ -2417,7 +2439,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                       type="text"
                       value={off.phone || ''}
                       onChange={(e) => updateOffice(idx, { phone: e.target.value })}
-                      placeholder="رقم الهاتف"
+                      placeholder="رقم الهاتف / الواتساب"
                       dir="ltr"
                       className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-amber-300 font-mono tabular-nums focus:outline-none focus:border-amber-500"
                     />
@@ -2483,7 +2505,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
-              <div className="md:col-span-2">
+              <div>
                 <label className="block text-xs font-bold text-emerald-300 mb-1.5">
                   رقم الواتساب الرسمي للموقع الخارجي (متزامن مع تبويب الرئيسية)
                 </label>
@@ -2493,8 +2515,81 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   value={siteConfig.whatsappNumber || ''}
                   onChange={(e) => patchSiteConfig({ whatsappNumber: e.target.value })}
                   placeholder="0599973304"
-                  className="w-full sm:w-72 px-3 py-2 rounded-xl bg-slate-950 border border-emerald-500/40 text-xs text-emerald-300 font-mono tabular-nums focus:outline-none focus:border-emerald-400"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-emerald-500/40 text-xs text-emerald-300 font-mono tabular-nums focus:outline-none focus:border-emerald-400"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-sky-300 mb-1.5">
+                  البريد الإلكتروني الرسمي للعرض بالموقع (صفحة التواصل والتذييل)
+                </label>
+                <input
+                  type="email"
+                  dir="ltr"
+                  value={siteConfig.contactEmail || ''}
+                  onChange={(e) => patchSiteConfig({ contactEmail: e.target.value })}
+                  placeholder="info@rawafid-energy.com"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-sky-500/40 text-xs text-sky-300 font-mono focus:outline-none focus:border-sky-400"
+                />
+              </div>
+              <div className="md:col-span-2 bg-slate-950/75 border border-slate-800 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-black text-amber-400 flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>عناوين البريد الإلكتروني لاستلام رسائل وطلبات الزبائن</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      تصلك رسائل نموذج الموقع على هذه العناوين ولا تُعرض للعامة.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {inquiryEmailsList.map((email) => (
+                    <div
+                      key={email}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+                    >
+                      <Mail className="w-3.5 h-3.5 text-amber-400" />
+                      <span dir="ltr" className="font-mono">
+                        {email}
+                      </span>
+                      {inquiryEmailsList.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveInquiryEmail(email)}
+                          className="text-red-400 hover:text-red-300 p-0.5"
+                          aria-label={`حذف ${email}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 max-w-lg">
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={newInquiryEmail}
+                    onChange={(e) => setNewInquiryEmail(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddInquiryEmail();
+                      }
+                    }}
+                    placeholder="name@company.com"
+                    className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white font-mono focus:outline-none focus:border-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddInquiryEmail}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة بريد</span>
+                  </button>
+                </div>
               </div>
             </div>
 
