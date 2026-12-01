@@ -46,6 +46,7 @@ const STATUS_LABELS: Record<string, string> = {
   partial: 'مدفوعة جزئياً',
   unpaid: 'غير مدفوعة',
   pending: 'قيد الانتظار',
+  canceled: 'ملغاة',
 };
 
 function sanitizeText(value: string): string {
@@ -88,8 +89,21 @@ function triggerDownload(blob: Blob, filename: string): void {
 }
 
 function buildFinancialMetrics(data: FinancialExportPayload) {
-  const totalRevenue = data.dailySales.reduce((sum, s) => sum + s.amount, 0);
-  const totalSalesTax = data.dailySales.reduce((sum, s) => sum + (s.tax || 0), 0);
+  const validDailySales = data.dailySales.filter((s) => s.status !== 'canceled');
+  const validInvoices = data.invoices.filter((i) => i.status !== 'canceled');
+  const saleInvoiceNumbers = new Set(
+    validDailySales.map((s) => s.invoiceNumber.trim().toLowerCase()).filter(Boolean)
+  );
+  const nonDupInvoices = validInvoices.filter(
+    (inv) => !saleInvoiceNumbers.has(inv.invoiceNumber.trim().toLowerCase())
+  );
+
+  const totalRevenue =
+    validDailySales.reduce((sum, s) => sum + s.amount, 0) +
+    nonDupInvoices.reduce((sum, i) => sum + i.totalAmount, 0);
+  const totalSalesTax =
+    validDailySales.reduce((sum, s) => sum + (s.tax || 0), 0) +
+    nonDupInvoices.reduce((sum, i) => sum + (i.taxAmount || 0), 0);
   const totalExpenses = data.expenses.reduce((sum, e) => sum + e.amount, 0);
   const paidPayrolls = data.payrolls
     .filter((p) => p.status === 'paid')
@@ -99,18 +113,21 @@ function buildFinancialMetrics(data: FinancialExportPayload) {
     .reduce((sum, p) => sum + p.amount, 0);
   const netProfit = totalRevenue - (totalExpenses + paidPayrolls);
 
-  const totalInvoiced = data.invoices.reduce((sum, i) => sum + i.totalAmount, 0);
-  const totalInvoiceTax = data.invoices.reduce((sum, i) => sum + i.taxAmount, 0);
-  const paidInvoicesTotal = data.invoices
+  const totalInvoiced = validInvoices.reduce((sum, i) => sum + i.totalAmount, 0);
+  const totalInvoiceSubTotal = validInvoices.reduce((sum, i) => sum + i.subTotal, 0);
+  const totalInvoiceTax = validInvoices.reduce((sum, i) => sum + i.taxAmount, 0);
+  const paidInvoicesTotal = validInvoices
     .filter((i) => i.status === 'paid')
     .reduce((sum, i) => sum + i.totalAmount, 0);
-  const unpaidInvoicesTotal = data.invoices
+  const unpaidInvoicesTotal = validInvoices
     .filter((i) => i.status !== 'paid')
     .reduce((sum, i) => sum + i.totalAmount, 0);
 
   const totalJournalVolume = data.journalEntries.reduce((sum, j) => sum + j.amount, 0);
 
   return {
+    validDailySalesCount: validDailySales.length,
+    validInvoicesCount: validInvoices.length,
     totalRevenue,
     totalSalesTax,
     totalExpenses,
@@ -118,6 +135,7 @@ function buildFinancialMetrics(data: FinancialExportPayload) {
     pendingPayrolls,
     netProfit,
     totalInvoiced,
+    totalInvoiceSubTotal,
     totalInvoiceTax,
     paidInvoicesTotal,
     unpaidInvoicesTotal,
@@ -140,13 +158,13 @@ function buildSheets(data: FinancialExportPayload, scope: ExportScope, settings:
     rows: [
       ['تاريخ الأرشفة والتصدير', 'معلومات الأرشيف', exportTimestamp, `${companyLabel} (${settings.officialCurrency})`],
       ['الفترة المشمولة بالأرشفة', 'نطاق التقرير', periodText, 'نطاق التصفية الزمني المحدد عند التصدير'],
-      ['إجمالي الإيرادات (المبيعات اليومية)', 'الإيرادات', conv(metrics.totalRevenue), `${data.dailySales.length} عملية بيع`],
-      ['ضرائب المبيعات اليومية', 'الضرائب', conv(metrics.totalSalesTax), 'إجمالي الضريبة المحتسبة'],
+      ['إجمالي الإيرادات (المبيعات والفواتير المعتمدة)', 'الإيرادات', conv(metrics.totalRevenue), `${metrics.validDailySalesCount} مبيعات يومية معتمدة`],
+      ['ضرائب المبيعات والفواتير', 'الضرائب', conv(metrics.totalSalesTax), 'إجمالي الضريبة المحتسبة (غير الملغاة)'],
       ['إجمالي المصاريف التشغيلية', 'المصاريف', conv(metrics.totalExpenses), `${data.expenses.length} سجل مصروف`],
       ['أجور الفنيين والمقاولين (المسددة)', 'الأجور', conv(metrics.paidPayrolls), `${data.payrolls.filter((p) => p.status === 'paid').length} دفعة مسددة`],
       ['أجور الفنيين (المعلقة)', 'التزامات', conv(metrics.pendingPayrolls), `${data.payrolls.filter((p) => p.status !== 'paid').length} دفعة قيد الانتظار`],
       ['صافي الربح التشغيلي (Net Profit)', 'الأرباح والخسائر', conv(metrics.netProfit), 'الإيرادات مطروحاً منها المصاريف والأجور المسددة'],
-      ['إجمالي قيمة الفواتير الصادرة', 'الفوترة', conv(metrics.totalInvoiced), `${data.invoices.length} فاتورة`],
+      ['إجمالي قيمة الفواتير الصادرة المعتمدة', 'الفوترة', conv(metrics.totalInvoiced), `${metrics.validInvoicesCount} فاتورة فعالة`],
       ['ضريبة القيمة المضافة على الفواتير', 'الضرائب', conv(metrics.totalInvoiceTax), 'VAT'],
       ['إجمالي الفواتير المحصلة', 'التحصيل', conv(metrics.paidInvoicesTotal), 'فواتير بحالة مدفوعة'],
       ['إجمالي الفواتير غير المحصلة / الجزئية', 'الذمم المدينة', conv(metrics.unpaidInvoicesTotal), 'متابعة التحصيل'],
@@ -245,11 +263,11 @@ function buildSheets(data: FinancialExportPayload, scope: ExportScope, settings:
       STATUS_LABELS[inv.status] || inv.status,
     ]),
     totalsRow: [
-      'الإجمالي',
+      'الإجمالي (المعتمد)',
       '',
       '',
       '',
-      conv(data.invoices.reduce((s, i) => s + i.subTotal, 0)),
+      conv(metrics.totalInvoiceSubTotal),
       conv(metrics.totalInvoiceTax),
       conv(metrics.totalInvoiced),
       '',

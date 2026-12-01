@@ -2367,6 +2367,26 @@ export const UnifiedSuppliersView: React.FC<UnifiedSuppliersViewProps> = ({
                 </tbody>
               </table>
             </div>
+
+            {/* Official Dual Signatures Footer */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 mt-2 border-t border-slate-800 print:border-slate-300 text-xs">
+              <div className="border border-slate-800 print:border-slate-300 rounded-xl p-3 bg-slate-950/60 print:bg-slate-50 min-h-[76px]">
+                <div className="font-extrabold text-white print:text-slate-950 mb-1">
+                  اعتماد المحاسب / الإدارة المالية — {settings.companyNameAr}
+                </div>
+                <div className="text-[11px] text-slate-400 print:text-slate-600">
+                  الاسم والتوقيع: ................................................
+                </div>
+              </div>
+              <div className="border border-slate-800 print:border-slate-300 rounded-xl p-3 bg-slate-950/60 print:bg-slate-50 min-h-[76px]">
+                <div className="font-extrabold text-white print:text-slate-950 mb-1">
+                  مصادقة وتوقيع المورد / المستلم ({selectedSupplier.companyName || selectedSupplier.name})
+                </div>
+                <div className="text-[11px] text-slate-400 print:text-slate-600">
+                  الختم والتوقيع: ................................................
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

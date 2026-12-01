@@ -12,6 +12,7 @@ import {
   buildItemsFromSystemAndPricing,
   buildQuotationVersionSnapshot,
   computePricingFromBreakdown,
+  DEFAULT_QUOTATION_NOTES,
 } from '../../services/quotationWorkflow';
 
 interface QuickQuotationModalProps {
@@ -197,7 +198,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
       id: `qt-${Date.now()}`,
       quotationNumber: nextQuotationNumber,
       date: todayIso,
-      validityDays: 14,
+      validityDays: 15,
       clientId: selectedClientId || undefined,
       clientName: clientName.trim() || 'عميل جديد',
       clientPhone: clientPhone.trim(),
@@ -208,10 +209,13 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
           : `منظومة ${systemType} ${inverterKw}kW مخصصة (${panelQty} لوح ${panelBrand})`,
       taxMode: 'inclusive',
       discount: 0,
-      notes: notes.trim() || 'عرض سعر أولي — قابل للتعديل والمراجعة حسب رغبة العميل.',
+      notes: notes.trim() || DEFAULT_QUOTATION_NOTES,
       items,
       status: 'draft',
       assignedEngineer: actorName,
+      templateType: 'professional',
+      preparedBy: actorName,
+      reviewedBy: 'عزالدين بدارين',
       currentVersion: 1,
       systemSpec: spec,
       pricing,

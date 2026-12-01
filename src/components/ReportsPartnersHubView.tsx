@@ -12,6 +12,7 @@ import {
   PartnerMovement,
   Product,
   SavedContract,
+  Supplier,
   TechnicianPayroll,
 } from '../types';
 import { ReportsView } from './ReportsView';
@@ -29,6 +30,7 @@ interface ReportsPartnersHubViewProps {
   partnerMovements?: PartnerMovement[];
   journalEntries: JournalEntry[];
   products?: Product[];
+  suppliers?: Supplier[];
   checks?: CheckRecord[];
   currencies?: Currency[];
   savedContracts?: SavedContract[];
@@ -51,6 +53,7 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
   partnerMovements = [],
   journalEntries,
   products = [],
+  suppliers = [],
   checks = [],
   currencies = [],
   savedContracts = [],
@@ -69,8 +72,16 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
     setSubTab(initialSubTab);
   }, [initialSubTab, navNonce]);
 
+  const validDailySales = dailySales.filter((s) => s.status !== 'canceled');
+  const saleInvNums = new Set(
+    validDailySales.map((s) => s.invoiceNumber.trim().toLowerCase()).filter(Boolean)
+  );
+  const nonDupValidInvoices = invoices.filter(
+    (inv) => inv.status !== 'canceled' && !saleInvNums.has(inv.invoiceNumber.trim().toLowerCase())
+  );
   const totalNetProfit =
-    dailySales.reduce((sum, s) => sum + s.amount, 0) -
+    validDailySales.reduce((sum, s) => sum + s.amount, 0) +
+    nonDupValidInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0) -
     (expenses.reduce((sum, e) => sum + e.amount, 0) +
       payrolls.filter((p) => p.status === 'paid').reduce((sum, p) => sum + p.amount, 0));
 
@@ -136,6 +147,7 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
           expenses={expenses}
           dailySales={dailySales}
           payrolls={payrolls}
+          suppliers={suppliers}
           onAddPartner={onAddPartner}
           onUpdatePartner={onUpdatePartner}
           onDeletePartner={onDeletePartner}

@@ -4,10 +4,12 @@ import {
   ArchiveRestore,
   Copy,
   Edit3,
+  Eye,
   FileDown,
   FileSignature,
   Mail,
   MessageCircle,
+  Printer,
   Trash2,
 } from 'lucide-react';
 import { SavedQuotation } from '../../types';
@@ -18,6 +20,8 @@ interface QuickActionsProps {
   waMessageText: string;
   mailtoUrl: string;
   isExportingPdf?: boolean;
+  onPreview?: () => void;
+  onPrint?: () => void;
   onEdit: () => void;
   onDuplicate: () => void;
   onExportPdf: () => void;
@@ -31,6 +35,8 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
   waMessageText,
   mailtoUrl,
   isExportingPdf = false,
+  onPreview,
+  onPrint,
   onEdit,
   onDuplicate,
   onExportPdf,
@@ -43,6 +49,17 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
   return (
     <div className="bg-slate-950/85 border border-slate-800 rounded-2xl p-4 space-y-3">
       <div className="flex flex-wrap gap-2 text-xs">
+        {onPreview && (
+          <button
+            type="button"
+            onClick={onPreview}
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>معاينة العرض</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onEdit}
@@ -68,8 +85,19 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
           className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold flex items-center gap-1.5 transition disabled:opacity-50 whitespace-nowrap shrink-0"
         >
           <FileDown className="w-3.5 h-3.5" />
-          <span>{isExportingPdf ? 'جاري التصدير...' : 'PDF'}</span>
+          <span>{isExportingPdf ? 'جاري التصدير...' : 'تحميل PDF'}</span>
         </button>
+
+        {onPrint && (
+          <button
+            type="button"
+            onClick={onPrint}
+            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
+          >
+            <Printer className="w-3.5 h-3.5 text-amber-400" />
+            <span>طباعة مباشرة</span>
+          </button>
+        )}
 
         <a
           href={waHref}
@@ -86,7 +114,7 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
           className="min-h-[40px] px-3.5 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-300 font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0"
         >
           <Mail className="w-3.5 h-3.5" />
-          <span>إرسال بالإيميل</span>
+          <span>إرسال بريد إلكتروني</span>
         </a>
 
         {onArchiveToggle && (

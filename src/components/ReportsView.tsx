@@ -94,7 +94,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [showOfficialPreview, setShowOfficialPreview] = useState(false);
   const officialReportRef = useRef<HTMLDivElement | null>(null);
-  const effectiveLogoUrl = settings.logoDataUrl || localStorage.getItem('rawafid_logo_v1') || '';
+  const effectiveLogoUrl = settings.logoDataUrl || '';
 
   useEffect(() => {
     setReportCurrency(settings.officialCurrency);
@@ -127,12 +127,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   );
 
   const filteredInvoices = useMemo(
-    () => invoices.filter((i) => isWithinDateRange(i.issueDate)),
+    () => invoices.filter((i) => i.status !== 'canceled' && isWithinDateRange(i.issueDate)),
     [invoices, startDate, endDate]
   );
 
   const filteredDailySales = useMemo(
-    () => dailySales.filter((s) => isWithinDateRange(s.date)),
+    () => dailySales.filter((s) => s.status !== 'canceled' && isWithinDateRange(s.date)),
     [dailySales, startDate, endDate]
   );
 
@@ -315,35 +315,95 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     };
   }, [filteredContracts, filteredInvoices, catalog, products, exchangeRates]);
 
-  const totalRevenue = filteredDailySales.reduce((sum, s) => sum + s.amount, 0);
+  const saleInvoiceNumbers = useMemo(
+    () => new Set(filteredDailySales.map((s) => s.invoiceNumber.trim().toLowerCase()).filter(Boolean)),
+    [filteredDailySales]
+  );
+  const nonDupFilteredInvoices = useMemo(
+    () =>
+      filteredInvoices.filter(
+        (inv) => !saleInvoiceNumbers.has(inv.invoiceNumber.trim().toLowerCase())
+      ),
+    [filteredInvoices, saleInvoiceNumbers]
+  );
+
+  const totalRevenue =
+    filteredDailySales.reduce((sum, s) => sum + s.amount, 0) +
+    nonDupFilteredInvoices.reduce((sum, i) => sum + i.totalAmount, 0);
   const totalExpenses = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
   const totalPayrolls = filteredPayrolls.filter(p => p.status === 'paid').reduce((sum, p) => sum + p.amount, 0);
   const netProfit = totalRevenue - (totalExpenses + totalPayrolls);
   const totalJournalVolume = filteredJournalEntries.reduce((sum, j) => sum + j.amount, 0);
 
-  // Monthly Sales Chart Data
-  const monthlySalesData = [
-    { month: 'أكتوبر', sales: 18500 },
-    { month: 'نوفمبر', sales: 24000 },
-    { month: 'ديسمبر', sales: 31200 },
-    { month: 'يناير', sales: 29000 },
-    { month: 'فبراير', sales: totalRevenue || 38400 },
-  ];
+  // Live Monthly Sales Chart Data (last 6 months from dailySales + non-duplicate invoices)
+  const monthlySalesData = useMemo(() => {
+    const arabicMonths = [
+      'يناير',
+      'فبراير',
+      'مارس',
+      'أبريل',
+      'مايو',
+      'يونيو',
+      'يوليو',
+      'أغسطس',
+      'سبتمبر',
+      'أكتوبر',
+      'نوفمبر',
+      'ديسمبر',
+    ];
+    const now = new Date();
+    const buckets: Array<{ key: string; month: string; sales: number }> = [];
+    for (let offset = 5; offset >= 0; offset--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      buckets.push({
+        key,
+        month: arabicMonths[d.getMonth()],
+        sales: 0,
+      });
+    }
+    const bucketMap = new Map(buckets.map((b) => [b.key, b]));
+    filteredDailySales.forEach((s) => {
+      const key = (s.date || '').slice(0, 7);
+      const target = bucketMap.get(key);
+      if (target) target.sales += s.amount || 0;
+    });
+    nonDupFilteredInvoices.forEach((inv) => {
+      const key = (inv.issueDate || '').slice(0, 7);
+      const target = bucketMap.get(key);
+      if (target) target.sales += inv.totalAmount || 0;
+    });
+    return buckets.map(({ month, sales }) => ({ month, sales: Math.round(sales) }));
+  }, [filteredDailySales, nonDupFilteredInvoices]);
 
-  // Expense Distribution Chart Data by category
+  const hasMonthlySalesData = useMemo(
+    () => monthlySalesData.some((m) => m.sales > 0),
+    [monthlySalesData]
+  );
+
+  // Live Expense Distribution Chart Data by category (zero fake fallback data)
   const expenseCategories: Record<string, number> = {};
   filteredExpenses.forEach(e => {
     expenseCategories[e.category] = (expenseCategories[e.category] || 0) + e.amount;
   });
 
-  const pieData = Object.keys(expenseCategories).length > 0 ? Object.keys(expenseCategories).map(cat => ({
-    name: cat === 'transport' ? 'نقل وشحن' : cat === 'fuel' ? 'وقود' : cat === 'office' ? 'مكتبية' : 'أخرى',
-    value: expenseCategories[cat]
-  })) : [
-    { name: 'نقل وشحن', value: 350 },
-    { name: 'وقود وسيارات', value: 150 },
-    { name: 'أدوات ومعدات', value: 800 }
-  ];
+  const pieData = Object.keys(expenseCategories).map((cat) => ({
+    name:
+      cat === 'transport'
+        ? 'نقل وشحن'
+        : cat === 'fuel'
+        ? 'وقود وسيارات'
+        : cat === 'office'
+        ? 'مكتبية وإدارية'
+        : cat === 'tools'
+        ? 'أدوات ومعدات'
+        : cat === 'salaries'
+        ? 'رواتب'
+        : cat === 'maintenance'
+        ? 'صيانة'
+        : 'أخرى',
+    value: expenseCategories[cat],
+  }));
 
   const COLORS = ['#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899'];
 
@@ -529,7 +589,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               type="button"
               disabled={isExportingPdf}
               onClick={handleExportPdf}
-              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-current text-xs font-black transition flex items-center gap-2 shadow-lg shadow-amber-500/20 disabled:opacity-60"
+              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition flex items-center gap-2 shadow-lg shadow-amber-500/20 disabled:opacity-60"
             >
               <FileDown className="w-4 h-4" />
               {isExportingPdf ? 'جاري التجهيز...' : 'تصدير PDF (A4 رسمي)'}
@@ -605,7 +665,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     onClick={() => setReportCurrency(code)}
                     className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap tabular-nums ${
                       active
-                        ? 'bg-amber-500 text-current shadow-sm'
+                        ? 'bg-amber-500 text-slate-950 shadow-sm'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                     }`}
                   >
@@ -921,26 +981,32 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {/* Monthly Sales Bar Chart */}
         <div className="bg-slate-900/90 rounded-2xl p-6 border border-slate-800 shadow-lg space-y-4">
           <h3 className="text-base font-bold text-white flex items-center gap-2">
-            <TrendingUp className="w-5 h-5 text-amber-400" /> حجم المبيعات الشهرية (Monthly Sales Volume)
+            <TrendingUp className="w-5 h-5 text-amber-400" /> حجم المبيعات الشهرية (آخر 6 أشهر)
           </h3>
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={monthlySalesData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="month" stroke="#94a3b8" fontSize={12} />
-                <YAxis
-                  stroke="#94a3b8"
-                  fontSize={12}
-                  tickFormatter={(value: number) => convertChartAmount(Number(value) || 0).toLocaleString()}
-                />
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '0.75rem', color: '#fff' }}
-                  formatter={(value: any) => [formatMoney(Number(value) || 0), 'المبيعات']}
-                />
-                <Bar dataKey="sales" fill="#f59e0b" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {hasMonthlySalesData ? (
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={monthlySalesData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                  <XAxis dataKey="month" stroke="#94a3b8" fontSize={12} />
+                  <YAxis
+                    stroke="#94a3b8"
+                    fontSize={12}
+                    tickFormatter={(value: number) => convertChartAmount(Number(value) || 0).toLocaleString()}
+                  />
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '0.75rem', color: '#fff' }}
+                    formatter={(value: any) => [formatMoney(Number(value) || 0), 'المبيعات']}
+                  />
+                  <Bar dataKey="sales" fill="#f59e0b" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className="h-72 flex items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/50 text-xs text-slate-400 text-center px-6">
+              لا توجد مبيعات مسجلة في آخر 6 أشهر حتى الآن. سيظهر الرسم البياني تلقائياً بمجرد تسجيل أول فاتورة أو عملية بيع.
+            </div>
+          )}
         </div>
 
         {/* Expense Distribution Pie Chart */}
@@ -948,29 +1014,35 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <h3 className="text-base font-bold text-white flex items-center gap-2">
             <PieIcon className="w-5 h-5 text-amber-400" /> توزيع المصاريف التشغيلية (Expense Distribution)
           </h3>
-          <div className="h-72 w-full flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={pieData}
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={90}
-                  dataKey="value"
-                  label={({ name, percent }: { name?: string; percent?: number }) => `${name || ''} (${((percent || 0) * 100).toFixed(0)}%)`}
-                  labelLine={false}
-                >
-                  {pieData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '0.75rem', color: '#fff' }}
-                  formatter={(value: any) => [formatMoney(Number(value) || 0), 'المبلغ']}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
+          {pieData.length > 0 ? (
+            <div className="h-72 w-full flex items-center justify-center">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={pieData}
+                    cx="50%"
+                    cy="50%"
+                    outerRadius={90}
+                    dataKey="value"
+                    label={({ name, percent }: { name?: string; percent?: number }) => `${name || ''} (${((percent || 0) * 100).toFixed(0)}%)`}
+                    labelLine={false}
+                  >
+                    {pieData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '0.75rem', color: '#fff' }}
+                    formatter={(value: any) => [formatMoney(Number(value) || 0), 'المبلغ']}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div className="h-72 flex items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/50 text-xs text-slate-400 text-center px-6">
+              لا توجد مصاريف تشغيلية مسجلة ضمن الفترة المحددة.
+            </div>
+          )}
         </div>
 
       </div>

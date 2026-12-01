@@ -29,6 +29,8 @@ interface QuotationDetailsDrawerProps {
   buildWaText: (q: SavedQuotation) => string;
   buildMailtoUrl: (q: SavedQuotation) => string;
   onClose: () => void;
+  onPreview?: (q: SavedQuotation) => void;
+  onPrint?: (q: SavedQuotation) => void;
   onEdit: (q: SavedQuotation) => void;
   onDuplicate: (q: SavedQuotation) => void;
   onExportPdf: (q: SavedQuotation) => void;
@@ -49,6 +51,8 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
   buildWaText,
   buildMailtoUrl,
   onClose,
+  onPreview,
+  onPrint,
   onEdit,
   onDuplicate,
   onExportPdf,
@@ -93,6 +97,11 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
       discount: ver.discount,
       taxMode: ver.taxMode,
       notes: ver.notes,
+      templateType: ver.templateType || quotation.templateType,
+      preparedBy: ver.preparedBy || quotation.preparedBy,
+      reviewedBy: ver.reviewedBy || quotation.reviewedBy,
+      systemDescription: ver.systemDescription || quotation.systemDescription,
+      showItemPrices: ver.showItemPrices ?? quotation.showItemPrices,
     };
   }, [quotation, selectedVersionNo]);
 
@@ -201,6 +210,8 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
             waMessageText={waText}
             mailtoUrl={mailtoHref}
             isExportingPdf={isExportingPdf}
+            onPreview={onPreview ? () => onPreview(effectiveQuotation) : undefined}
+            onPrint={onPrint ? () => onPrint(effectiveQuotation) : undefined}
             onEdit={() => onEdit(quotation)}
             onDuplicate={() => onDuplicate(quotation)}
             onExportPdf={() => onExportPdf(effectiveQuotation)}

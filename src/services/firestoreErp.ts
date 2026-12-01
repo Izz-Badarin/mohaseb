@@ -199,6 +199,45 @@ function serializeErpDocForFirestore(
     if (Array.isArray(clean.activityLogs) && clean.activityLogs.length > 0) {
       meta.log = clean.activityLogs.slice(0, 50);
     }
+    if (typeof clean.templateType === 'string' && clean.templateType) {
+      meta.tmpl = clean.templateType;
+    }
+    if (typeof clean.preparedBy === 'string' && clean.preparedBy.trim()) {
+      meta.prep = clean.preparedBy.trim().slice(0, 120);
+    }
+    if (typeof clean.reviewedBy === 'string' && clean.reviewedBy.trim()) {
+      meta.rev = clean.reviewedBy.trim().slice(0, 120);
+    }
+    if (typeof clean.companyPhone === 'string' && clean.companyPhone.trim()) {
+      meta.cph = clean.companyPhone.trim().slice(0, 80);
+    }
+    if (typeof clean.companyEmail === 'string' && clean.companyEmail.trim()) {
+      meta.cem = clean.companyEmail.trim().slice(0, 160);
+    }
+    if (typeof clean.companyWebsite === 'string' && clean.companyWebsite.trim()) {
+      meta.cwb = clean.companyWebsite.trim().slice(0, 200);
+    }
+    if (typeof clean.systemDescription === 'string' && clean.systemDescription.trim()) {
+      meta.sdesc = clean.systemDescription.trim().slice(0, 1500);
+    }
+    if (typeof clean.monthlyBillIls === 'number' && Number.isFinite(clean.monthlyBillIls)) {
+      meta.mbill = clean.monthlyBillIls;
+    }
+    if (typeof clean.kwhTariffIls === 'number' && Number.isFinite(clean.kwhTariffIls)) {
+      meta.tariff = clean.kwhTariffIls;
+    }
+    if (typeof clean.bmsCountOverride === 'number' && Number.isFinite(clean.bmsCountOverride)) {
+      meta.bmsOv = clean.bmsCountOverride;
+    }
+    if (typeof clean.cabinetCountOverride === 'number' && Number.isFinite(clean.cabinetCountOverride)) {
+      meta.cabOv = clean.cabinetCountOverride;
+    }
+    if (typeof clean.phaseTypeOverride === 'string' && clean.phaseTypeOverride) {
+      meta.phOv = clean.phaseTypeOverride;
+    }
+    if (clean.showItemPrices === true) {
+      meta.sip = 1;
+    }
     clean.notes = packMetaIntoTextField(clean.notes, meta);
     delete clean.status;
     delete clean.assignedEngineer;
@@ -213,6 +252,19 @@ function serializeErpDocForFirestore(
     delete clean.pricing;
     delete clean.versions;
     delete clean.activityLogs;
+    delete clean.templateType;
+    delete clean.preparedBy;
+    delete clean.reviewedBy;
+    delete clean.companyPhone;
+    delete clean.companyEmail;
+    delete clean.companyWebsite;
+    delete clean.systemDescription;
+    delete clean.monthlyBillIls;
+    delete clean.kwhTariffIls;
+    delete clean.bmsCountOverride;
+    delete clean.cabinetCountOverride;
+    delete clean.phaseTypeOverride;
+    delete clean.showItemPrices;
   }
 
   // Map domain string ISO fields away from Firestore server Timestamp fields
@@ -294,6 +346,19 @@ function deserializeErpDocFromFirestore<T>(
     if (meta.pr && typeof meta.pr === 'object') copy.pricing = meta.pr;
     if (Array.isArray(meta.ver)) copy.versions = meta.ver;
     if (Array.isArray(meta.log)) copy.activityLogs = meta.log;
+    if (typeof meta.tmpl === 'string') copy.templateType = meta.tmpl;
+    if (typeof meta.prep === 'string') copy.preparedBy = meta.prep;
+    if (typeof meta.rev === 'string') copy.reviewedBy = meta.rev;
+    if (typeof meta.cph === 'string') copy.companyPhone = meta.cph;
+    if (typeof meta.cem === 'string') copy.companyEmail = meta.cem;
+    if (typeof meta.cwb === 'string') copy.companyWebsite = meta.cwb;
+    if (typeof meta.sdesc === 'string') copy.systemDescription = meta.sdesc;
+    if (typeof meta.mbill === 'number') copy.monthlyBillIls = meta.mbill;
+    if (typeof meta.tariff === 'number') copy.kwhTariffIls = meta.tariff;
+    if (typeof meta.bmsOv === 'number') copy.bmsCountOverride = meta.bmsOv;
+    if (typeof meta.cabOv === 'number') copy.cabinetCountOverride = meta.cabOv;
+    if (typeof meta.phOv === 'string') copy.phaseTypeOverride = meta.phOv;
+    if (meta.sip === 1) copy.showItemPrices = true;
   }
 
   if (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) {

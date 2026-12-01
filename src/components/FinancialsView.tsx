@@ -76,8 +76,10 @@ export const FinancialsView: React.FC<FinancialsViewProps> = ({
 
   // Compute live Chart of Accounts balances from real ERP records
   const accounts = useMemo(() => {
-    const saleNumbers = new Set(dailySales.map((s) => s.invoiceNumber.trim().toLowerCase()).filter(Boolean));
-    const nonDupInvoices = invoices.filter((inv) => !saleNumbers.has(inv.invoiceNumber.trim().toLowerCase()));
+    const validDailySales = dailySales.filter((s) => s.status !== 'canceled');
+    const validInvoices = invoices.filter((i) => i.status !== 'canceled');
+    const saleNumbers = new Set(validDailySales.map((s) => s.invoiceNumber.trim().toLowerCase()).filter(Boolean));
+    const nonDupInvoices = validInvoices.filter((inv) => !saleNumbers.has(inv.invoiceNumber.trim().toLowerCase()));
 
     const cashDeposits = partnerMovements
       .filter((m) => m.type === 'capital_deposit' && m.fundAccount === 'cashbox')
@@ -101,10 +103,10 @@ export const FinancialsView: React.FC<FinancialsViewProps> = ({
       )
       .reduce((s, m) => s + m.amount, 0);
 
-    const cashSales = dailySales
+    const cashSales = validDailySales
       .filter((s) => s.paymentMethod === 'cash' && s.status !== 'unpaid')
       .reduce((sum, s) => sum + s.amount, 0);
-    const bankSales = dailySales
+    const bankSales = validDailySales
       .filter((s) => s.paymentMethod === 'bank_transfer' && s.status !== 'unpaid')
       .reduce((sum, s) => sum + s.amount, 0);
     const paidInvoicesTotal = nonDupInvoices
@@ -158,10 +160,10 @@ export const FinancialsView: React.FC<FinancialsViewProps> = ({
     const inventoryValue = products.reduce((s, p) => s + p.costPrice * p.stockQty, 0);
     const suppliersPayables = suppliers.reduce((s, sup) => s + Math.max(0, sup.balance), 0);
     const vatCollected =
-      dailySales.reduce((s, x) => s + x.tax, 0) + nonDupInvoices.reduce((s, i) => s + i.taxAmount, 0);
+      validDailySales.reduce((s, x) => s + x.tax, 0) + nonDupInvoices.reduce((s, i) => s + i.taxAmount, 0);
     const partnerCapital = partners.reduce((s, p) => s + p.investedCapital, 0);
     const totalRevenue =
-      dailySales.reduce((s, x) => s + x.amount, 0) + nonDupInvoices.reduce((s, i) => s + i.totalAmount, 0);
+      validDailySales.reduce((s, x) => s + x.amount, 0) + nonDupInvoices.reduce((s, i) => s + i.totalAmount, 0);
     const totalOperatingExpenses = expenses.reduce((s, e) => s + e.amount, 0) + paidPayrolls;
 
     return [

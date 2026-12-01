@@ -138,6 +138,13 @@ export function validateQuotationTransition(
   return { allowed: true };
 }
 
+export const DEFAULT_QUOTATION_NOTES = [
+  'الأسعار تشمل التوريد والتركيب.',
+  'يشمل الفحص والتشغيل.',
+  'يشمل جميع مستلزمات الربط والحماية.',
+  'يخضع التنفيذ للكشف الفني النهائي في الموقع.',
+].join('\n');
+
 export function computeQuotationTotals(
   items: QuotationItem[],
   discountIls: number,
@@ -164,6 +171,30 @@ export function computeQuotationTotals(
   return { rawSubTotal, subTotal, taxAmount, totalAmount };
 }
 
+export function resolveQuotationFinancials(
+  quotation: Pick<SavedQuotation, 'items' | 'discount' | 'taxMode' | 'pricing'>,
+  vatRatePercent: number
+) {
+  const totals = computeQuotationTotals(
+    quotation.items || [],
+    quotation.discount || 0,
+    quotation.taxMode || 'inclusive',
+    vatRatePercent
+  );
+  const hasItems = (quotation.items || []).length > 0;
+  const finalTotal = hasItems
+    ? totals.totalAmount
+    : quotation.pricing?.totalPrice || totals.totalAmount;
+
+  return {
+    rawSubTotal: hasItems ? totals.rawSubTotal : finalTotal,
+    discount: Math.max(0, Number(quotation.discount) || 0),
+    subTotal: totals.subTotal,
+    taxAmount: totals.taxAmount,
+    finalTotal,
+  };
+}
+
 export function computePricingFromBreakdown(
   pricing: Omit<QuotationPricingBreakdown, 'totalPrice'>
 ): QuotationPricingBreakdown {
@@ -184,10 +215,27 @@ export function computePricingFromBreakdown(
 }
 
 export function summarizeQuotationSystem(
-  quotation: Pick<SavedQuotation, 'items' | 'systemSpec' | 'pricing' | 'discount' | 'taxMode'>,
+  quotation: Pick<
+    SavedQuotation,
+    | 'items'
+    | 'systemSpec'
+    | 'pricing'
+    | 'discount'
+    | 'taxMode'
+    | 'kwhTariffIls'
+    | 'bmsCountOverride'
+    | 'cabinetCountOverride'
+    | 'phaseTypeOverride'
+  >,
   products: Product[],
   vatRate = 16
 ) {
+  const financials = resolveQuotationFinancials(quotation, vatRate);
+  const tariffIls =
+    typeof quotation.kwhTariffIls === 'number' && quotation.kwhTariffIls > 0
+      ? quotation.kwhTariffIls
+      : 0.58;
+
   if (quotation.systemSpec) {
     const spec = quotation.systemSpec;
     const panelCount = Math.max(0, Number(spec.panel?.quantity) || 0);
@@ -202,22 +250,26 @@ export function summarizeQuotationSystem(
       [spec.inverter?.brand, spec.inverter?.model].filter(Boolean).join(' ').trim() ||
       (spec.inverter?.powerKw ? `${spec.inverter.powerKw}kW` : 'غير محدد');
 
-    const totals = computeQuotationTotals(quotation.items, quotation.discount, quotation.taxMode, vatRate);
-    const finalPrice =
-      quotation.pricing && quotation.pricing.totalPrice > 0 && quotation.items.length === 0
-        ? quotation.pricing.totalPrice
-        : quotation.pricing && quotation.pricing.totalPrice > 0
-          ? quotation.pricing.totalPrice
-          : totals.totalAmount;
-
+    const finalPrice = financials.finalTotal;
     const profit = quotation.pricing?.profit ?? Math.round(finalPrice * 0.22);
     const totalCost = Math.max(0, finalPrice - profit);
     const marginPercent = finalPrice > 0 ? Math.round((profit / finalPrice) * 100) : 0;
 
+    const effectiveKwp = totalKwp > 0 ? totalKwp : spec.inverter?.powerKw || 0;
+    const expectedMonthlyKwh = Math.round(effectiveKwp * 161.3);
+    const expectedAnnualKwh = expectedMonthlyKwh * 12;
+    const expectedMonthlySavingsIls = Math.round(expectedMonthlyKwh * tariffIls);
+    const expectedAnnualSavingsIls = expectedMonthlySavingsIls * 12;
+    const paybackYears =
+      expectedAnnualSavingsIls > 0
+        ? Number((finalPrice / expectedAnnualSavingsIls).toFixed(1))
+        : 0;
+
     return {
       panelCount,
+      panelPower,
       panelLabel: `${spec.panel?.brand || 'Jinko'} ${panelPower ? `${panelPower}W` : ''}`.trim(),
-      totalKwp,
+      totalKwp: effectiveKwp,
       inverterLabel,
       inverterBrand: spec.inverter?.brand || '',
       inverterModel: spec.inverter?.model || '',
@@ -226,14 +278,25 @@ export function summarizeQuotationSystem(
       batteryType: spec.battery?.type || 'None',
       batteryUnitKwh: spec.battery?.capacityPerBattery || 0,
       totalBatteryKwh,
-      bmsCount: spec.bms?.quantity || 0,
-      cabinetCount: spec.storageCabinet?.quantity || 0,
+      bmsCount:
+        typeof quotation.bmsCountOverride === 'number'
+          ? quotation.bmsCountOverride
+          : spec.bms?.quantity || 0,
+      cabinetCount:
+        typeof quotation.cabinetCountOverride === 'number'
+          ? quotation.cabinetCountOverride
+          : spec.storageCabinet?.quantity || 0,
       systemType: spec.systemType || 'Hybrid',
-      phaseType: spec.phaseType || '3-Phase',
+      phaseType: quotation.phaseTypeOverride || spec.phaseType || '3-Phase',
       finalPrice,
       totalCost,
       profit,
       marginPercent,
+      expectedMonthlyKwh,
+      expectedAnnualKwh,
+      expectedMonthlySavingsIls,
+      expectedAnnualSavingsIls,
+      paybackYears,
     };
   }
 
@@ -250,7 +313,7 @@ export function summarizeQuotationSystem(
   quotation.items.forEach((it) => {
     const qty = Math.max(0, Number(it.qty) || 0);
     const prod = products.find((p) => p.id === it.productId);
-    const nameLower = (it.name || '').toLowerCase();
+    const nameLower = `${it.name || ''} ${it.description || ''}`.toLowerCase();
     const category = prod?.category || '';
 
     if (category === 'panels' || /لوح|ألواح|solar\s*panel|jinko|longi|trina|canadian/i.test(nameLower)) {
@@ -261,7 +324,7 @@ export function summarizeQuotationSystem(
         panelCount += qty;
       }
       if (!panelBrand) panelBrand = prod?.brand || 'Jinko';
-      const wMatch = it.name.match(/(\d{3,4})\s*w/i);
+      const wMatch = nameLower.match(/(\d{3,4})\s*(?:w|واط)/i);
       if (wMatch && !panelPower) panelPower = Number(wMatch[1]);
     }
 
@@ -272,17 +335,25 @@ export function summarizeQuotationSystem(
       } else {
         batteryCount += qty;
       }
-      const kwhMatch = it.name.match(/(\d+(?:\.\d+)?)\s*kwh/i);
+      const kwhMatch = nameLower.match(/(\d+(?:\.\d+)?)\s*kwh/i);
       if (kwhMatch) totalBatteryKwh += Number(kwhMatch[1]) * qty;
-      const bmsMatch = it.name.match(/(\d+)\s*bms/i);
+      const bmsMatch = nameLower.match(/(\d+)\s*bms/i);
       if (bmsMatch) bmsCount += Number(bmsMatch[1]);
-      const cabMatch = it.name.match(/(\d+)\s*خزانة/i);
+      const cabMatch = nameLower.match(/(\d+)\s*خزانة/i);
       if (cabMatch) cabinetCount += Number(cabMatch[1]);
+    }
+
+    if (/\bbms\b|إدارة البطاريات/i.test(nameLower) && category !== 'batteries') {
+      bmsCount += qty;
+    }
+
+    if (/cabinet|خزانة/i.test(nameLower) && category !== 'batteries') {
+      cabinetCount += qty;
     }
 
     if (
       category === 'inverters' ||
-      /انفيرتر|إنفيرتر|عاكس|inverter|deye|growatt|huawei|solis|sungrow/i.test(nameLower)
+      /انفيرتر|إنفيرتر|انفرتر|عاكس|inverter|deye|growatt|huawei|solis|sungrow/i.test(nameLower)
     ) {
       if (!inverterLabel) {
         inverterLabel = prod
@@ -291,13 +362,12 @@ export function summarizeQuotationSystem(
             : prod.name
           : it.name;
       }
-      const kwMatch = it.name.match(/(\d+(?:\.\d+)?)\s*kw/i);
+      const kwMatch = nameLower.match(/(\d+(?:\.\d+)?)\s*(?:kw|كيلو)/i);
       if (kwMatch && !inverterPowerKw) inverterPowerKw = Number(kwMatch[1]);
     }
   });
 
-  const totals = computeQuotationTotals(quotation.items, quotation.discount, quotation.taxMode, vatRate);
-  const finalPrice = quotation.pricing?.totalPrice || totals.totalAmount;
+  const finalPrice = financials.finalTotal;
   const estCost = quotation.items.reduce((sum, it) => {
     const prod = products.find((p) => p.id === it.productId);
     const unitCost = prod?.costPrice || it.price * 0.78;
@@ -307,10 +377,28 @@ export function summarizeQuotationSystem(
   const totalCost = Math.max(0, finalPrice - profit);
   const marginPercent = finalPrice > 0 ? Math.round((profit / finalPrice) * 100) : 0;
 
+  const totalKwp =
+    panelCount > 0
+      ? Number(((panelCount * (panelPower || 620)) / 1000).toFixed(2))
+      : inverterPowerKw;
+  const expectedMonthlyKwh = Math.round(totalKwp * 161.3);
+  const expectedAnnualKwh = expectedMonthlyKwh * 12;
+  const expectedMonthlySavingsIls = Math.round(expectedMonthlyKwh * tariffIls);
+  const expectedAnnualSavingsIls = expectedMonthlySavingsIls * 12;
+  const paybackYears =
+    expectedAnnualSavingsIls > 0
+      ? Number((finalPrice / expectedAnnualSavingsIls).toFixed(1))
+      : 0;
+
+  const detectedThreePhase =
+    quotation.items.some((it) => /3\s*فاز|3-phase|3p/i.test(`${it.name} ${it.description || ''}`)) ||
+    inverterPowerKw >= 10;
+
   return {
     panelCount,
+    panelPower: panelPower || 620,
     panelLabel: `${panelBrand || 'ألواح شمسية'} ${panelPower ? `${panelPower}W` : ''}`.trim(),
-    totalKwp: Number(((panelCount * (panelPower || 585)) / 1000).toFixed(2)),
+    totalKwp,
     inverterLabel: inverterLabel || 'غير محدد',
     inverterBrand: '',
     inverterModel: inverterLabel || '',
@@ -319,14 +407,20 @@ export function summarizeQuotationSystem(
     batteryType: batteryCount > 0 ? 'High Voltage' : 'None',
     batteryUnitKwh: batteryCount > 0 && totalBatteryKwh > 0 ? Number((totalBatteryKwh / batteryCount).toFixed(1)) : 5,
     totalBatteryKwh: Number(totalBatteryKwh.toFixed(1)),
-    bmsCount,
-    cabinetCount,
+    bmsCount: typeof quotation.bmsCountOverride === 'number' ? quotation.bmsCountOverride : bmsCount,
+    cabinetCount:
+      typeof quotation.cabinetCountOverride === 'number' ? quotation.cabinetCountOverride : cabinetCount,
     systemType: batteryCount > 0 ? 'Hybrid' : 'On-Grid',
-    phaseType: '3-Phase',
+    phaseType: quotation.phaseTypeOverride || (detectedThreePhase ? '3-Phase' : '1-Phase'),
     finalPrice,
     totalCost,
     profit,
     marginPercent,
+    expectedMonthlyKwh,
+    expectedAnnualKwh,
+    expectedMonthlySavingsIls,
+    expectedAnnualSavingsIls,
+    paybackYears,
   };
 }
 
@@ -335,18 +429,12 @@ export function buildItemsFromSystemAndPricing(
   pricing: QuotationPricingBreakdown
 ): QuotationItem[] {
   const items: QuotationItem[] = [];
-  if (spec.panel.quantity > 0) {
-    items.push({
-      productId: spec.panel.productId || 'sys-panel',
-      name: `ألواح شمسية ${spec.panel.brand} ${spec.panel.power}W`,
-      qty: spec.panel.quantity,
-      price: spec.panel.unitPrice,
-    });
-  }
   if (spec.inverter.quantity > 0) {
     items.push({
       productId: spec.inverter.productId || 'sys-inverter',
-      name: `انفرتر ${spec.inverter.brand} ${spec.inverter.model} (${spec.phaseType})`,
+      name: `العاكس (Inverter): ${spec.inverter.brand} ${spec.inverter.model}`.trim(),
+      description: `انفيرتر ماركة ${spec.inverter.brand || 'Deye'} بقدرة ${spec.inverter.powerKw || 12} كيلوواط (${spec.phaseType === '3-Phase' ? '3 فاز' : '1 فاز'})`,
+      warranty: '5 سنوات على الانفيرتر',
       qty: spec.inverter.quantity,
       price: spec.inverter.unitPrice,
     });
@@ -354,15 +442,29 @@ export function buildItemsFromSystemAndPricing(
   if (spec.battery.type !== 'None' && spec.battery.quantity > 0) {
     items.push({
       productId: spec.battery.productId || 'sys-battery',
-      name: `بطاريات ${spec.battery.type} ${spec.battery.model} (${spec.battery.capacityPerBattery}kWh)`,
+      name: `البطاريات (${spec.battery.type === 'High Voltage' ? 'HV' : 'LV'}): ${spec.battery.model}`.trim(),
+      description: `بطارية تخزين ليثيوم (${spec.battery.type}) بسعة ${spec.battery.capacityPerBattery}kWh للوحدة`,
+      warranty: '5 سنوات للبطارية',
       qty: spec.battery.quantity,
       price: spec.battery.unitPrice,
+    });
+  }
+  if (spec.panel.quantity > 0) {
+    items.push({
+      productId: spec.panel.productId || 'sys-panel',
+      name: `الألواح الشمسية (${spec.panel.brand} ${spec.panel.power}W)`,
+      description: `ألواح شمسية ماركة ${spec.panel.brand} بقدرة ${spec.panel.power} واط ذات كفاءة وعمر تشغيلي عالي`,
+      warranty: '12 سنة مصنعية + 25 سنة كفالة إنتاج',
+      qty: spec.panel.quantity,
+      price: spec.panel.unitPrice,
     });
   }
   if (spec.bms.quantity > 0 && spec.bms.unitPrice > 0) {
     items.push({
       productId: 'sys-bms',
       name: 'وحدة تحكم وإدارة البطاريات (BMS)',
+      description: 'وحدة تحكم ذكية لإدارة شحن وتفريغ وحماية البطاريات عالية الفولتية',
+      warranty: '5 سنوات',
       qty: spec.bms.quantity,
       price: spec.bms.unitPrice,
     });
@@ -371,6 +473,8 @@ export function buildItemsFromSystemAndPricing(
     items.push({
       productId: 'sys-cabinet',
       name: 'خزانة تخزين البطاريات (Storage Cabinet)',
+      description: 'خزانة مخصصة لتجميع وحماية البطاريات وتنظيم التمديدات',
+      warranty: '5 سنوات',
       qty: spec.storageCabinet.quantity,
       price: spec.storageCabinet.unitPrice,
     });
@@ -378,7 +482,9 @@ export function buildItemsFromSystemAndPricing(
   if (pricing.steelAndInstallation > 0) {
     items.push({
       productId: 'srv-steel-install',
-      name: 'الحديد وهياكل التثبيت والتركيب الهندسي',
+      name: 'الهياكل والحديد والتركيب الهندسي',
+      description: 'هياكل تركيب معدنية مجلفنة مقاومة للصدأ وأجور التركيب والفحص والتشغيل',
+      warranty: '5 سنوات ضد التآكل + كفالة تشغيل',
       qty: 1,
       price: pricing.steelAndInstallation,
     });
@@ -387,6 +493,8 @@ export function buildItemsFromSystemAndPricing(
     items.push({
       productId: 'srv-breakers',
       name: 'القواطع والحماية والكوابل والمستلزمات',
+      description: 'قواطع حماية DC/AC وموصلات MC4 وحماية صواعق SPD وكوابل الطاقة المعتمدة',
+      warranty: '5 سنوات استبدال',
       qty: 1,
       price: pricing.breakersAndAccessories,
     });
@@ -394,7 +502,9 @@ export function buildItemsFromSystemAndPricing(
   if (pricing.extraCosts > 0) {
     items.push({
       productId: 'srv-extra',
-      name: 'تكاليف إضافية وتشغيل تجريبي',
+      name: 'مستلزمات إضافية وتشغيل تجريبي',
+      description: 'أعمال فحص ومعايرة وتشغيل النظام في الموقع',
+      warranty: 'كفالة تركيب وتشغيل',
       qty: 1,
       price: pricing.extraCosts,
     });
@@ -407,12 +517,13 @@ export function buildItemsFromSystemAndPricing(
     if (delta > 0) {
       items.push({
         productId: 'srv-engineering-margin',
-        name: 'أعمال الإشراف الهندسي والربح والتجهيز الشامل',
+        name: 'أجور العمال والمهندسين والتركيب والتجهيز الشامل',
+        description: 'أجور التركيب وفريق المهندسين والفحص والتشغيل الكامل للمنظومة',
+        warranty: 'كفالة تركيب وتشغيل',
         qty: 1,
         price: Math.round(delta),
       });
     } else if (items.length > 0) {
-      // Spread proportional discount if custom totalPrice is lower
       const factor = Math.max(0, pricing.totalPrice / Math.max(1, itemsSum));
       return items.map((it) => ({
         ...it,
@@ -446,6 +557,11 @@ export function buildQuotationVersionSnapshot(
     discount: q.discount,
     taxMode: q.taxMode,
     notes: q.notes,
+    templateType: q.templateType,
+    preparedBy: q.preparedBy,
+    reviewedBy: q.reviewedBy,
+    systemDescription: q.systemDescription,
+    showItemPrices: q.showItemPrices,
     createdAt: new Date().toISOString(),
     createdBy: actor || q.assignedEngineer || 'الإدارة',
   };

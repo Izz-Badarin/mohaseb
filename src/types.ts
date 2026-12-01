@@ -233,9 +233,13 @@ export interface CheckRecord {
 export interface QuotationItem {
   productId: string;
   name: string;
+  description?: string;
+  warranty?: string;
   qty: number;
   price: number;
 }
+
+export type QuotationTemplateType = 'compact' | 'professional' | 'executive';
 
 export type QuotationStatus =
   | 'draft'
@@ -312,6 +316,11 @@ export interface QuotationVersionRecord {
   discount: number;
   taxMode: 'exclusive' | 'inclusive' | 'none';
   notes: string;
+  templateType?: QuotationTemplateType;
+  preparedBy?: string;
+  reviewedBy?: string;
+  systemDescription?: string;
+  showItemPrices?: boolean;
   createdAt: string;
   createdBy: string;
 }
@@ -353,6 +362,19 @@ export interface SavedQuotation {
   archivedAt?: string;
   convertedContractId?: string;
   convertedContractNumber?: string;
+  templateType?: QuotationTemplateType;
+  preparedBy?: string;
+  reviewedBy?: string;
+  companyPhone?: string;
+  companyEmail?: string;
+  companyWebsite?: string;
+  systemDescription?: string;
+  monthlyBillIls?: number;
+  kwhTariffIls?: number;
+  bmsCountOverride?: number;
+  cabinetCountOverride?: number;
+  phaseTypeOverride?: '1-Phase' | '3-Phase';
+  showItemPrices?: boolean;
   createdBy?: string;
   createdAt?: string;
   updatedAt: string;

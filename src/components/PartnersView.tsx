@@ -6,6 +6,7 @@ import {
   Partner,
   PartnerMovement,
   PartnerMovementType,
+  Supplier,
   TechnicianPayroll,
 } from '../types';
 import {
@@ -32,6 +33,7 @@ interface PartnersViewProps {
   expenses?: ExpenseRecord[];
   dailySales?: DailySale[];
   payrolls?: TechnicianPayroll[];
+  suppliers?: Supplier[];
   onAddPartner: (partner: Partner) => void;
   onUpdatePartner: (partner: Partner) => void;
   onDeletePartner?: (partnerId: string) => void;
@@ -83,6 +85,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   expenses = [],
   dailySales = [],
   payrolls = [],
+  suppliers = [],
   onAddPartner,
   onUpdatePartner,
   onDeletePartner,
@@ -134,7 +137,7 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
   // Treasury & Capital Safety breakdown
   const treasuryStats = useMemo(() => {
     const collectedSales = dailySales
-      .filter((s) => s.status !== 'unpaid')
+      .filter((s) => s.status !== 'unpaid' && s.status !== 'canceled')
       .reduce((sum, s) => sum + s.amount, 0);
     const partnerCapitalDeposits = partnerMovements
       .filter((m) => m.type === 'capital_deposit')
@@ -151,6 +154,18 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
     const cashboxOrBankWithdrawals = partnerMovements
       .filter((m) => m.type === 'withdrawal' || m.type === 'profit_payout' || m.type === 'reimbursement')
       .reduce((sum, m) => sum + m.amount, 0);
+    const supplierCashOrBankOutflows = suppliers.reduce(
+      (sum, sup) =>
+        sum +
+        (sup.transactions || [])
+          .filter(
+            (tx) =>
+              (tx.paymentMethod === 'cash' || tx.paymentMethod === 'bank_transfer') &&
+              (tx.type === 'payment' || tx.type === 'purchase')
+          )
+          .reduce((a, b) => a + b.amount, 0),
+      0
+    );
 
     const netCashSafeBalance =
       totalCapital +
@@ -158,7 +173,8 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       partnerCapitalDeposits -
       companyPaidExpenses -
       paidPayrolls -
-      cashboxOrBankWithdrawals;
+      cashboxOrBankWithdrawals -
+      supplierCashOrBankOutflows;
 
     const totalOutOfPocketAllPartners = partnerMovements
       .filter((m) => m.type === 'expense_paid_by_partner')
@@ -173,10 +189,11 @@ export const PartnersView: React.FC<PartnersViewProps> = ({
       companyPaidExpenses,
       partnerPaidExpenses,
       cashboxOrBankWithdrawals,
+      supplierCashOrBankOutflows,
       netCashSafeBalance,
       unreimbursedOwedToPartners,
     };
-  }, [dailySales, expenses, payrolls, partnerMovements, totalCapital]);
+  }, [dailySales, expenses, payrolls, partnerMovements, totalCapital, suppliers]);
 
   const filteredMovements = useMemo(() => {
     return partnerMovements.filter((m) => {
