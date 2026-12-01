@@ -1090,9 +1090,46 @@ export interface AiUsageLog {
   requestCount: number;
   charCount: number;
   status: AiUsageStatus;
-  provider: 'gemini-free-tier' | 'local-knowledge-engine' | 'openai-compatible-free' | 'guard';
+  provider:
+    | 'gemini-free-tier'
+    | 'groq'
+    | 'local-knowledge-engine'
+    | 'openai-compatible-free'
+    | 'cache'
+    | 'guard';
   mode: 'explain' | 'chat';
   systemType?: string;
   errorReason?: string;
 }
 
+export type AiLogProvider = 'gemini' | 'groq' | 'local' | 'cache' | 'guard';
+export type AiLogStatus = 'success' | 'fallback' | 'cache_hit' | 'rate_limited' | 'error';
+
+export interface AiLogRecord {
+  id: string;
+  workspaceId: string;
+  timestampIso: string;
+  provider: AiLogProvider;
+  status: AiLogStatus;
+  error: string;
+  responseTime: number;
+  userId: string;
+}
+
+export type SolarKnowledgeCategory =
+  | 'solar_article'
+  | 'deye'
+  | 'jinko'
+  | 'hv_battery'
+  | 'faq';
+
+export interface SolarKnowledgeArticle {
+  id: string;
+  workspaceId: string;
+  category: SolarKnowledgeCategory;
+  title: string;
+  content: string;
+  keywords: string[];
+  isPublished: boolean;
+  sortOrder: number;
+}

@@ -237,4 +237,55 @@ export const SECURITY_TEST_CASES = [
     path: 'ai_usage_logs/ailog-1001',
     expected: 'deny',
   },
+
+  // 6. AI Logs & Solar Knowledge Base
+  {
+    id: 'public-create-ai-log-valid',
+    actor: 'unauthenticated',
+    operation: 'create',
+    path: 'ai_logs/ailog-2001',
+    payload: {
+      id: 'ailog-2001',
+      workspaceId: 'rawafid-main',
+      timestamp: 'REQUEST_TIME',
+      timestampIso: '2026-12-01T10:00:00.000Z',
+      provider: 'groq',
+      status: 'fallback',
+      error: 'gemini:429',
+      responseTime: 420,
+      userId: 'guest-abc123',
+      createdAt: 'REQUEST_TIME',
+      updatedAt: 'REQUEST_TIME',
+    },
+    expected: 'allow',
+  },
+  {
+    id: 'public-read-ai-logs-denied',
+    actor: 'unauthenticated',
+    operation: 'list',
+    path: 'ai_logs',
+    expected: 'deny',
+  },
+  {
+    id: 'admin-read-ai-logs-allowed',
+    actor: 'admin',
+    operation: 'list',
+    path: 'ai_logs',
+    expected: 'allow',
+  },
+  {
+    id: 'public-list-published-kb-allowed',
+    actor: 'unauthenticated',
+    operation: 'list_where_isPublished_true',
+    path: 'solar_knowledge_base',
+    expected: 'allow',
+  },
+  {
+    id: 'public-write-kb-denied',
+    actor: 'unauthenticated',
+    operation: 'create',
+    path: 'solar_knowledge_base/kb-hack',
+    expected: 'deny',
+  },
 ] as const;
+

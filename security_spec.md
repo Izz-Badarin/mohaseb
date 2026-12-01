@@ -44,3 +44,6 @@
 10. `admin` attempting to write critical `workspace_settings/main`.
 11. Timestamp spoofing (`createdAt` or `updatedAt` != `request.time`) or mutating `createdAt` on update.
 12. `public_inquiries` spoofing `status: 'closed'` on create or injecting unexpected fields / oversized payloads.
+13. Unauthenticated or viewer attempting to read/list `ai_logs` or `ai_usage_logs`, or update immutable logs.
+14. Unauthenticated user attempting to list unpublished `solar_knowledge_base` documents without `.where('isPublished', '==', true)`.
+

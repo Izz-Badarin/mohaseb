@@ -212,7 +212,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["gemini-free-tier", "local-knowledge-engine", "openai-compatible-free", "guard"]
+          "enum": ["gemini-free-tier", "groq", "local-knowledge-engine", "openai-compatible-free", "cache", "guard"]
         },
         "mode": { "type": "string", "enum": ["explain", "chat"] },
         "systemType": { "type": "string" },
@@ -230,6 +230,76 @@
         "status",
         "provider",
         "mode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiLog": {
+      "description": "Structured AI fallback & latency log for Smart Energy Consultant (provider, status, error, responseTime, userId, timestamp)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "timestampIso": { "type": "string" },
+        "provider": {
+          "type": "string",
+          "enum": ["gemini", "groq", "local", "cache", "guard"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["success", "fallback", "cache_hit", "rate_limited", "error"]
+        },
+        "error": { "type": "string" },
+        "responseTime": { "type": "number" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "timestamp",
+        "timestampIso",
+        "provider",
+        "status",
+        "error",
+        "responseTime",
+        "userId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SolarKnowledgeArticle": {
+      "description": "Local Firebase Knowledge Base article for Deye, Jinko, HV Batteries, Solar guides, and FAQs used in Tier 3 AI fallback",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "category": {
+          "type": "string",
+          "enum": ["solar_article", "deye", "jinko", "hv_battery", "faq"]
+        },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "keywords": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "isPublished": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "category",
+        "title",
+        "content",
+        "keywords",
+        "isPublished",
+        "sortOrder",
         "createdAt",
         "updatedAt"
       ]
@@ -351,6 +421,14 @@
     "/ai_usage_logs/{logId}": {
       "schema": { "$ref": "#/entities/AiUsageLog" },
       "description": "AI Usage Logs for Smart Energy Consultant (rate limits, char counts, status, and timestamps)"
+    },
+    "/ai_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AiLog" },
+      "description": "AI Provider & Fallback Logs (timestamp, provider, status, error, responseTime, userId)"
+    },
+    "/solar_knowledge_base/{docId}": {
+      "schema": { "$ref": "#/entities/SolarKnowledgeArticle" },
+      "description": "Published solar engineering knowledge base articles (Deye, Jinko, HV Batteries, Solar articles, FAQs)"
     }
   }
 }

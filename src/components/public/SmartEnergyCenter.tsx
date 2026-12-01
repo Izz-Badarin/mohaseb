@@ -43,8 +43,14 @@ import {
 import { submitPublicInquiry } from '../../services/publicCatalogSync';
 import {
   getOrCreateAiClientSessionId,
+  recordAiLog,
   recordAiUsageLog,
 } from '../../services/aiUsageLogService';
+import {
+  fetchPublishedSolarKnowledgeBase,
+  getDefaultSolarKnowledgeArticles,
+  searchSolarKnowledgeBaseArticles,
+} from '../../services/solarKnowledgeBaseService';
 import {
   BatteryVoltageClass,
   EnergySettings,
@@ -127,6 +133,9 @@ export function parseSmartCalcFromUrl(): {
       rawSys === 'ongrid' || rawSys === 'offgrid' || rawSys === 'hybrid'
         ? rawSys
         : 'hybrid';
+    const rawVc = params.get('se_vc');
+    const voltagePref: 'auto' | BatteryVoltageClass =
+      rawVc === 'LV' || rawVc === 'HV' ? rawVc : 'auto';
 
     return {
       hasSharedParams: true,
@@ -137,6 +146,7 @@ export function parseSmartCalcFromUrl(): {
         nightInputMode: nightMode,
         nightConsumptionValue: Number.isFinite(nv) && nv >= 0 ? nv : Math.round(bill * 0.35),
         systemType: sysType,
+        voltagePreference: voltagePref,
       },
     };
   } catch {
@@ -157,6 +167,7 @@ export function buildShareableSmartEnergyUrl(
     url.searchParams.set('se_nm', state.nightInputMode || 'bill_ils');
     url.searchParams.set('se_nv', String(Math.round((state.nightConsumptionValue ?? 350) * 10) / 10));
     url.searchParams.set('se_sys', state.systemType || 'hybrid');
+    url.searchParams.set('se_vc', state.voltagePreference || 'auto');
     url.hash = 'ai-energy-consultant';
     return url.toString();
   } catch {
@@ -213,7 +224,7 @@ const SYSTEM_TYPE_META: Record<
     customerTitle: 'نظام مع بطاريات للطوارئ',
     arch: 'Off-Grid',
     connectionAr: 'أوف-جريد',
-    desc: 'تشغيل مستقل وآمن للأحمال الليلية والطوارئ عبر بطاريات الجهد العالي 5kWh.',
+    desc: 'تشغيل مستقل وآمن للأحمال الليلية والطوارئ عبر بطاريات الليثيوم (LV أو HV حسب القدرة).',
   },
   hybrid: {
     ar: 'نظام هجين متكامل (Hybrid)',
@@ -241,7 +252,7 @@ const QUICK_PROMPTS: Array<{ label: string; question: string; lang: 'ar' | 'en' 
   },
   {
     label: 'كيف تم حساب البطاريات؟',
-    question: 'اشرح لي كيف تم حساب عدد بطاريات الجهد العالي 5kWh وBMS وخزانة التخزين بناءً على استهلاكي الليلي؟',
+    question: 'اشرح لي كيف تم اختيار نوع الجهد (منخفض LV أو عالي HV) وعدد البطاريات بناءً على استهلاكي الليلي وقدرة النظام؟',
     lang: 'ar',
   },
   {
@@ -251,12 +262,12 @@ const QUICK_PROMPTS: Array<{ label: string; question: string; lang: 'ar' | 'en' 
   },
   {
     label: 'العائد المالي وتوفير الفاتورة',
-    question: 'كم سأوفر شهرياً وعلى مدار 5 سنوات من فاتورة الكهرباء بهذا النظام؟',
+    question: 'كم سأوفر شهرياً وعلى مدار 5 سنوات من فاتورة الكهرباء بهذا النظام مع معامل التوسع +25%؟',
     lang: 'ar',
   },
   {
     label: 'English Consultation',
-    question: 'Summarize my solar system sizing, phase selection, Deye inverter, and HV 5kWh battery modules.',
+    question: 'Summarize my solar system sizing, phase selection, Deye inverter, and LV/HV lithium battery bank.',
     lang: 'en',
   },
 ];
@@ -316,10 +327,20 @@ export function computeSmartCalculation(
   );
   const effectivePhase = recommendation.phaseResolved;
 
-  const batteryRecommendation =
-    recommendation.hvModulesCount > 0
-      ? `${recommendation.hvModulesCount} × بطارية High Voltage (${recommendation.hvModuleKwh} kWh) = ${recommendation.hvTotalKwh} kWh + ${recommendation.bmsCount} BMS + ${recommendation.storageCabinetsCount} خزانة تخزين`
+  const isHvStorage = recommendation.voltageClass === 'HV' && recommendation.totalBatteryKwh > 0;
+  const isLvStorage = recommendation.voltageClass === 'LV' && recommendation.totalBatteryKwh > 0;
+
+  const batteryRecommendation = isHvStorage
+    ? `${recommendation.hvModulesCount} × بطارية High Voltage (${recommendation.hvModuleKwh} kWh) = ${recommendation.hvTotalKwh} kWh + ${recommendation.bmsCount} BMS + ${recommendation.storageCabinetsCount} خزانة تخزين`
+    : isLvStorage
+      ? `${recommendation.batteryUnitsCount} × ${recommendation.selectedBattery?.model || 'بطارية جهد منخفض LV'} (${recommendation.batteryUnitKwh} kWh) = ${recommendation.totalBatteryKwh} kWh (${recommendation.selectedBattery?.voltageV || 51.2}V · BMS مدمج)`
       : 'بدون بطاريات — نظام ربط على الشبكة (On-Grid)';
+
+  const batteryReason = isHvStorage
+    ? `تم احتساب التخزين على أساس الاستهلاك الليلي المضاف إليه هامش نمو +${recommendation.consumptionBufferPercent}% (${recommendation.expandedNightDailyKwh} kWh/ليلة) باستخدام بطاريات جهد عالي HV (5 kWh) مع ${recommendation.bmsCount} وحدة BMS و${recommendation.storageCabinetsCount} خزانة تخزين لكون قدرة المنظومة في نطاق الجهد العالي.`
+    : isLvStorage
+      ? `تم اختيار بطاريات الجهد المنخفض LV (${recommendation.selectedBattery?.voltageV || 51.2}V) — ${recommendation.batteryUnitsCount} × ${recommendation.selectedBattery?.model || `${recommendation.batteryUnitKwh} kWh`} بإجمالي ${recommendation.totalBatteryKwh} kWh لتتوافق مباشرة مع انفرتر ${recommendation.selectedInverter.model} وتغطي استهلاكك الليلي (+${recommendation.consumptionBufferPercent}% توسع: ${recommendation.expandedNightDailyKwh} kWh/ليلة) مع BMS مدمج في كل بطارية.`
+      : 'نظام مربوط مباشرة على الشبكة بدون بطاريات تخزين.';
 
   const recommendedInverterLabel =
     recommendation.inverterCount > 1
@@ -335,21 +356,22 @@ export function computeSmartCalculation(
     panelsCount: recommendation.panelsCount,
     estimatedKw: recommendation.actualKwp,
     recommendedInverter: recommendedInverterLabel,
-    batteryKwh: recommendation.hvTotalKwh,
+    batteryKwh: recommendation.totalBatteryKwh,
+    voltageClass: recommendation.voltageClass,
+    selectedBatteryModel: recommendation.selectedBattery?.model,
+    batteryUnitKwh: recommendation.batteryUnitKwh,
+    adjustedMonthlyBillIls: recommendation.adjustedMonthlyBillIls,
     phase: effectivePhase,
     dayKwh,
     nightKwh,
     backupHours: state.backupHours || activeSettings.coefficients.defaultBackupHours,
-    batteryCount: recommendation.hvModulesCount,
+    batteryCount: recommendation.batteryUnitsCount,
     batteryRuntimeHours: recommendation.batteryRuntimeHours,
     autonomyDays: Number((recommendation.batteryRuntimeHours / 24).toFixed(2)),
     expectedDailyProductionKwh: recommendation.expectedDailyProductionKwh,
     panelRecommendation: `Jinko Solar ${recommendation.selectedPanel.wattage}W (${recommendation.panelsPerStringSummary})`,
     batteryRecommendation,
-    batteryReason:
-      recommendation.hvModulesCount > 0
-        ? `تم احتساب التخزين على أساس الاستهلاك الليلي المضاف إليه هامش نمو +${recommendation.consumptionBufferPercent}% (${recommendation.expandedNightDailyKwh} kWh/ليلة) باستخدام بطاريات HV قياسية 5 kWh مع ${recommendation.bmsCount} وحدة BMS و${recommendation.storageCabinetsCount} خزانة تخزين (تتسع حتى 13 بطارية / 65 kWh).`
-        : 'نظام مربوط مباشرة على الشبكة بدون بطاريات تخزين.',
+    batteryReason,
     solarSizingReason: `تحويل الفاتورة (${recommendation.monthlyBillIls.toLocaleString()} ₪) مع معامل النمو التلقائي +${recommendation.consumptionBufferPercent}% (${recommendation.adjustedMonthlyBillIls.toLocaleString()} ₪ ÷ ${recommendation.kwhPrice} = ${Math.round(recommendation.monthlyConsumptionKwh)} kWh/شهر) اعتماداً على ${activeSettings.production.peakSunHours} ساعات شمس فعالة يومياً.`,
     inverterReason: `تم ترشيح ${recommendedInverterLabel} ليتوافق مع تغذية ${effectivePhase === '3p' ? '3 فاز' : 'فاز واحد'} وتوزيع ${recommendation.panelsPerStringSummary}.`,
     recommendation,
@@ -599,17 +621,24 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
         qty: rec.inverterCount,
         price: rec.selectedInverter.sellingPrice || rec.selectedInverter.powerKw * 650,
       },
-      ...(rec.selectedBattery && rec.hvModulesCount > 0
+      ...(rec.selectedBattery && rec.totalBatteryKwh > 0
         ? [
-            {
-              productId: rec.selectedBattery.id,
-              name: `بطاريات High Voltage (5 kWh / وحدة) — إجمالي ${rec.hvTotalKwh} kWh`,
-              qty: rec.hvModulesCount,
-              price: Math.round(
-                (rec.selectedBattery.sellingPrice / Math.max(1, rec.selectedBattery.capacityKwh)) *
-                  rec.hvModuleKwh
-              ),
-            },
+            rec.voltageClass === 'HV'
+              ? {
+                  productId: rec.selectedBattery.id,
+                  name: `بطاريات High Voltage (5 kWh / وحدة) — إجمالي ${rec.hvTotalKwh} kWh`,
+                  qty: rec.hvModulesCount,
+                  price: Math.round(
+                    (rec.selectedBattery.sellingPrice / Math.max(1, rec.selectedBattery.capacityKwh)) *
+                      rec.hvModuleKwh
+                  ),
+                }
+              : {
+                  productId: rec.selectedBattery.id,
+                  name: `بطارية جهد منخفض LV — ${rec.selectedBattery.model} (${rec.selectedBattery.voltageV}V · إجمالي ${rec.totalBatteryKwh} kWh)`,
+                  qty: rec.batteryUnitsCount,
+                  price: rec.selectedBattery.sellingPrice,
+                },
           ]
         : []),
       ...rec.accessoriesList.map((acc, idx) => ({
@@ -621,18 +650,24 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
     ];
 
     if (onCreateQuotationDraft) {
+      const storageNote =
+        rec.totalBatteryKwh <= 0
+          ? 'بدون بطاريات (On-Grid)'
+          : rec.voltageClass === 'HV'
+            ? `HV: ${rec.hvModulesCount}×5kWh (${rec.storageCabinetsCount} خزانة · ${rec.bmsCount} BMS)`
+            : `LV (${rec.selectedBattery?.voltageV || 51.2}V): ${rec.batteryUnitsCount}×${rec.batteryUnitKwh}kWh (${rec.selectedBattery?.model || 'LV'})`;
       onCreateQuotationDraft({
         clientName: leadName.trim() || `عميل (${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'})`,
         clientPhone: leadPhone.trim(),
         clientAddress: leadCity.trim() || snapshot.company.locationAr || 'الخليل - فلسطين',
-        projectName: `منظومة ${SYSTEM_TYPE_META[calcState.systemType].shortAr} ${rec.actualKwp} kWp (${rec.panelsCount}×${rec.selectedPanel.wattage}W Jinko) — فاتورة ${rec.monthlyBillIls}₪`,
+        projectName: `منظومة ${SYSTEM_TYPE_META[calcState.systemType].shortAr} ${rec.actualKwp} kWp (${rec.panelsCount}×${rec.selectedPanel.wattage}W Jinko) — فاتورة ${rec.monthlyBillIls}₪ (تغطية ${rec.adjustedMonthlyBillIls}₪)`,
         totalAmountIls: rec.estimatedTotalSellingPriceIls,
         items,
         voltageClass: rec.voltageClass === 'HV' ? 'HV' : 'LV',
         systemType: SYSTEM_TYPE_META[calcState.systemType].arch,
         stringConfig: rec.panelsPerStringSummary,
         accessoriesSummary: rec.accessoriesList.map((a) => `${a.name} (${a.qty} ${a.unit})`),
-        notes: `الفاتورة المدخلة: ${rec.monthlyBillIls}₪ ← الحساب الهندسي (+${rec.consumptionBufferPercent}%): ${rec.adjustedMonthlyBillIls}₪ | تغذية: ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'} | الليلي التصميمي: ${rec.expandedNightMonthlyKwh} kWh/شهر | التخزين: ${rec.hvModulesCount}×5kWh (${rec.storageCabinetsCount} خزانة · ${rec.bmsCount} BMS)`,
+        notes: `الفاتورة المدخلة: ${rec.monthlyBillIls}₪ ← الحساب الهندسي (+${rec.consumptionBufferPercent}%): ${rec.adjustedMonthlyBillIls}₪ | تغذية: ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'} | الليلي التصميمي: ${rec.expandedNightMonthlyKwh} kWh/شهر | التخزين: ${storageNote}`,
         nonce: Date.now(),
       });
       return;
@@ -646,6 +681,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
   const buildSanitizedConsultantCalcPayload = () => ({
     systemType: calcResult.systemType,
     monthlyBillIls: rec.monthlyBillIls,
+    adjustedMonthlyBillIls: rec.adjustedMonthlyBillIls,
     kwhPrice: rec.kwhPrice,
     dailyKwh: calcResult.dailyKwh,
     monthlyKwh: calcResult.monthlyKwh,
@@ -655,10 +691,15 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
     estimatedKw: calcResult.estimatedKw,
     recommendedInverter: calcResult.recommendedInverter,
     batteryKwh: calcResult.batteryKwh,
+    voltageClass: rec.voltageClass,
+    selectedBatteryModel: rec.selectedBattery?.model,
+    batteryUnitKwh: rec.batteryUnitKwh,
     hvModulesCount: rec.hvModulesCount,
     bmsCount: rec.bmsCount,
     storageCabinetsCount: rec.storageCabinetsCount,
     coveragePercent: rec.energyCoveragePercent,
+    annualSavingsIls: rec.expectedAnnualSavingsIls,
+    paybackYears: rec.paybackYears,
     phase: calcResult.phase,
     dayKwh: calcResult.dayKwh,
     nightKwh: calcResult.nightKwh,
@@ -687,19 +728,25 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
       setAiError('الرسالة طويلة جداً (الحد الأقصى 500 حرف). يرجى اختصار سؤالك.');
       return;
     }
-    if (cooldownRemainingSec > 0 && mode !== 'explain') {
-      setAiError(`يرجى الانتظار ${cooldownRemainingSec} ثوانٍ قبل إرسال سؤال جديد.`);
-      return;
-    }
 
     setLoadingAi(true);
     setAiError(null);
+    const reqStartedAt = Date.now();
+
+    const kbArticlesPool = await fetchPublishedSolarKnowledgeBase().catch(() =>
+      getDefaultSolarKnowledgeArticles()
+    );
+    const matchedKbArticles = searchSolarKnowledgeBaseArticles(q, kbArticlesPool, 3).map(
+      (a) => ({
+        id: a.id,
+        category: a.category,
+        title: a.title,
+        content: a.content,
+        keywords: a.keywords,
+      })
+    );
 
     const sanitizedCalc = buildSanitizedConsultantCalcPayload();
-    const compactHistory = chatMessages.slice(-6).map((m) => ({
-      role: m.role,
-      text: m.text.slice(0, 500),
-    }));
 
     const requestPayload = {
       question: q,
@@ -709,9 +756,32 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
       electricityBillKwh: calcResult.monthlyKwh,
       calculatorContext: sanitizedCalc,
       catalogSnapshot: buildCompactSnapshot(snapshot),
-      conversationHistory: compactHistory,
+      kbArticles: matchedKbArticles,
       clientSessionId,
       mode,
+    };
+
+    const applyAssistantResult = (resObj: EnergyConsultantResponse) => {
+      onChangeConsultationResult(resObj);
+      if (!overrideQuestion) {
+        onChangeQuestionText('');
+      }
+      setChatMessages((prev) => [
+        ...prev.slice(-10),
+        {
+          id: `u-${Date.now()}`,
+          role: 'user',
+          text: q,
+          timestampIso: new Date().toISOString(),
+        },
+        {
+          id: `a-${Date.now() + 1}`,
+          role: 'assistant',
+          text: resObj.summary,
+          result: resObj,
+          timestampIso: new Date().toISOString(),
+        },
+      ]);
     };
 
     try {
@@ -726,157 +796,75 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
       if (contentType.includes('application/json') || rawText.trim().startsWith('{')) {
         try {
           data = JSON.parse(rawText);
-        } catch (parseErr) {
-          console.error('[SmartEnergyCenter] Response JSON parse error:', {
-            status: resp.status,
-            contentType,
-            parseError: String(parseErr),
-            rawPreview: rawText.slice(0, 240),
-          });
+        } catch {
+          data = null;
         }
       }
 
+      const elapsedMs = Number(data?.responseTimeMs) || Date.now() - reqStartedAt;
+
       if (!resp.ok) {
-        const rawSnippet = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
-        const errMsg =
-          typeof data?.error === 'string'
-            ? data.error
-            : `خطأ من الخادم (HTTP ${resp.status}${rawSnippet ? `: ${rawSnippet}` : ''}).`;
-        console.error('[SmartEnergyCenter] Consultant API HTTP error:', {
-          status: resp.status,
-          errorCategory: data?.errorCategory || 'UNKNOWN',
-          diagnosticDetail: data?.diagnosticDetail || undefined,
-          contentType,
-          error: errMsg,
-          rawPreview: rawText.slice(0, 300),
-        });
-        setAiError(errMsg);
-        if (resp.status === 429) {
-          setCooldownRemainingSec(Math.max(4, Number(data?.retryAfterSeconds) || 4));
-        }
-        if (data?.fallbackResponse && typeof data.fallbackResponse?.summary === 'string') {
-          const fallbackRes = data.fallbackResponse as EnergyConsultantResponse;
-          onChangeConsultationResult(fallbackRes);
-          setChatMessages((prev) => [
-            ...prev.slice(-10),
-            {
-              id: `u-${Date.now()}`,
-              role: 'user',
-              text: q,
-              timestampIso: new Date().toISOString(),
-            },
-            {
-              id: `a-${Date.now() + 1}`,
-              role: 'assistant',
-              text: fallbackRes.summary,
-              result: fallbackRes,
-              timestampIso: new Date().toISOString(),
-            },
-          ]);
-        }
+        const localRag = buildRagConsultation(requestPayload);
+        const fallbackRes: EnergyConsultantResponse =
+          data?.fallbackResponse && typeof data.fallbackResponse?.summary === 'string'
+            ? (data.fallbackResponse as EnergyConsultantResponse)
+            : {
+                ...localRag.result,
+                aiNotice:
+                  localRag.result.language === 'ar'
+                    ? 'تم تجهيز التوصية الهندسية مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
+                    : 'Prepared directly via Al-Rawafid Engineering Knowledge Base.',
+              };
+        applyAssistantResult(fallbackRes);
         const meta = data?.usageMeta;
+        const isRateLimit = resp.status === 429 || data?.status === 'rate_limited';
         void recordAiUsageLog({
           requestCount: Number(meta?.requestCountInHour) || 1,
           charCount: Number(meta?.charCount) || q.length,
-          status:
-            data?.status === 'cooldown' ||
-            data?.status === 'rate_limited' ||
-            data?.status === 'domain_blocked' ||
-            data?.status === 'validation_rejected'
-              ? data.status
-              : 'error',
-          provider: 'guard',
+          status: isRateLimit ? 'rate_limited' : 'fallback',
+          provider: 'local-knowledge-engine',
           mode,
           systemType: calcState.systemType,
-          errorReason: `${data?.errorCategory ? `[${data.errorCategory}] ` : ''}${errMsg}`.slice(0, 220),
+          errorReason: isRateLimit ? 'rate_limit_fallback' : `http_${resp.status}_fallback`,
           userLabel: clientSessionId,
+        });
+        void recordAiLog({
+          provider: isRateLimit ? 'guard' : 'local',
+          status: isRateLimit ? 'rate_limited' : 'fallback',
+          error: isRateLimit ? 'rate_limited' : `http_${resp.status}`,
+          responseTime: elapsedMs,
+          userId: clientSessionId,
         });
         return;
       }
 
       if (data?.ok || (typeof data?.summary === 'string' && Array.isArray(data?.sections))) {
         const resObj = data as EnergyConsultantResponse;
-        onChangeConsultationResult(resObj);
-        setCooldownRemainingSec(4);
-        if (!overrideQuestion) {
-          onChangeQuestionText('');
-        }
-        setChatMessages((prev) => [
-          ...prev.slice(-10),
-          {
-            id: `u-${Date.now()}`,
-            role: 'user',
-            text: q,
-            timestampIso: new Date().toISOString(),
-          },
-          {
-            id: `a-${Date.now() + 1}`,
-            role: 'assistant',
-            text: resObj.summary,
-            result: resObj,
-            timestampIso: new Date().toISOString(),
-          },
-        ]);
+        applyAssistantResult(resObj);
 
         const meta = resObj.usageMeta;
         void recordAiUsageLog({
           requestCount: Number(meta?.requestCountInHour) || 1,
           charCount: Number(meta?.charCount) || q.length,
-          status:
-            resObj.providerId === 'local-knowledge-engine' ? 'fallback' : 'success',
-          provider: resObj.providerId,
+          status: resObj.providerId === 'local-knowledge-engine' ? 'fallback' : 'success',
+          provider: resObj.cacheHit ? 'cache' : resObj.providerId,
           mode,
           systemType: calcState.systemType,
+          errorReason: resObj.fallbackErrorCode,
           userLabel: clientSessionId,
         });
         return;
       }
 
-      const diagnosticReason = `استجابة غير مكتملة من خدمة المستشار الذكي (HTTP ${resp.status} · ${contentType || 'no-content-type'}).`;
-      console.error('[SmartEnergyCenter] Incomplete consultant payload:', {
-        status: resp.status,
-        contentType,
-        hasData: Boolean(data),
-        dataKeys: data && typeof data === 'object' ? Object.keys(data) : [],
-        rawPreview: rawText.slice(0, 300),
-      });
-      setAiError(diagnosticReason);
-      void recordAiUsageLog({
-        requestCount: 1,
-        charCount: q.length,
-        status: 'error',
-        provider: 'guard',
-        mode,
-        systemType: calcState.systemType,
-        errorReason: diagnosticReason.slice(0, 220),
-        userLabel: clientSessionId,
-      });
-    } catch {
       const localRag = buildRagConsultation(requestPayload);
       const fallbackRes: EnergyConsultantResponse = {
         ...localRag.result,
         aiNotice:
           localRag.result.language === 'ar'
-            ? 'تم التحليل مؤقتاً عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
-            : 'Analyzed via Al-Rawafid catalog & engineering knowledge base.',
+            ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
+            : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
       };
-      onChangeConsultationResult(fallbackRes);
-      setChatMessages((prev) => [
-        ...prev.slice(-10),
-        {
-          id: `u-${Date.now()}`,
-          role: 'user',
-          text: q,
-          timestampIso: new Date().toISOString(),
-        },
-        {
-          id: `a-${Date.now() + 1}`,
-          role: 'assistant',
-          text: fallbackRes.summary,
-          result: fallbackRes,
-          timestampIso: new Date().toISOString(),
-        },
-      ]);
+      applyAssistantResult(fallbackRes);
       void recordAiUsageLog({
         requestCount: 1,
         charCount: q.length,
@@ -886,13 +874,53 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
         systemType: calcState.systemType,
         userLabel: clientSessionId,
       });
+      void recordAiLog({
+        provider: 'local',
+        status: 'fallback',
+        error: 'incomplete_payload',
+        responseTime: elapsedMs,
+        userId: clientSessionId,
+      });
+    } catch {
+      const elapsedMs = Date.now() - reqStartedAt;
+      const localRag = buildRagConsultation(requestPayload);
+      const fallbackRes: EnergyConsultantResponse = {
+        ...localRag.result,
+        aiNotice:
+          localRag.result.language === 'ar'
+            ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
+            : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
+      };
+      applyAssistantResult(fallbackRes);
+      void recordAiUsageLog({
+        requestCount: 1,
+        charCount: q.length,
+        status: 'fallback',
+        provider: 'local-knowledge-engine',
+        mode,
+        systemType: calcState.systemType,
+        userLabel: clientSessionId,
+      });
+      void recordAiLog({
+        provider: 'local',
+        status: 'fallback',
+        error: 'network_fallback',
+        responseTime: elapsedMs,
+        userId: clientSessionId,
+      });
     } finally {
       setLoadingAi(false);
     }
   };
 
   const handleTransitionToConsultant = () => {
-    const explainPrompt = `اشرح لي نتائج النظام المقترح: فاتورة ${rec.monthlyBillIls} شيكل، تغذية ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'}، قدرة ${rec.actualKwp} kWp (${rec.panelsCount} لوح Jinko ${rec.selectedPanel.wattage}W)، انفرتر ${calcResult.recommendedInverter}${rec.hvModulesCount > 0 ? `، ${rec.hvModulesCount} بطارية HV 5kWh (${rec.bmsCount} BMS و${rec.storageCabinetsCount} خزانة)` : ''}، تغطية ${rec.energyCoveragePercent}%. ابدأ بعبارة: استناداً إلى استهلاكك وفاتورتك الحالية، أوصينا بنظام مكوّن من...`;
+    const batSnippet =
+      rec.totalBatteryKwh <= 0
+        ? ''
+        : rec.voltageClass === 'HV'
+          ? `، ${rec.hvModulesCount} بطارية HV 5kWh (${rec.bmsCount} BMS و${rec.storageCabinetsCount} خزانة)`
+          : `، ${rec.batteryUnitsCount} بطارية LV (${rec.selectedBattery?.model || `${rec.batteryUnitKwh} kWh`} · إجمالي ${rec.totalBatteryKwh} kWh)`;
+    const explainPrompt = `اشرح لي نتائج النظام المقترح: فاتورة ${rec.monthlyBillIls} شيكل (مصمم لتغطية ${rec.adjustedMonthlyBillIls} شيكل +${rec.consumptionBufferPercent}%)، تغذية ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'}، قدرة ${rec.actualKwp} kWp (${rec.panelsCount} لوح Jinko ${rec.selectedPanel.wattage}W)، انفرتر ${calcResult.recommendedInverter}${batSnippet}، تغطية ${rec.energyCoveragePercent}%. ابدأ بعبارة: استناداً إلى استهلاكك وفاتورتك الحالية، أوصينا بنظام مكوّن من...`;
     setChatMessages([]);
     onChangeQuestionText('');
     onChangeTab('consultant');
@@ -900,17 +928,21 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
   };
 
   const buildCombinedSummaryLines = () => {
+    const batterySummaryLine =
+      rec.totalBatteryKwh <= 0
+        ? '• التخزين: بدون بطاريات (ربط مباشر على الشبكة)'
+        : rec.voltageClass === 'HV'
+          ? `• التخزين (جهد عالي HV): ${rec.hvModulesCount} بطارية × 5 kWh = ${rec.hvTotalKwh} kWh + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة تخزين`
+          : `• التخزين (جهد منخفض LV): ${rec.batteryUnitsCount} × ${rec.selectedBattery?.model || `${rec.batteryUnitKwh} kWh`} = ${rec.totalBatteryKwh} kWh (${rec.selectedBattery?.voltageV || 51.2}V · BMS مدمج)`;
     const lines = [
-      `• الفاتورة الحالية: ${rec.monthlyBillIls.toLocaleString()} ₪ شهرياً | نوع التغذية: ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'}`,
-      `• الاستهلاك الفعلي: ${Math.round(rec.baseMonthlyConsumptionKwh).toLocaleString()} kWh ← المصمم (+${rec.consumptionBufferPercent}% توسع مستقبلي): ${Math.round(rec.monthlyConsumptionKwh).toLocaleString()} kWh/شهر`,
+      `• الفاتورة الحالية: ${rec.monthlyBillIls.toLocaleString()} ₪ ← الهدف التصميمي (+${rec.consumptionBufferPercent}%): ${rec.adjustedMonthlyBillIls.toLocaleString()} ₪ | التغذية: ${rec.phaseResolved === '3p' ? '3 فاز' : 'فاز واحد'}`,
+      `• الاستهلاك الفعلي: ${Math.round(rec.baseMonthlyConsumptionKwh).toLocaleString()} kWh ← المصمم (+${rec.consumptionBufferPercent}%): ${Math.round(rec.monthlyConsumptionKwh).toLocaleString()} kWh/شهر`,
       `• نوع النظام المقترح: ${SYSTEM_TYPE_META[calcState.systemType].ar}`,
       `• قدرة النظام والألواح: ${rec.actualKwp} kWp (${rec.panelsCount} لوح Jinko Solar ${rec.selectedPanel.wattage}W — ${rec.panelsPerStringSummary})`,
       `• الانفرتر: ${calcResult.recommendedInverter}`,
-      rec.hvModulesCount > 0
-        ? `• التخزين (HV): ${rec.hvModulesCount} بطارية × 5 kWh = ${rec.hvTotalKwh} kWh + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة تخزين`
-        : '• التخزين: بدون بطاريات (ربط مباشر على الشبكة)',
-      `• الإنتاج والتغطية: ~${rec.expectedMonthlyProductionKwh.toLocaleString()} kWh/شهر (تغطية ${rec.energyCoveragePercent}%)`,
-      `• التوفير المتوقع في الفاتورة: ~${rec.expectedMonthlySavingsIls.toLocaleString()} ₪/شهر (~${rec.expectedAnnualSavingsIls.toLocaleString()} ₪/سنة)`,
+      batterySummaryLine,
+      `• الإنتاج وقيمة التغطية: ~${rec.expectedMonthlyProductionKwh.toLocaleString()} kWh/شهر (~${rec.expectedMonthlyProductionValueIls.toLocaleString()} ₪/شهر · تغطية ${rec.energyCoveragePercent}% من الهدف التصميمي)`,
+      `• التوفير المتوقع في الفاتورة الحالية: ~${rec.expectedMonthlySavingsIls.toLocaleString()} ₪/شهر (وقيمة إنتاج سنوية ~${(rec.expectedMonthlyProductionValueIls * 12).toLocaleString()} ₪/سنة)`,
     ];
     if (consultationResult) {
       lines.push(`• توصية المستشار الذكي: ${consultationResult.summary}`);
@@ -1324,11 +1356,10 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
 
                     <div className="rounded-xl bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 px-4 py-3 text-xs text-slate-700 dark:text-slate-200 flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold">
-                        الاستهلاك الشهري التقديري (مع هامش أمان وتوسع +{rec.consumptionBufferPercent}%):
+                        التصميم مع معامل الزيادة والتوسع (+{rec.consumptionBufferPercent}%):
                       </span>
                       <span className="font-mono font-black text-[#06294e] dark:text-amber-300 tabular-nums">
-                        {Math.round(rec.baseMonthlyConsumptionKwh).toLocaleString()} kWh ← يُصمم على{' '}
-                        {Math.round(rec.monthlyConsumptionKwh).toLocaleString()} kWh/شهر
+                        {rec.monthlyBillIls.toLocaleString()} ₪ ← يغطي {rec.adjustedMonthlyBillIls.toLocaleString()} ₪ ({Math.round(rec.baseMonthlyConsumptionKwh).toLocaleString()} ← {Math.round(rec.monthlyConsumptionKwh).toLocaleString()} kWh/شهر)
                       </span>
                     </div>
                   </div>
@@ -1594,6 +1625,66 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                         );
                       })}
                     </div>
+
+                    {calcState.systemType !== 'ongrid' && (
+                      <div className="rounded-2xl bg-[#f8fafc] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-black text-[#06294e] dark:text-white flex items-center gap-1.5">
+                            <BatteryCharging className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>نظام جهد البطاريات (LV / HV)</span>
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                            تلقائياً: &lt;{activeEnergySettings.coefficients.hvThresholdKw} kW أو 1 فاز = LV · ≥{activeEnergySettings.coefficients.hvThresholdKw} kW (3 فاز) = HV
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                          {(
+                            [
+                              {
+                                id: 'auto',
+                                title: 'تلقائي حسب القدرة (موصى به)',
+                                desc: `يختار LV أو HV تلقائياً (${rec.voltageClass === 'HV' ? 'الحالي: HV' : 'الحالي: LV'})`,
+                              },
+                              {
+                                id: 'LV',
+                                title: 'جهد منخفض (LV 48V/51.2V)',
+                                desc: 'بطاريات 4.8 / 6.14 / 16 kWh بـ BMS مدمج',
+                              },
+                              {
+                                id: 'HV',
+                                title: 'جهد عالي (HV High Voltage)',
+                                desc: 'وحدات 5 kWh مع BMS وخزانة تخزين',
+                              },
+                            ] as const
+                          ).map((opt) => {
+                            const active = (calcState.voltagePreference || 'auto') === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  onChangeCalcState((s) => ({ ...s, voltagePreference: opt.id }))
+                                }
+                                className={`min-h-[64px] p-3 rounded-xl border text-right transition flex flex-col justify-center gap-0.5 ${
+                                  active
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                    : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border-[#cbd5e1] dark:border-slate-800 hover:border-emerald-500'
+                                }`}
+                              >
+                                <div className="font-black">{opt.title}</div>
+                                <div
+                                  className={`text-[11px] ${
+                                    active ? 'text-emerald-50' : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {opt.desc}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1692,15 +1783,15 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs">
                     <div className="bg-white/10 rounded-xl p-3">
-                      <div className="text-slate-300 text-[11px]">فاتورتك الحالية</div>
-                      <div className="text-base sm:text-lg font-mono font-black tabular-nums mt-0.5">
-                        {rec.monthlyBillIls.toLocaleString()} ₪
+                      <div className="text-slate-300 text-[11px]">فاتورتك الحالية ← الهدف (+{rec.consumptionBufferPercent}%)</div>
+                      <div className="text-sm sm:text-base font-mono font-black tabular-nums mt-0.5">
+                        {rec.monthlyBillIls.toLocaleString()} ₪ ← <span className="text-[#ffb07a]">{rec.adjustedMonthlyBillIls.toLocaleString()} ₪</span>
                       </div>
                     </div>
                     <div className="bg-white/10 rounded-xl p-3">
-                      <div className="text-slate-300 text-[11px]">توفير الفاتورة</div>
-                      <div className="text-base sm:text-lg font-mono font-black text-emerald-300 tabular-nums mt-0.5">
-                        {billSavingsPercent}%
+                      <div className="text-slate-300 text-[11px]">قيمة الإنتاج والتغطية الشهرية</div>
+                      <div className="text-sm sm:text-base font-mono font-black text-emerald-300 tabular-nums mt-0.5">
+                        ~{rec.expectedMonthlyProductionValueIls.toLocaleString()} ₪ ({rec.energyCoveragePercent}%)
                       </div>
                     </div>
                     <div className="bg-white/10 rounded-xl p-3">
@@ -1751,21 +1842,25 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                       </div>
                     </div>
 
-                    {rec.hvModulesCount > 0 && (
+                    {rec.totalBatteryKwh > 0 && (
                       <>
                         <div className="flex items-center justify-center text-emerald-600 py-0.5">
                           <ArrowDown className="w-4 h-4 md:hidden" />
                           <ArrowLeft className="w-4 h-4 hidden md:block" />
                         </div>
 
-                        {/* Node 3: HV Batteries + BMS + Cabinet */}
+                        {/* Node 3: Batteries (HV or LV) */}
                         <div className="flex-1 bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 rounded-xl p-3 text-center space-y-1">
                           <BatteryCharging className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mx-auto" />
                           <div className="text-xs font-black text-emerald-800 dark:text-emerald-200">
-                            تخزين HV ({rec.hvTotalKwh} kWh)
+                            {rec.voltageClass === 'HV'
+                              ? `تخزين HV (${rec.hvTotalKwh} kWh)`
+                              : `تخزين LV (${rec.totalBatteryKwh} kWh)`}
                           </div>
                           <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 tabular-nums">
-                            {rec.hvModulesCount}×5kWh · {rec.bmsCount} BMS · {rec.storageCabinetsCount} Cabinet
+                            {rec.voltageClass === 'HV'
+                              ? `${rec.hvModulesCount}×5kWh · ${rec.bmsCount} BMS · ${rec.storageCabinetsCount} Cabinet`
+                              : `${rec.batteryUnitsCount}×${rec.batteryUnitKwh}kWh · ${rec.selectedBattery?.voltageV || 51.2}V · BMS مدمج`}
                           </div>
                         </div>
                       </>
@@ -1818,27 +1913,29 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
 
                   <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 space-y-1.5">
                     <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                      سعة تخزين البطاريات (HV)
+                      سعة تخزين البطاريات ({rec.voltageClass === 'HV' ? 'جهد عالي HV' : rec.voltageClass === 'LV' ? 'جهد منخفض LV' : 'بدون تخزين'})
                     </div>
                     <div className="text-2xl font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {rec.hvTotalKwh > 0 ? `${rec.hvTotalKwh} kWh` : 'بدون بطاريات'}
+                      {rec.totalBatteryKwh > 0 ? `${rec.totalBatteryKwh} kWh` : 'بدون بطاريات'}
                     </div>
-                    <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold">
-                      {rec.hvModulesCount > 0
-                        ? `${rec.hvModulesCount} بطاريات × 5 kWh`
-                        : 'ربط مباشر مع شبكة الكهرباء'}
+                    <div className="text-xs text-slate-600 dark:text-slate-300 font-semibold break-words">
+                      {rec.totalBatteryKwh <= 0
+                        ? 'ربط مباشر مع شبكة الكهرباء'
+                        : rec.voltageClass === 'HV'
+                          ? `${rec.hvModulesCount} بطاريات × 5 kWh (${rec.storageCabinetsCount} خزانة)`
+                          : `${rec.batteryUnitsCount} × ${rec.selectedBattery?.model || `${rec.batteryUnitKwh} kWh`}`}
                     </div>
                   </div>
 
                   <div className="bg-white dark:bg-slate-900 border border-[#cbd5e1] dark:border-slate-800 rounded-2xl p-4 space-y-1.5">
                     <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                      التوفير الشهري المتوقع
+                      قيمة التغطية الشهرية (+{rec.consumptionBufferPercent}% توسع)
                     </div>
                     <div className="text-2xl font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
-                      {rec.expectedMonthlySavingsIls.toLocaleString()} ₪
+                      {rec.expectedMonthlyProductionValueIls.toLocaleString()} ₪
                     </div>
                     <div className="text-xs text-slate-600 dark:text-slate-300 font-bold tabular-nums">
-                      سنوياً ~{rec.expectedAnnualSavingsIls.toLocaleString()} ₪
+                      تغطي هدف {rec.adjustedMonthlyBillIls.toLocaleString()} ₪/شهر · توفير حالياً {billSavingsPercent}%
                     </div>
                   </div>
                 </div>
@@ -1925,36 +2022,39 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                   {/* SECTION 5: Before vs After Bill Comparison */}
                   <div className="bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
                     <h4 className="text-sm font-black text-[#06294e] dark:text-white">
-                      مقارنة فاتورة الكهرباء قبل وبعد النظام
+                      مقارنة الفاتورة والقدرة التغطوية (+{rec.consumptionBufferPercent}% توسع)
                     </h4>
                     <div className="space-y-3">
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs font-bold">
-                          <span className="text-slate-600 dark:text-slate-300">الفاتورة الحالية</span>
-                          <span className="font-mono font-black text-rose-600 dark:text-rose-400 tabular-nums">
-                            {rec.monthlyBillIls.toLocaleString()} ₪
+                          <span className="text-slate-600 dark:text-slate-300">الفاتورة التصميمية المستهدفة (مع +{rec.consumptionBufferPercent}%)</span>
+                          <span className="font-mono font-black text-[#d95d14] dark:text-amber-300 tabular-nums">
+                            {rec.adjustedMonthlyBillIls.toLocaleString()} ₪ (الحالية {rec.monthlyBillIls.toLocaleString()} ₪)
                           </span>
                         </div>
-                        <div className="h-4 rounded-lg bg-rose-100 dark:bg-rose-950/50 overflow-hidden">
-                          <div className="h-full bg-rose-500 rounded-lg" style={{ width: '100%' }} />
+                        <div className="h-4 rounded-lg bg-amber-100 dark:bg-amber-950/40 overflow-hidden">
+                          <div className="h-full bg-amber-500 rounded-lg" style={{ width: '100%' }} />
                         </div>
                       </div>
 
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs font-bold">
-                          <span className="text-slate-600 dark:text-slate-300">الفاتورة المتوقعة بعد النظام</span>
+                          <span className="text-slate-600 dark:text-slate-300">قيمة تغطية الإنتاج الشمسي الفعلي شهرياً</span>
                           <span className="font-mono font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                            {rec.estimatedBillAfterSystemIls.toLocaleString()} ₪
+                            {rec.expectedMonthlyProductionValueIls.toLocaleString()} ₪
                           </span>
                         </div>
                         <div className="h-4 rounded-lg bg-emerald-100 dark:bg-emerald-950/50 overflow-hidden">
                           <div
                             className="h-full bg-emerald-500 rounded-lg transition-all duration-500"
                             style={{
-                              width: `${Math.max(
-                                4,
-                                Math.round(
-                                  (rec.estimatedBillAfterSystemIls / Math.max(1, rec.monthlyBillIls)) * 100
+                              width: `${Math.min(
+                                100,
+                                Math.max(
+                                  8,
+                                  Math.round(
+                                    (rec.expectedMonthlyProductionValueIls / Math.max(1, rec.adjustedMonthlyBillIls)) * 100
+                                  )
                                 )
                               )}%`,
                             }}
@@ -1965,27 +2065,27 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-center text-xs">
                       <div className="bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 rounded-xl p-2.5">
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">الحالية</div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">فاتورتك الحالية</div>
                         <div className="font-mono font-black text-rose-700 dark:text-rose-300 tabular-nums">
                           {rec.monthlyBillIls.toLocaleString()} ₪
                         </div>
                       </div>
-                      <div className="bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 rounded-xl p-2.5">
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">بعد النظام</div>
-                        <div className="font-mono font-black text-[#06294e] dark:text-sky-300 tabular-nums">
-                          {rec.estimatedBillAfterSystemIls.toLocaleString()} ₪
+                      <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">الهدف (+{rec.consumptionBufferPercent}%)</div>
+                        <div className="font-mono font-black text-[#d95d14] dark:text-amber-300 tabular-nums">
+                          {rec.adjustedMonthlyBillIls.toLocaleString()} ₪
                         </div>
                       </div>
                       <div className="bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 rounded-xl p-2.5">
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">التوفير الشهري</div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">قيمة تغطية المنظومة</div>
                         <div className="font-mono font-black text-emerald-700 dark:text-emerald-300 tabular-nums">
-                          {rec.expectedMonthlySavingsIls.toLocaleString()} ₪
+                          {rec.expectedMonthlyProductionValueIls.toLocaleString()} ₪
                         </div>
                       </div>
-                      <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 rounded-xl p-2.5">
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">التوفير السنوي</div>
-                        <div className="font-mono font-black text-[#d95d14] dark:text-amber-300 tabular-nums">
-                          {rec.expectedAnnualSavingsIls.toLocaleString()} ₪
+                      <div className="bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 rounded-xl p-2.5">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">الفاتورة المتبقية</div>
+                        <div className="font-mono font-black text-[#06294e] dark:text-sky-300 tabular-nums">
+                          {rec.estimatedBillAfterSystemIls.toLocaleString()} ₪
                         </div>
                       </div>
                     </div>
@@ -2031,14 +2131,22 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
 
                 {/* SECTIONS 7 & 8: Battery & Storage Breakdown + Large Circular Green Coverage Gauge */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                  {/* SECTION 7: Battery & Storage Components (HV 5kWh + BMS + Cabinet) */}
+                  {/* SECTION 7: Battery & Storage Components (Dynamic HV vs LV) */}
                   <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-[#d5e0ec] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
                     <h4 className="text-sm font-black text-[#06294e] dark:text-white flex items-center gap-2">
                       <BatteryCharging className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>مكونات منظومة البطاريات والتخزين</span>
+                      <span>
+                        مكونات منظومة البطاريات والتخزين (
+                        {rec.totalBatteryKwh <= 0
+                          ? 'On-Grid'
+                          : rec.voltageClass === 'HV'
+                            ? 'جهد عالي HV'
+                            : `جهد منخفض LV · ${rec.selectedBattery?.voltageV || 51.2}V`}
+                        )
+                      </span>
                     </h4>
 
-                    {rec.hvModulesCount > 0 ? (
+                    {rec.totalBatteryKwh > 0 && rec.voltageClass === 'HV' ? (
                       <div className="space-y-2.5 text-xs">
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                           <div className="bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1">
@@ -2079,8 +2187,51 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                         </div>
 
                         <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed bg-emerald-50/60 dark:bg-emerald-500/10 rounded-xl p-3">
-                          تم تصميم سعة البطاريات بناءً على استهلاكك الليلي مضافاً إليه معامل النمو 25% (
-                          {rec.expandedNightDailyKwh} kWh/ليلة) لتعمل براحة تامة وتغذية مستقرة طوال الليل.
+                          تم اعتماد نظام الجهد العالي HV بناءً على قدرة المنظومة ({rec.actualKwp} kWp)، وتصميم السعة على الاستهلاك الليلي مضافاً إليه معامل النمو +{rec.consumptionBufferPercent}% ({rec.expandedNightDailyKwh} kWh/ليلة).
+                        </p>
+                      </div>
+                    ) : rec.totalBatteryKwh > 0 && rec.voltageClass === 'LV' ? (
+                      <div className="space-y-2.5 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              بطارية جهد منخفض (LV)
+                            </div>
+                            <div className="text-lg font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              {rec.batteryUnitsCount} × {rec.batteryUnitKwh} kWh
+                            </div>
+                            <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 break-words">
+                              {rec.selectedBattery?.model || 'LiFePO4 51.2V'}
+                            </div>
+                          </div>
+
+                          <div className="bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              الجهد وإدارة BMS
+                            </div>
+                            <div className="text-lg font-mono font-black text-[#06294e] dark:text-white tabular-nums">
+                              {rec.selectedBattery?.voltageV || 51.2}V DC
+                            </div>
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                              BMS مدمج بكل بطارية (بدون كابينة HV)
+                            </div>
+                          </div>
+
+                          <div className="bg-[#f8fafc] dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              إجمالي سعة التخزين
+                            </div>
+                            <div className="text-lg font-mono font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
+                              {rec.totalBatteryKwh} kWh
+                            </div>
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                              تشغيل متوقع ~{rec.batteryRuntimeHours} ساعة
+                            </div>
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed bg-emerald-50/60 dark:bg-emerald-500/10 rounded-xl p-3">
+                          تم اختيار بطاريات الجهد المنخفض LV ({rec.selectedBattery?.voltageV || 51.2}V) لتتطابق مع انفرتر {rec.selectedInverter.model} وتغطي استهلاكك الليلي مضافاً إليه معامل النمو +{rec.consumptionBufferPercent}% ({rec.expandedNightDailyKwh} kWh/ليلة) بأعلى كفاءة وأقل تكلفة.
                         </p>
                       </div>
                     ) : (
@@ -2089,7 +2240,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                           نظام ربط مباشر على الشبكة (بدون بطاريات)
                         </div>
                         <p className="leading-relaxed">
-                          اختيارك الحالي هو تخفيض فاتورة الكهرباء فقط (On-Grid)، ويمكنك تعديل الإجابة إلى "نظام هجين متكامل" إذا رغبت بإضافة بطاريات 5kWh High Voltage للتشغيل الليلي والطوارئ.
+                          اختيارك الحالي هو تخفيض فاتورة الكهرباء فقط (On-Grid)، ويمكنك تعديل الإجابة إلى "نظام هجين متكامل" إذا رغبت بإضافة بطاريات جهد منخفض (LV) أو جهد عالي (HV) للتشغيل الليلي والطوارئ.
                         </p>
                       </div>
                     )}
@@ -2152,8 +2303,10 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       ألواح Jinko Solar {rec.selectedPanel.wattage}W ({rec.panelsCount} لوح · {rec.panelsPerStringSummary}) + انفرتر{' '}
                       {calcResult.recommendedInverter}
-                      {rec.hvModulesCount > 0
-                        ? ` + ${rec.hvModulesCount} بطاريات HV (5kWh) + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة تخزين`
+                      {rec.totalBatteryKwh > 0
+                        ? rec.voltageClass === 'HV'
+                          ? ` + ${rec.hvModulesCount} بطاريات HV (5kWh) + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة تخزين`
+                          : ` + ${rec.batteryUnitsCount} بطارية LV (${rec.selectedBattery?.model || `${rec.batteryUnitKwh} kWh`} · إجمالي ${rec.totalBatteryKwh} kWh)`
                         : ''}
                       {' '}مع القواطع والكوابل والهياكل والتركيب الكامل.
                     </p>
@@ -2239,7 +2392,12 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                 <Calculator className="w-4 h-4 text-[#f37021] shrink-0" />
                 <span className="tabular-nums break-words">
                   ملخص الحاسبة المرسل للمهندس: {rec.actualKwp} kWp · {rec.panelsCount} لوح · {calcResult.recommendedInverter}
-                  {rec.hvModulesCount > 0 ? ` · ${rec.hvModulesCount} بطاريات HV` : ''} · تغطية {rec.energyCoveragePercent}%
+                  {rec.totalBatteryKwh > 0
+                    ? rec.voltageClass === 'HV'
+                      ? ` · ${rec.hvModulesCount} بطاريات HV (${rec.hvTotalKwh} kWh)`
+                      : ` · ${rec.batteryUnitsCount} بطارية LV (${rec.totalBatteryKwh} kWh)`
+                    : ''}{' '}
+                  · تغطية {rec.energyCoveragePercent}% (هدف {rec.adjustedMonthlyBillIls} ₪)
                 </span>
               </div>
               <button
@@ -2427,7 +2585,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                     maxLength={500}
                     value={questionText}
                     onChange={(e) => onChangeQuestionText(e.target.value.slice(0, 500))}
-                    placeholder="اكتب سؤالك الهندسي هنا (مثل: كيف تعمل بطاريات الجهد العالي ليلاً؟ أو ما أفضل توزيع للأحمال؟)..."
+                    placeholder="اكتب سؤالك الهندسي هنا (مثل: لماذا تم اختيار بطاريات الجهد المنخفض أو العالي؟ أو كيف تم حساب +25% توسع؟)..."
                     className="w-full rounded-2xl bg-[#f4f7fb] dark:bg-slate-950 border border-[#cbd5e1] dark:border-slate-800 px-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#06294e] dark:focus:border-[#f37021]"
                   />
                   <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1 pt-1">
@@ -2446,7 +2604,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                   {loadingAi ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>جاري إعداد التوضيح الهندسي عبر Gemini...</span>
+                      <span>جاري إعداد التوضيح الهندسي لمنظومتك...</span>
                     </>
                   ) : cooldownRemainingSec > 0 ? (
                     <>
@@ -2522,12 +2680,14 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                     </span>
                     <span className="font-mono font-bold shrink-0">{rec.inverterCount} وحدة</span>
                   </div>
-                  {rec.hvModulesCount > 0 && (
+                  {rec.totalBatteryKwh > 0 && (
                     <div className="flex justify-between gap-2">
                       <span className="break-words">
-                        • بطاريات High Voltage (5 kWh) + {rec.bmsCount} BMS + {rec.storageCabinetsCount} خزانة تخزين
+                        {rec.voltageClass === 'HV'
+                          ? `• بطاريات High Voltage (${rec.hvModulesCount} × 5 kWh) + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة تخزين`
+                          : `• بطاريات جهد منخفض LV (${rec.batteryUnitsCount} × ${rec.selectedBattery?.model || `${rec.batteryUnitKwh} kWh`})`}
                       </span>
-                      <span className="font-mono font-bold shrink-0">{rec.hvTotalKwh} kWh</span>
+                      <span className="font-mono font-bold shrink-0">{rec.totalBatteryKwh} kWh</span>
                     </div>
                   )}
                   {rec.accessoriesList.map((acc, idx) => (
@@ -2815,18 +2975,20 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                   <td style={{ padding: '6px' }}>{calcResult.recommendedInverter}</td>
                 </tr>
                 <tr>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>التخزين والبطاريات (HV):</td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>التخزين والبطاريات ({rec.voltageClass === 'HV' ? 'HV' : rec.voltageClass === 'LV' ? 'LV' : 'On-Grid'}):</td>
                   <td style={{ padding: '6px' }}>
-                    {rec.hvModulesCount > 0
-                      ? `${rec.hvModulesCount} بطارية × 5 kWh (${rec.hvTotalKwh} kWh) + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة`
+                    {rec.totalBatteryKwh > 0
+                      ? rec.voltageClass === 'HV'
+                        ? `${rec.hvModulesCount} بطارية × 5 kWh (${rec.hvTotalKwh} kWh) + ${rec.bmsCount} BMS + ${rec.storageCabinetsCount} خزانة`
+                        : `${rec.batteryUnitsCount} × ${rec.selectedBattery?.model || `${rec.batteryUnitKwh} kWh`} (${rec.totalBatteryKwh} kWh · BMS مدمج)`
                       : 'بدون بطاريات (ربط على الشبكة)'}
                   </td>
                   <td style={{ padding: '6px', fontWeight: 700 }}>الإنتاج والتغطية:</td>
-                  <td style={{ padding: '6px' }}>{rec.expectedMonthlyProductionKwh.toLocaleString()} kWh/شهر ({rec.energyCoveragePercent}%)</td>
+                  <td style={{ padding: '6px' }}>{rec.expectedMonthlyProductionKwh.toLocaleString()} kWh/شهر ({rec.energyCoveragePercent}% · ~{rec.expectedMonthlyProductionValueIls.toLocaleString()} ₪)</td>
                 </tr>
                 <tr>
-                  <td style={{ padding: '6px', fontWeight: 700 }}>التوفير الشهري / السنوي:</td>
-                  <td style={{ padding: '6px' }}>{rec.expectedMonthlySavingsIls.toLocaleString()} ₪/شهر · {rec.expectedAnnualSavingsIls.toLocaleString()} ₪/سنة</td>
+                  <td style={{ padding: '6px', fontWeight: 700 }}>قيمة التغطية الشهرية / السنوية:</td>
+                  <td style={{ padding: '6px' }}>{rec.expectedMonthlyProductionValueIls.toLocaleString()} ₪/شهر (توفير الحالية {rec.expectedMonthlySavingsIls.toLocaleString()} ₪) · {(rec.expectedMonthlyProductionValueIls * 12).toLocaleString()} ₪/سنة</td>
                   <td style={{ padding: '6px', fontWeight: 700 }}>توفير 5 سنوات التراكمي:</td>
                   <td style={{ padding: '6px' }}>{(rec.fiveYearSavingsTimeline[4]?.cumulativeIls || 0).toLocaleString()} ₪</td>
                 </tr>

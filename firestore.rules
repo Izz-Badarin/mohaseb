@@ -484,12 +484,55 @@ service cloud.firestore {
         && isFiniteNum(d.requestCount, 1, 5000)
         && isFiniteNum(d.charCount, 0, 5000)
         && d.status in ['success', 'rate_limited', 'cooldown', 'domain_blocked', 'validation_rejected', 'fallback', 'error']
-        && d.provider in ['gemini-free-tier', 'local-knowledge-engine', 'openai-compatible-free', 'guard']
+        && d.provider in ['gemini-free-tier', 'groq', 'local-knowledge-engine', 'openai-compatible-free', 'cache', 'guard']
         && d.mode in ['explain', 'chat']
         && (!('systemType' in d) || isOptStr(d.systemType, 40))
         && (!('errorReason' in d) || isOptStr(d.errorReason, 240))
         && d.createdAt == request.time
         && d.updatedAt == request.time;
+    }
+
+    function isValidAiLogCreate(d, logId) {
+      return isValidId(logId)
+        && d.keys().hasAll([
+          'id', 'workspaceId', 'timestamp', 'timestampIso', 'provider',
+          'status', 'error', 'responseTime', 'userId', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'timestamp', 'timestampIso', 'provider',
+          'status', 'error', 'responseTime', 'userId', 'createdAt', 'updatedAt'
+        ])
+        && d.id == logId
+        && d.workspaceId == 'rawafid-main'
+        && d.timestamp == request.time
+        && isNonEmptyStr(d.timestampIso, 64)
+        && d.provider in ['gemini', 'groq', 'local', 'cache', 'guard']
+        && d.status in ['success', 'fallback', 'cache_hit', 'rate_limited', 'error']
+        && d.error is string && d.error.size() <= 400
+        && isFiniteNum(d.responseTime, 0, 600000)
+        && isNonEmptyStr(d.userId, 120)
+        && d.createdAt == request.time
+        && d.updatedAt == request.time;
+    }
+
+    function isValidSolarKnowledgeArticle(d, docId) {
+      return isValidId(docId)
+        && d.keys().hasAll([
+          'id', 'workspaceId', 'category', 'title', 'content',
+          'keywords', 'isPublished', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'id', 'workspaceId', 'category', 'title', 'content',
+          'keywords', 'isPublished', 'sortOrder', 'createdAt', 'updatedAt'
+        ])
+        && d.id == docId
+        && d.workspaceId == 'rawafid-main'
+        && d.category in ['solar_article', 'deye', 'jinko', 'hv_battery', 'faq']
+        && isNonEmptyStr(d.title, 200)
+        && isNonEmptyStr(d.content, 6000)
+        && d.keywords is list && d.keywords.size() <= 20
+        && d.isPublished is bool
+        && isFiniteNum(d.sortOrder, 0, 10000);
     }
 
     // ------------------------------------------------------------------
@@ -749,6 +792,21 @@ service cloud.firestore {
       allow create: if isValidAiUsageLogCreate(incoming(), logId);
       allow update: if false;
       allow delete: if isSuperAdmin();
+    }
+
+    match /ai_logs/{logId} {
+      allow get, list: if isAdminOrSuperAdmin();
+      allow create: if isValidAiLogCreate(incoming(), logId);
+      allow update: if false;
+      allow delete: if isSuperAdmin();
+    }
+
+    match /solar_knowledge_base/{docId} {
+      allow get: if (resource.data.isPublished == true) || isViewerOrAbove();
+      allow list: if isViewerOrAbove() || (resource.data.isPublished == true);
+      allow create: if isEditorOrAbove() && hasErpEnvelopeCreate(incoming(), docId) && isValidSolarKnowledgeArticle(incoming(), docId);
+      allow update: if isEditorOrAbove() && hasErpEnvelopeUpdate(incoming(), docId) && isValidSolarKnowledgeArticle(incoming(), docId);
+      allow delete: if isAdminOrSuperAdmin();
     }
 
     // ------------------------------------------------------------------

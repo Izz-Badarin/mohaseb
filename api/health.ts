@@ -3,6 +3,7 @@ import {
   getEnergyConsultantMonitorSnapshot,
   isRealSecret,
   resolveGeminiApiKey,
+  resolveGroqApiKey,
   resolveOpenAiChatEndpoint,
 } from '../server/energyConsultant.js';
 
@@ -16,6 +17,7 @@ export default function handler(_req: any, res: any) {
   const aiMonitor = getEnergyConsultantMonitorSnapshot();
   const aiConfigured = Boolean(
     resolveGeminiApiKey() ||
+      resolveGroqApiKey() ||
       (resolveOpenAiChatEndpoint(process.env.AI_CONSULTANT_API_URL) &&
         isRealSecret(process.env.AI_CONSULTANT_API_KEY) &&
         process.env.AI_CONSULTANT_MODEL?.trim())

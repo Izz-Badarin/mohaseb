@@ -24,8 +24,14 @@ import {
 } from '../../utils/solarKnowledgeEngine';
 import {
   getOrCreateAiClientSessionId,
+  recordAiLog,
   recordAiUsageLog,
 } from '../../services/aiUsageLogService';
+import {
+  fetchPublishedSolarKnowledgeBase,
+  getDefaultSolarKnowledgeArticles,
+  searchSolarKnowledgeBaseArticles,
+} from '../../services/solarKnowledgeBaseService';
 
 interface PublicEnergyConsultantProps {
   snapshot: PublicShowcaseSnapshot;
@@ -110,12 +116,25 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
 
     const parsedBill = Number(monthlyKwh);
     const clientSessionId = getOrCreateAiClientSessionId();
+    const reqStartedAt = Date.now();
+    const kbPool = await fetchPublishedSolarKnowledgeBase().catch(() =>
+      getDefaultSolarKnowledgeArticles()
+    );
+    const matchedKbArticles = searchSolarKnowledgeBaseArticles(qText, kbPool, 3).map((a) => ({
+      id: a.id,
+      category: a.category,
+      title: a.title,
+      content: a.content,
+      keywords: a.keywords,
+    }));
+
     const requestPayload = {
       question: qText,
       language: overrideLang ?? language,
       systemPreference,
       electricityBillKwh: Number.isFinite(parsedBill) && parsedBill > 0 ? parsedBill : undefined,
       catalogSnapshot: compactSnapshot,
+      kbArticles: matchedKbArticles,
       clientSessionId,
       mode: 'chat' as const,
     };
@@ -129,36 +148,37 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
 
       const contentType = resp.headers.get('content-type') || '';
       const data = contentType.includes('application/json') ? await resp.json().catch(() => null) : null;
+      const elapsedMs = Number(data?.responseTimeMs) || Date.now() - reqStartedAt;
 
       if (!resp.ok) {
-        const errMsg =
-          typeof data?.error === 'string'
-            ? data.error
-            : 'تعذر إتمام الاستشارة الهندسية الآن. يرجى المحاولة بعد قليل.';
-        console.error('[PublicEnergyConsultant] Consultant API HTTP error:', {
-          status: resp.status,
-          errorCategory: data?.errorCategory || 'UNKNOWN',
-          diagnosticDetail: data?.diagnosticDetail || undefined,
-          error: errMsg,
-        });
-        setErrorMsg(errMsg);
-        if (data?.fallbackResponse && typeof data.fallbackResponse?.summary === 'string') {
-          setResult(data.fallbackResponse as EnergyConsultantResponse);
-        }
+        const localRag = buildRagConsultation(requestPayload);
+        const fallbackRes: EnergyConsultantResponse =
+          data?.fallbackResponse && typeof data.fallbackResponse?.summary === 'string'
+            ? (data.fallbackResponse as EnergyConsultantResponse)
+            : {
+                ...localRag.result,
+                aiNotice:
+                  localRag.result.language === 'ar'
+                    ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
+                    : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
+              };
+        setResult(fallbackRes);
+        const isRateLimit = resp.status === 429 || data?.status === 'rate_limited';
         void recordAiUsageLog({
           requestCount: Number(data?.usageMeta?.requestCountInHour) || 1,
           charCount: qText.length,
-          status:
-            data?.status === 'cooldown' ||
-            data?.status === 'rate_limited' ||
-            data?.status === 'domain_blocked' ||
-            data?.status === 'validation_rejected'
-              ? data.status
-              : 'error',
-          provider: 'guard',
+          status: isRateLimit ? 'rate_limited' : 'fallback',
+          provider: 'local-knowledge-engine',
           mode: 'chat',
-          errorReason: `${data?.errorCategory ? `[${data.errorCategory}] ` : ''}${errMsg}`.slice(0, 220),
+          errorReason: isRateLimit ? 'rate_limit_fallback' : `http_${resp.status}_fallback`,
           userLabel: clientSessionId,
+        });
+        void recordAiLog({
+          provider: isRateLimit ? 'guard' : 'local',
+          status: isRateLimit ? 'rate_limited' : 'fallback',
+          error: isRateLimit ? 'rate_limited' : `http_${resp.status}`,
+          responseTime: elapsedMs,
+          userId: clientSessionId,
         });
         return;
       }
@@ -166,12 +186,14 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
       if (resp.ok && data?.ok) {
         const resObj = data as EnergyConsultantResponse;
         setResult(resObj);
+
         void recordAiUsageLog({
           requestCount: Number(resObj.usageMeta?.requestCountInHour) || 1,
           charCount: qText.length,
           status: resObj.providerId === 'local-knowledge-engine' ? 'fallback' : 'success',
-          provider: resObj.providerId,
+          provider: resObj.cacheHit ? 'cache' : resObj.providerId,
           mode: 'chat',
+          errorReason: resObj.fallbackErrorCode,
           userLabel: clientSessionId,
         });
         return;
@@ -185,14 +207,29 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
             ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
             : 'Analyzed directly via Al-Rawafid’s product catalog & engineering knowledge base.',
       });
+      void recordAiLog({
+        provider: 'local',
+        status: 'fallback',
+        error: 'incomplete_payload',
+        responseTime: elapsedMs,
+        userId: clientSessionId,
+      });
     } catch {
+      const elapsedMs = Date.now() - reqStartedAt;
       const localRag = buildRagConsultation(requestPayload);
       setResult({
         ...localRag.result,
         aiNotice:
           localRag.result.language === 'ar'
-            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد (وضع العمل الذكي المحلي).'
+            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
             : 'Analyzed directly via Al-Rawafid’s local product catalog & engineering knowledge base.',
+      });
+      void recordAiLog({
+        provider: 'local',
+        status: 'fallback',
+        error: 'network_fallback',
+        responseTime: elapsedMs,
+        userId: clientSessionId,
       });
     } finally {
       setLoading(false);

@@ -10,14 +10,18 @@ import {
   extractJsonObject,
   getEnergyConsultantMonitorSnapshot,
   handleEnergyConsultantRequest,
+  isAiFallbackEnabled,
   isRealSecret,
+  localFallback,
   recordGuardBlockedInMonitor,
   resolveGeminiApiKey,
+  resolveGroqApiKey,
   resolveOpenAiChatEndpoint,
 } from './server/energyConsultant.js';
 import {
   evaluateEnergyConsultantGuard,
   sanitizeCalculatorContextForAi,
+  sanitizeKbArticlesForAi,
 } from './server/energyConsultantGuard.js';
 import { buildRagConsultation } from './src/utils/solarKnowledgeEngine.js';
 
@@ -401,6 +405,9 @@ const CACHE_DIR = path.resolve(__dirname, '.cache');
 const PUBLIC_SHOWCASE_FILE = path.join(CACHE_DIR, 'public-showcase.json');
 const PUBLIC_INQUIRIES_FILE = path.join(CACHE_DIR, 'public-inquiries.json');
 const INQUIRY_RECIPIENTS_FILE = path.join(CACHE_DIR, 'inquiry-recipients.json');
+const AI_LOGS_FILE = path.join(CACHE_DIR, 'ai-logs.json');
+const AI_USAGE_LOGS_FILE = path.join(CACHE_DIR, 'ai-usage-logs.json');
+const SOLAR_KB_FILE = path.join(CACHE_DIR, 'solar-knowledge-base.json');
 
 let memoryPublicShowcase: Record<string, unknown> | null = null;
 const inquiryRateMap = new Map<string, number>();
@@ -408,6 +415,136 @@ const inquiryRateMap = new Map<string, number>();
 function ensureCacheDir(): void {
   if (!fs.existsSync(CACHE_DIR)) {
     fs.mkdirSync(CACHE_DIR, { recursive: true });
+  }
+}
+
+interface ServerAiLogEntry {
+  id: string;
+  workspaceId: string;
+  timestampIso: string;
+  provider: 'gemini' | 'groq' | 'local' | 'cache' | 'guard';
+  status: 'success' | 'fallback' | 'cache_hit' | 'rate_limited' | 'error';
+  error: string;
+  responseTime: number;
+  userId: string;
+}
+
+function readPersistedAiLogs(): ServerAiLogEntry[] {
+  try {
+    if (fs.existsSync(AI_LOGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AI_LOGS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Ignore malformed log cache
+  }
+  return [];
+}
+
+function appendPersistedAiLog(entry: Omit<ServerAiLogEntry, 'id' | 'workspaceId' | 'timestampIso'>): ServerAiLogEntry {
+  const full: ServerAiLogEntry = {
+    id: `ailog-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    workspaceId: 'rawafid-main',
+    timestampIso: new Date().toISOString(),
+    provider: entry.provider,
+    status: entry.status,
+    error: String(entry.error || '').slice(0, 400),
+    responseTime: Math.max(0, Math.round(Number(entry.responseTime) || 0)),
+    userId: String(entry.userId || 'guest').slice(0, 120),
+  };
+  try {
+    ensureCacheDir();
+    const existing = readPersistedAiLogs();
+    const next = [full, ...existing].slice(0, 200);
+    fs.writeFileSync(AI_LOGS_FILE, JSON.stringify(next), 'utf8');
+  } catch {
+    // Non-blocking disk write
+  }
+  return full;
+}
+
+interface ServerAiUsageLogEntry {
+  id: string;
+  workspaceId: string;
+  timestampIso: string;
+  userLabel: string;
+  requestCount: number;
+  charCount: number;
+  status: string;
+  provider: string;
+  mode: 'explain' | 'chat';
+  systemType?: string;
+  errorReason?: string;
+}
+
+function readPersistedAiUsageLogs(): ServerAiUsageLogEntry[] {
+  try {
+    if (fs.existsSync(AI_USAGE_LOGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AI_USAGE_LOGS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Ignore malformed usage log cache
+  }
+  return [];
+}
+
+function appendPersistedAiUsageLog(
+  entry: Omit<ServerAiUsageLogEntry, 'id' | 'workspaceId' | 'timestampIso'>
+): ServerAiUsageLogEntry {
+  const full: ServerAiUsageLogEntry = {
+    id: `ailog-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    workspaceId: 'rawafid-main',
+    timestampIso: new Date().toISOString(),
+    userLabel: String(entry.userLabel || 'guest').slice(0, 120),
+    requestCount: Math.max(1, Math.min(5000, Math.round(Number(entry.requestCount) || 1))),
+    charCount: Math.max(0, Math.min(5000, Math.round(Number(entry.charCount) || 0))),
+    status: String(entry.status || 'fallback').slice(0, 40),
+    provider: String(entry.provider || 'local-knowledge-engine').slice(0, 60),
+    mode: entry.mode === 'explain' ? 'explain' : 'chat',
+    ...(entry.systemType ? { systemType: String(entry.systemType).slice(0, 40) } : {}),
+    ...(entry.errorReason ? { errorReason: String(entry.errorReason).slice(0, 240) } : {}),
+  };
+  try {
+    ensureCacheDir();
+    const existing = readPersistedAiUsageLogs();
+    const next = [full, ...existing].slice(0, 200);
+    fs.writeFileSync(AI_USAGE_LOGS_FILE, JSON.stringify(next), 'utf8');
+  } catch {
+    // Non-blocking disk write
+  }
+  return full;
+}
+
+interface ServerSolarKbArticle {
+  id: string;
+  workspaceId: string;
+  category: 'solar_article' | 'deye' | 'jinko' | 'hv_battery' | 'faq';
+  title: string;
+  content: string;
+  keywords: string[];
+  isPublished: boolean;
+  sortOrder: number;
+}
+
+function readPersistedSolarKb(): ServerSolarKbArticle[] {
+  try {
+    if (fs.existsSync(SOLAR_KB_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SOLAR_KB_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Ignore malformed KB cache
+  }
+  return [];
+}
+
+function writePersistedSolarKb(items: ServerSolarKbArticle[]): void {
+  try {
+    ensureCacheDir();
+    fs.writeFileSync(SOLAR_KB_FILE, JSON.stringify(items.slice(0, 100)), 'utf8');
+  } catch {
+    // Non-blocking disk write
   }
 }
 
@@ -837,6 +974,7 @@ async function startServer() {
       ragConsultantReady: true,
       aiConfigured: Boolean(
         resolveGeminiApiKey() ||
+          resolveGroqApiKey() ||
           (resolveOpenAiChatEndpoint(process.env.AI_CONSULTANT_API_URL) &&
             isRealSecret(process.env.AI_CONSULTANT_API_KEY) &&
             process.env.AI_CONSULTANT_MODEL?.trim())
@@ -845,6 +983,107 @@ async function startServer() {
       emailProvider: mail.provider,
       aiMonitor,
     });
+  });
+
+  app.get('/api/ai/logs', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({ ok: true, logs: readPersistedAiLogs() });
+  });
+
+  app.post('/api/ai/logs', (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, any>) : {};
+    const provider = ['gemini', 'groq', 'local', 'cache', 'guard'].includes(body.provider)
+      ? body.provider
+      : 'local';
+    const status = ['success', 'fallback', 'cache_hit', 'rate_limited', 'error'].includes(body.status)
+      ? body.status
+      : 'fallback';
+    const created = appendPersistedAiLog({
+      provider,
+      status,
+      error: String(body.error || '').slice(0, 400),
+      responseTime: Number(body.responseTime) || 0,
+      userId: String(body.userId || 'guest').slice(0, 120),
+    });
+    res.json({ ok: true, log: created });
+  });
+
+  app.get('/api/ai/usage-logs', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({ ok: true, logs: readPersistedAiUsageLogs() });
+  });
+
+  app.post('/api/ai/usage-logs', (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, any>) : {};
+    const created = appendPersistedAiUsageLog({
+      userLabel: String(body.userLabel || 'guest').slice(0, 120),
+      requestCount: Number(body.requestCount) || 1,
+      charCount: Number(body.charCount) || 0,
+      status: String(body.status || 'fallback'),
+      provider: String(body.provider || 'local-knowledge-engine'),
+      mode: body.mode === 'explain' ? 'explain' : 'chat',
+      ...(typeof body.systemType === 'string' && body.systemType ? { systemType: body.systemType } : {}),
+      ...(typeof body.errorReason === 'string' && body.errorReason ? { errorReason: body.errorReason } : {}),
+    });
+    res.json({ ok: true, log: created });
+  });
+
+  app.get('/api/ai/knowledge-base', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({ ok: true, articles: readPersistedSolarKb() });
+  });
+
+  app.post('/api/ai/knowledge-base', (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, any>) : {};
+    const incomingList = Array.isArray(body.articles)
+      ? body.articles
+      : body.article && typeof body.article === 'object'
+        ? [body.article]
+        : [];
+    if (incomingList.length === 0) {
+      res.status(400).json({ ok: false, error: 'Invalid knowledge base payload' });
+      return;
+    }
+
+    const sanitizedItems: ServerSolarKbArticle[] = incomingList
+      .slice(0, 50)
+      .filter((a: any) => a && typeof a.title === 'string' && typeof a.content === 'string')
+      .map((a: any, idx: number) => ({
+        id: String(a.id || `kb-${Date.now()}-${idx}`).slice(0, 80),
+        workspaceId: 'rawafid-main',
+        category: ['solar_article', 'deye', 'jinko', 'hv_battery', 'faq'].includes(a.category)
+          ? a.category
+          : 'solar_article',
+        title: String(a.title).trim().slice(0, 200),
+        content: String(a.content).trim().slice(0, 6000),
+        keywords: Array.isArray(a.keywords)
+          ? a.keywords.slice(0, 20).map((k: unknown) => String(k).trim().slice(0, 40))
+          : [],
+        isPublished: a.isPublished !== false,
+        sortOrder: Number(a.sortOrder) || idx * 10,
+      }));
+
+    if (body.replaceAll === true) {
+      writePersistedSolarKb(sanitizedItems);
+      res.json({ ok: true, articles: sanitizedItems });
+      return;
+    }
+
+    const existing = readPersistedSolarKb();
+    const byId = new Map(existing.map((item) => [item.id, item]));
+    for (const item of sanitizedItems) {
+      byId.set(item.id, item);
+    }
+    const merged = Array.from(byId.values()).sort((a, b) => a.sortOrder - b.sortOrder);
+    writePersistedSolarKb(merged);
+    res.json({ ok: true, articles: merged });
+  });
+
+  app.delete('/api/ai/knowledge-base/:id', (req: Request, res: Response) => {
+    const targetId = String(req.params.id || '').trim();
+    const filtered = readPersistedSolarKb().filter((a) => a.id !== targetId);
+    writePersistedSolarKb(filtered);
+    res.json({ ok: true, articles: filtered });
   });
 
   app.get('/api/email-status', (_req: Request, res: Response) => {
@@ -1142,19 +1381,43 @@ async function startServer() {
   });
 
   app.post('/api/ai/energy-consultant', async (req: Request, res: Response) => {
+    const startedAt = Date.now();
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, any>) : {};
     const guard = evaluateEnergyConsultantGuard(req, body);
+
+    const calculatorContext = sanitizeCalculatorContextForAi(
+      body.calculatorContext && typeof body.calculatorContext === 'object'
+        ? body.calculatorContext
+        : null
+    );
+    const kbArticles = sanitizeKbArticlesForAi(body.kbArticles);
 
     if (guard.ok === false) {
       recordGuardBlockedInMonitor();
       if (guard.retryAfterSeconds) {
         res.setHeader('Retry-After', String(guard.retryAfterSeconds));
       }
+      const fallbackResponse =
+        guard.status === 'rate_limited'
+          ? localFallback(
+              {
+                question: String(body.question || ''),
+                language: body.language === 'en' ? 'en' : 'ar',
+                calculatorContext,
+                kbArticles,
+                mode: guard.usageMeta.mode,
+              },
+              undefined,
+              'rate_limited'
+            )
+          : null;
       res.status(guard.httpStatus).json({
         ok: false,
         error: guard.error,
         status: guard.status,
         retryAfterSeconds: guard.retryAfterSeconds,
+        fallbackResponse,
+        responseTimeMs: Date.now() - startedAt,
         usageMeta: guard.usageMeta,
       });
       return;
@@ -1166,11 +1429,6 @@ async function startServer() {
         body.catalogSnapshot && typeof body.catalogSnapshot === 'object'
           ? body.catalogSnapshot
           : null;
-      const calculatorContext = sanitizeCalculatorContextForAi(
-        body.calculatorContext && typeof body.calculatorContext === 'object'
-          ? body.calculatorContext
-          : null
-      );
 
       const requestPayload = {
         question: guard.question,
@@ -1186,7 +1444,7 @@ async function startServer() {
             ? Math.max(0, Math.min(1500000, body.electricityBillKwh))
             : undefined,
         calculatorContext,
-        conversationHistory: guard.history,
+        kbArticles,
         clientSessionId: guard.userKey,
         mode: guard.mode,
       };
@@ -1198,8 +1456,28 @@ async function startServer() {
           : clientSnap
       );
 
+      const elapsed = response.responseTimeMs ?? Date.now() - startedAt;
+      appendPersistedAiLog({
+        provider: response.cacheHit
+          ? 'cache'
+          : response.providerId === 'gemini-free-tier'
+            ? 'gemini'
+            : response.providerId === 'groq'
+              ? 'groq'
+              : 'local',
+        status: response.cacheHit
+          ? 'cache_hit'
+          : response.fallbackUsed || response.providerId === 'local-knowledge-engine'
+            ? 'fallback'
+            : 'success',
+        error: response.fallbackErrorCode || '',
+        responseTime: elapsed,
+        userId: guard.userKey,
+      });
+
       res.json({
         ...response,
+        responseTimeMs: elapsed,
         usageMeta: {
           charCount: guard.charCount,
           requestCountInHour: guard.hourCount,
@@ -1216,47 +1494,59 @@ async function startServer() {
         },
       });
     } catch (err: any) {
-      if (err instanceof EnergyConsultantUpstreamError) {
-        const mappedStatus = err.statusCode === 429 ? 'rate_limited' : 'error';
-        console.error('[Server /api/ai/energy-consultant] Upstream failure:', {
-          statusCode: err.statusCode,
-          errorCategory: err.errorCategory,
-          diagnosticDetail: err.diagnosticDetail,
-          message: err.message,
-        });
-        res.status(err.statusCode).json({
-          ok: false,
-          error: err.message,
-          errorCategory: err.errorCategory,
-          diagnosticDetail: err.diagnosticDetail,
-          status: mappedStatus,
-          fallbackResponse: (err as any).fallbackResponse || null,
+      console.error('AI energy consultant server error:', err?.message || err);
+      const elapsed = Date.now() - startedAt;
+      appendPersistedAiLog({
+        provider: 'local',
+        status: 'fallback',
+        error: err instanceof EnergyConsultantUpstreamError ? err.errorCategory : 'SERVER_FALLBACK',
+        responseTime: elapsed,
+        userId: guard.userKey,
+      });
+      const fallback = localFallback(
+        {
+          question: guard.question,
+          language: body.language === 'en' ? 'en' : 'ar',
+          calculatorContext,
+          kbArticles,
+          mode: guard.mode,
+        },
+        undefined,
+        err instanceof EnergyConsultantUpstreamError ? err.errorCategory : 'SERVER_FALLBACK'
+      );
+
+      if (isAiFallbackEnabled()) {
+        res.status(200).json({
+          ...fallback,
+          responseTimeMs: Date.now() - startedAt,
           usageMeta: {
             charCount: guard.charCount,
             requestCountInHour: guard.hourCount,
             dailyRequestCount: guard.dailyCount,
-            status: mappedStatus,
+            status: 'fallback',
             userKey: guard.userKey,
-            modelUsed: 'gemini-4-hydrogen',
+            modelUsed: 'internal-solar-kb',
             mode: guard.mode,
+            cacheHit: false,
           },
         });
         return;
       }
 
-      console.error('AI energy consultant server error:', err?.message || err);
-      res.status(502).json({
+      const statusCode = err instanceof EnergyConsultantUpstreamError ? err.statusCode : 502;
+      res.status(statusCode).json({
         ok: false,
-        error: 'تعذر معالجة طلب الاستشارة الهندسية حالياً. يرجى المحاولة بعد قليل.',
-        errorCategory: 'UNKNOWN',
+        error: 'تعذر إتمام الاتصال بالخدمة حالياً، تم تجهيز التوصية الهندسية المحلية.',
         status: 'error',
+        fallbackResponse: fallback,
+        responseTimeMs: Date.now() - startedAt,
         usageMeta: {
           charCount: guard.charCount,
           requestCountInHour: guard.hourCount,
           dailyRequestCount: guard.dailyCount,
           status: 'error',
           userKey: guard.userKey,
-          modelUsed: 'gemini-4-hydrogen',
+          modelUsed: 'internal-solar-kb',
           mode: guard.mode,
         },
       });

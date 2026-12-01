@@ -1,6 +1,6 @@
 import type {
   CalculatorContextPayload,
-  ConsultantHistoryTurn,
+  KbArticleInput,
 } from '../src/utils/solarKnowledgeEngine.js';
 
 export interface GuardSuccessResult {
@@ -11,8 +11,8 @@ export interface GuardSuccessResult {
   ip: string;
   hourCount: number;
   dailyCount: number;
+  minuteCount: number;
   charCount: number;
-  history: ConsultantHistoryTurn[];
 }
 
 export interface GuardFailureResult {
@@ -39,36 +39,33 @@ interface QuotaWindow {
   dayCount: number;
   hourKey: string;
   hourCount: number;
-  lastAt: number;
-  recentHashes: Array<{ hash: string; at: number }>;
+  minuteKey: string;
+  minuteCount: number;
 }
 
-const COOLDOWN_MS = 4000;
 const MAX_QUESTION_CHARS = 600;
 const MIN_QUESTION_CHARS = 3;
-const MAX_USER_HOURLY_REQUESTS = 15;
-const MAX_IP_HOURLY_REQUESTS = 25;
-const MAX_USER_DAILY_REQUESTS = 35;
-const MAX_IP_DAILY_REQUESTS = 60;
-const DUPLICATE_WINDOW_MS = 60_000;
-const MAX_DUPLICATE_SAME_PROMPT = 3;
+// Spec: 10 requests / minute per IP, 50 requests / hour per user
+export const MAX_IP_PER_MINUTE = 10;
+export const MAX_USER_HOURLY_REQUESTS = 50;
+const MAX_IP_HOURLY_REQUESTS = 120;
+const MAX_USER_DAILY_REQUESTS = 200;
+const MAX_IP_DAILY_REQUESTS = 400;
 
 const ipQuotaMap = new Map<string, QuotaWindow>();
 const userQuotaMap = new Map<string, QuotaWindow>();
 
-function normalizeQuestionHash(q: string): string {
-  return q
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200);
+export function resetGuardQuotaForTests(): void {
+  ipQuotaMap.clear();
+  userQuotaMap.clear();
 }
 
-function getTimeKeys(now: number): { dayKey: string; hourKey: string } {
+function getTimeKeys(now: number): { dayKey: string; hourKey: string; minuteKey: string } {
   const iso = new Date(now).toISOString();
   return {
     dayKey: iso.slice(0, 10),
     hourKey: iso.slice(0, 13),
+    minuteKey: iso.slice(0, 16),
   };
 }
 
@@ -113,7 +110,12 @@ function extractHostname(rawHeader: unknown): string | null {
 }
 
 function isHostnameMatchRule(hostname: string, rule: string): boolean {
-  const cleanRule = rule.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
+  const cleanRule = rule
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .split(':')[0];
   if (!cleanRule) return false;
   if (cleanRule.startsWith('.')) {
     return hostname === cleanRule.slice(1) || hostname.endsWith(cleanRule);
@@ -139,7 +141,7 @@ export function isAllowedRequestDomain(req: any): { allowed: boolean; reason?: s
     if (strictMode) {
       return {
         allowed: false,
-        reason: 'الطلب غير مصرح به لعدم توفر نطاق موثوق (Origin Required).',
+        reason: 'الطلب غير مصرح به لعدم توفر نطاق موثوق.',
       };
     }
     return { allowed: true };
@@ -200,7 +202,7 @@ export function isAllowedRequestDomain(req: any): { allowed: boolean; reason?: s
 
   return {
     allowed: false,
-    reason: 'الطلب مرفوض: النطاق غير مدرج ضمن النطاقات المعتمدة لشركة الروافد.',
+    reason: 'النطاق غير مدرج ضمن النطاقات المعتمدة لشركة الروافد.',
   };
 }
 
@@ -208,20 +210,20 @@ function inspectWindow(
   map: Map<string, QuotaWindow>,
   key: string,
   now: number,
+  maxPerMinute: number | null,
   maxHour: number,
-  maxDay: number,
-  promptHash: string
+  maxDay: number
 ):
   | { allowed: true; record: QuotaWindow }
   | {
       allowed: false;
-      status: 'cooldown' | 'rate_limited';
+      status: 'rate_limited';
       error: string;
       retryAfterSeconds?: number;
       hourCount: number;
       dayCount: number;
     } {
-  const { dayKey, hourKey } = getTimeKeys(now);
+  const { dayKey, hourKey, minuteKey } = getTimeKeys(now);
   pruneMapIfNeeded(map, dayKey);
 
   const prev = map.get(key);
@@ -231,8 +233,8 @@ function inspectWindow(
       dayCount: 0,
       hourKey,
       hourCount: 0,
-      lastAt: 0,
-      recentHashes: [],
+      minuteKey,
+      minuteCount: 0,
     };
     map.set(key, fresh);
     return { allowed: true, record: fresh };
@@ -246,30 +248,20 @@ function inspectWindow(
     prev.hourKey = hourKey;
     prev.hourCount = 0;
   }
-
-  const sinceLast = now - prev.lastAt;
-  if (prev.lastAt > 0 && sinceLast < COOLDOWN_MS) {
-    const retryAfterSeconds = Math.max(1, Math.ceil((COOLDOWN_MS - sinceLast) / 1000));
-    return {
-      allowed: false,
-      status: 'cooldown',
-      retryAfterSeconds,
-      hourCount: prev.hourCount,
-      dayCount: prev.dayCount,
-      error: `يرجى الانتظار ${retryAfterSeconds} ثوانٍ قبل إرسال سؤال جديد لحماية الحصة المجانية.`,
-    };
+  if (prev.minuteKey !== minuteKey) {
+    prev.minuteKey = minuteKey;
+    prev.minuteCount = 0;
   }
 
-  prev.recentHashes = prev.recentHashes.filter((h) => now - h.at <= DUPLICATE_WINDOW_MS);
-  const sameCount = prev.recentHashes.filter((h) => h.hash === promptHash).length;
-  if (sameCount >= MAX_DUPLICATE_SAME_PROMPT) {
+  if (maxPerMinute !== null && prev.minuteCount >= maxPerMinute) {
     return {
       allowed: false,
       status: 'rate_limited',
-      retryAfterSeconds: 30,
+      retryAfterSeconds: 60,
       hourCount: prev.hourCount,
       dayCount: prev.dayCount,
-      error: 'تم رصد تكرار متطابق للسؤال خلال فترة قصيرة. يرجى كتابة استفسار مختلف أو الانتظار دقيقة.',
+      error:
+        'استناداً إلى سجل الاستشارات الحالي، يرجى الانتظار دقيقة واحدة قبل إرسال سؤال جديد أو مراجعة التوصية الهندسية الجاهزة أدناه.',
     };
   }
 
@@ -280,7 +272,8 @@ function inspectWindow(
       retryAfterSeconds: 300,
       hourCount: prev.hourCount,
       dayCount: prev.dayCount,
-      error: 'تم بلوغ الحد الأقصى من الاستشارات لهذه الساعة. يمكنك المحاولة خلال الساعة القادمة أو التواصل عبر واتساب مباشرة.',
+      error:
+        'تم الوصول إلى الحد الأقصى المسموح للاستشارات خلال هذه الساعة. يمكنك متابعة التوصية الهندسية المحلية أو التواصل مع فريق الروافد.',
     };
   }
 
@@ -291,7 +284,8 @@ function inspectWindow(
       retryAfterSeconds: 3600,
       hourCount: prev.hourCount,
       dayCount: prev.dayCount,
-      error: 'تم بلوغ الحد اليومي المجاني للاستشارات الذكية. يمكنك التواصل مع مهندسي الروافد عبر واتساب مباشرة.',
+      error:
+        'تم الوصول إلى الحد اليومي للاستشارات الفورية. يمكنك التواصل مع مهندسي الروافد عبر واتساب مباشرة.',
     };
   }
 
@@ -326,6 +320,18 @@ export function sanitizeCalculatorContextForAi(
         ? rawCalc.recommendedInverter.slice(0, 140)
         : '',
     batteryKwh: Math.max(0, Math.min(5000, Number(rawCalc.batteryKwh) || 0)),
+    voltageClass:
+      rawCalc.voltageClass === 'LV' || rawCalc.voltageClass === 'HV' || rawCalc.voltageClass === 'None'
+        ? rawCalc.voltageClass
+        : undefined,
+    selectedBatteryModel:
+      typeof rawCalc.selectedBatteryModel === 'string'
+        ? rawCalc.selectedBatteryModel.slice(0, 120)
+        : undefined,
+    batteryUnitKwh:
+      typeof rawCalc.batteryUnitKwh === 'number' && Number.isFinite(rawCalc.batteryUnitKwh)
+        ? Math.max(0, Math.min(500, Number(rawCalc.batteryUnitKwh)))
+        : undefined,
     hvModulesCount:
       typeof rawCalc.hvModulesCount === 'number'
         ? Math.max(0, Math.min(500, Math.floor(rawCalc.hvModulesCount)))
@@ -338,9 +344,21 @@ export function sanitizeCalculatorContextForAi(
       typeof rawCalc.storageCabinetsCount === 'number'
         ? Math.max(0, Math.min(50, Math.floor(rawCalc.storageCabinetsCount)))
         : undefined,
+    adjustedMonthlyBillIls:
+      typeof rawCalc.adjustedMonthlyBillIls === 'number' && Number.isFinite(rawCalc.adjustedMonthlyBillIls)
+        ? Math.max(0, Math.min(2500000, Math.round(rawCalc.adjustedMonthlyBillIls)))
+        : undefined,
     coveragePercent:
       typeof rawCalc.coveragePercent === 'number'
         ? Math.max(0, Math.min(100, Math.round(rawCalc.coveragePercent)))
+        : undefined,
+    annualSavingsIls:
+      typeof rawCalc.annualSavingsIls === 'number' && Number.isFinite(rawCalc.annualSavingsIls)
+        ? Math.max(0, Math.min(50000000, Math.round(rawCalc.annualSavingsIls)))
+        : undefined,
+    paybackYears:
+      typeof rawCalc.paybackYears === 'number' && Number.isFinite(rawCalc.paybackYears)
+        ? Math.max(0, Math.min(50, Number(rawCalc.paybackYears.toFixed(1))))
         : undefined,
     phase: (rawCalc.phase === '1p' ? '1p' : '3p') as '1p' | '3p',
     dayKwh: Math.max(0, Math.min(2000, Number(rawCalc.dayKwh) || 0)),
@@ -370,6 +388,22 @@ export function sanitizeCalculatorContextForAi(
     inverterReason:
       typeof rawCalc.inverterReason === 'string' ? rawCalc.inverterReason.slice(0, 400) : '',
   };
+}
+
+export function sanitizeKbArticlesForAi(rawArticles: unknown): KbArticleInput[] {
+  if (!Array.isArray(rawArticles)) return [];
+  return rawArticles
+    .slice(0, 6)
+    .filter((item) => item && typeof item.title === 'string' && typeof item.content === 'string')
+    .map((item) => ({
+      id: typeof item.id === 'string' ? item.id.slice(0, 80) : undefined,
+      category: typeof item.category === 'string' ? item.category.slice(0, 40) : undefined,
+      title: String(item.title).trim().slice(0, 200),
+      content: String(item.content).trim().slice(0, 1000),
+      keywords: Array.isArray(item.keywords)
+        ? item.keywords.slice(0, 12).map((k: unknown) => String(k).slice(0, 40))
+        : undefined,
+    }));
 }
 
 export function evaluateEnergyConsultantGuard(
@@ -452,17 +486,16 @@ export function evaluateEnergyConsultantGuard(
     );
   }
 
-  // 5. Cooldown, Hourly/Daily Rate Limits & Duplicate Burst Protection
+  // 5. Rate Limits: 10 req/min per IP & 50 req/hour per user
   const now = Date.now();
-  const promptHash = normalizeQuestionHash(rawQuestion);
 
   const ipCheck = inspectWindow(
     ipQuotaMap,
     ip,
     now,
+    MAX_IP_PER_MINUTE,
     MAX_IP_HOURLY_REQUESTS,
-    MAX_IP_DAILY_REQUESTS,
-    promptHash
+    MAX_IP_DAILY_REQUESTS
   );
   if (ipCheck.allowed === false) {
     return makeFailure(429, ipCheck.status, ipCheck.error, {
@@ -476,9 +509,9 @@ export function evaluateEnergyConsultantGuard(
     userQuotaMap,
     userKey,
     now,
+    null,
     MAX_USER_HOURLY_REQUESTS,
-    MAX_USER_DAILY_REQUESTS,
-    promptHash
+    MAX_USER_DAILY_REQUESTS
   );
   if (userCheck.allowed === false) {
     return makeFailure(429, userCheck.status, userCheck.error, {
@@ -491,31 +524,13 @@ export function evaluateEnergyConsultantGuard(
   // Record accepted usage increment atomically
   ipCheck.record.dayCount += 1;
   ipCheck.record.hourCount += 1;
-  ipCheck.record.lastAt = now;
-  ipCheck.record.recentHashes.push({ hash: promptHash, at: now });
+  ipCheck.record.minuteCount += 1;
 
   if (userKey !== `ip:${ip}`) {
     userCheck.record.dayCount += 1;
     userCheck.record.hourCount += 1;
-    userCheck.record.lastAt = now;
-    userCheck.record.recentHashes.push({ hash: promptHash, at: now });
+    userCheck.record.minuteCount += 1;
   }
-
-  // 6. Sanitize bounded text-only conversation history
-  const rawHistory = Array.isArray(body?.conversationHistory) ? body.conversationHistory : [];
-  const history: ConsultantHistoryTurn[] = rawHistory
-    .slice(-6)
-    .filter(
-      (t: any) =>
-        t &&
-        (t.role === 'user' || t.role === 'assistant') &&
-        typeof t.text === 'string' &&
-        t.text.trim().length > 0
-    )
-    .map((t: any) => ({
-      role: t.role as 'user' | 'assistant',
-      text: String(t.text).trim().slice(0, 600),
-    }));
 
   return {
     ok: true,
@@ -525,7 +540,7 @@ export function evaluateEnergyConsultantGuard(
     ip,
     hourCount: userCheck.record.hourCount,
     dailyCount: userCheck.record.dayCount,
+    minuteCount: ipCheck.record.minuteCount,
     charCount,
-    history,
   };
 }

@@ -1,11 +1,14 @@
 import {
   EnergyConsultantUpstreamError,
   handleEnergyConsultantRequest,
+  isAiFallbackEnabled,
+  localFallback,
   recordGuardBlockedInMonitor,
 } from '../../server/energyConsultant.js';
 import {
   evaluateEnergyConsultantGuard,
   sanitizeCalculatorContextForAi,
+  sanitizeKbArticlesForAi,
 } from '../../server/energyConsultantGuard.js';
 
 export default async function handler(req: any, res: any) {
@@ -16,6 +19,7 @@ export default async function handler(req: any, res: any) {
     return;
   }
 
+  const startedAt = Date.now();
   let body: Record<string, any> = {};
   try {
     body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
@@ -23,6 +27,13 @@ export default async function handler(req: any, res: any) {
     res.status(400).json({ error: 'تنسيق الطلب غير صالح.' });
     return;
   }
+
+  const calculatorContext = sanitizeCalculatorContextForAi(
+    body.calculatorContext && typeof body.calculatorContext === 'object'
+      ? body.calculatorContext
+      : null
+  );
+  const kbArticles = sanitizeKbArticlesForAi(body.kbArticles);
 
   let guard: ReturnType<typeof evaluateEnergyConsultantGuard> | null = null;
   try {
@@ -32,11 +43,27 @@ export default async function handler(req: any, res: any) {
       if (guard.retryAfterSeconds) {
         res.setHeader('Retry-After', String(guard.retryAfterSeconds));
       }
+      const fallbackResponse =
+        guard.status === 'rate_limited'
+          ? localFallback(
+              {
+                question: String(body.question || ''),
+                language: body.language === 'en' ? 'en' : 'ar',
+                calculatorContext,
+                kbArticles,
+                mode: guard.usageMeta.mode,
+              },
+              undefined,
+              'rate_limited'
+            )
+          : null;
       res.status(guard.httpStatus).json({
         ok: false,
         error: guard.error,
         status: guard.status,
         retryAfterSeconds: guard.retryAfterSeconds,
+        fallbackResponse,
+        responseTimeMs: Date.now() - startedAt,
         usageMeta: guard.usageMeta,
       });
       return;
@@ -57,12 +84,8 @@ export default async function handler(req: any, res: any) {
         typeof body.electricityBillKwh === 'number' && Number.isFinite(body.electricityBillKwh)
           ? Math.max(0, Math.min(1500000, body.electricityBillKwh))
           : undefined,
-      calculatorContext: sanitizeCalculatorContextForAi(
-        body.calculatorContext && typeof body.calculatorContext === 'object'
-          ? body.calculatorContext
-          : null
-      ),
-      conversationHistory: guard.history,
+      calculatorContext,
+      kbArticles,
       clientSessionId: guard.userKey,
       mode: guard.mode,
     };
@@ -70,6 +93,7 @@ export default async function handler(req: any, res: any) {
     const result = await handleEnergyConsultantRequest(normalizedReq, null);
     res.status(200).json({
       ...result,
+      responseTimeMs: result.responseTimeMs ?? Date.now() - startedAt,
       usageMeta: {
         charCount: guard.charCount,
         requestCountInHour: guard.hourCount,
@@ -84,45 +108,49 @@ export default async function handler(req: any, res: any) {
       },
     });
   } catch (err: any) {
-    console.error('[Vercel /api/ai/energy-consultant] Handler error:', {
-      name: err?.name || 'Error',
-      statusCode: err?.statusCode || 502,
-      errorCategory: err?.errorCategory || 'UNKNOWN',
-      diagnosticDetail: String(err?.diagnosticDetail || '').slice(0, 400),
-      message: String(err?.message || err).slice(0, 320),
-    });
+    console.error('[Vercel /api/ai/energy-consultant] Fallback triggered:', err?.message || err);
+
+    const fallback = localFallback(
+      {
+        question: guard?.ok ? guard.question : String(body?.question || ''),
+        language: body?.language === 'en' ? 'en' : 'ar',
+        calculatorContext,
+        kbArticles,
+        mode: (body?.mode === 'explain' ? 'explain' : 'chat') as 'explain' | 'chat',
+      },
+      undefined,
+      err instanceof EnergyConsultantUpstreamError ? err.errorCategory : 'SERVER_FALLBACK'
+    );
 
     const fallbackMeta = {
       charCount: guard?.ok ? guard.charCount : String(body?.question || '').length,
       requestCountInHour: guard?.ok ? guard.hourCount : 0,
       dailyRequestCount: guard?.ok ? guard.dailyCount : 0,
       userKey: guard?.ok ? guard.userKey : 'unknown',
-      modelUsed: 'gemini-4-hydrogen',
+      modelUsed: 'internal-solar-kb',
       mode: (body?.mode === 'explain' ? 'explain' : 'chat') as 'explain' | 'chat',
     };
 
-    if (err instanceof EnergyConsultantUpstreamError) {
-      const mappedStatus = err.statusCode === 429 ? 'rate_limited' : 'error';
-      res.status(err.statusCode).json({
-        ok: false,
-        error: err.message,
-        errorCategory: err.errorCategory,
-        diagnosticDetail: err.diagnosticDetail,
-        status: mappedStatus,
-        fallbackResponse: (err as any).fallbackResponse || null,
+    if (isAiFallbackEnabled()) {
+      res.status(200).json({
+        ...fallback,
+        responseTimeMs: Date.now() - startedAt,
         usageMeta: {
           ...fallbackMeta,
-          status: mappedStatus,
+          status: 'fallback',
+          cacheHit: false,
         },
       });
       return;
     }
 
-    res.status(502).json({
+    const statusCode = err instanceof EnergyConsultantUpstreamError ? err.statusCode : 502;
+    res.status(statusCode).json({
       ok: false,
-      error: `تعذر إتمام الاستشارة الهندسية على الخادم (${String(err?.message || 'Internal Error').slice(0, 120)}).`,
-      errorCategory: 'UNKNOWN',
+      error: 'تعذر إتمام الاستشارة الذكية حالياً، تم تجهيز التوصية الهندسية المحلية.',
       status: 'error',
+      fallbackResponse: fallback,
+      responseTimeMs: Date.now() - startedAt,
       usageMeta: {
         ...fallbackMeta,
         status: 'error',

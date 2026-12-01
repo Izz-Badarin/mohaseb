@@ -555,7 +555,11 @@ export function normalizeEnergySettings(raw?: Partial<EnergySettings> | null): E
       designOversizeFactor: (() => {
         const rawFactor = src.coefficients?.designOversizeFactor;
         const sanitized = sanitizeNum(rawFactor, base.coefficients.designOversizeFactor, 0.8, 2.5);
-        return Math.abs(sanitized - 1.04) < 0.0001 ? base.coefficients.designOversizeFactor : sanitized;
+        const isLegacyDefault =
+          Math.abs(sanitized - 1) < 0.0001 ||
+          Math.abs(sanitized - 1.04) < 0.0001 ||
+          Math.abs(sanitized - 1.08) < 0.0001;
+        return isLegacyDefault ? base.coefficients.designOversizeFactor : sanitized;
       })(),
       dodPercent: sanitizeNum(src.coefficients?.dodPercent, base.coefficients.dodPercent, 50, 100),
       batteryEfficiency: sanitizeNum(
@@ -816,6 +820,7 @@ export interface AdvisoryEnergyRecommendation {
   nearbyInverters: PublicEnergyInverterModel[];
   voltageClass: BatteryVoltageClass | 'None';
   selectedBattery: PublicEnergyBatteryModel | null;
+  batteryUnitKwh: number;
   batteryUnitsCount: number;
   totalBatteryKwh: number;
   hvModuleKwh: number;
@@ -828,6 +833,7 @@ export interface AdvisoryEnergyRecommendation {
   expectedDailyProductionKwh: number;
   expectedMonthlyProductionKwh: number;
   expectedAnnualProductionKwh: number;
+  expectedMonthlyProductionValueIls: number;
   energyCoveragePercent: number;
   estimatedBillAfterSystemIls: number;
   expectedMonthlySavingsIls: number;
@@ -901,18 +907,24 @@ export function computeAdvisoryEnergyRecommendation(
   const panelsCount = Math.max(2, Math.ceil((requiredKw * 1000) / Math.max(50, panelWatt)));
   const actualKwp = Number(((panelsCount * panelWatt) / 1000).toFixed(2));
 
-  // Voltage Class resolution (High Voltage 5kWh modules default for Hybrid/Off-Grid)
-  const preferredVoltage: BatteryVoltageClass | 'None' =
-    input.systemType === 'On-Grid'
-      ? 'None'
-      : input.voltagePreference && input.voltagePreference !== 'auto'
-        ? input.voltagePreference
-        : 'HV';
-
   const siteDefaultPhase = SITE_TYPE_META[input.siteType]?.defaultPhase || '3p';
   const neededPhase: '1p' | '3p' = input.phasePreference || (actualKwp > 10 ? '3p' : siteDefaultPhase);
 
-  // Inverter lookup from EnergySettings database (phase-aware, system-aware, battery-aware)
+  // Voltage Class resolution: On-Grid = None; explicit LV/HV respected; 'auto' resolves via hvThresholdKw & phase
+  const hvThresholdKw = Math.max(5, settings.coefficients.hvThresholdKw || 14);
+  const hasExplicitVoltagePref =
+    input.systemType !== 'On-Grid' &&
+    Boolean(input.voltagePreference && input.voltagePreference !== 'auto');
+  const preferredVoltage: BatteryVoltageClass | 'None' =
+    input.systemType === 'On-Grid'
+      ? 'None'
+      : hasExplicitVoltagePref
+        ? (input.voltagePreference as BatteryVoltageClass)
+        : neededPhase === '1p' || actualKwp < hvThresholdKw
+          ? 'LV'
+          : 'HV';
+
+  // Inverter lookup from EnergySettings database (phase-aware, system-aware, battery-voltage-aware)
   const systemMatchingInverters = settings.inverterModels.filter(
     (inv) => inv.systemSupport === input.systemType || inv.systemSupport === 'All'
   );
@@ -920,16 +932,17 @@ export function computeAdvisoryEnergyRecommendation(
     systemMatchingInverters.length > 0 ? systemMatchingInverters : settings.inverterModels;
 
   const sortedByPower = [...poolInverters].sort((a, b) => a.powerKw - b.powerKw);
+  const voltageMatchWeight = hasExplicitVoltagePref ? 130 : 85;
   const scoreInverter = (inv: PublicEnergyInverterModel): number => {
     let score = 0;
     if (inv.phase === neededPhase) score += 140;
     if (inv.powerKw >= actualKwp * 0.85) score += 100;
     if (input.systemType !== 'On-Grid') {
       if (inv.batteryVoltageClass === preferredVoltage || inv.batteryVoltageClass === 'Any') {
-        score += 55;
+        score += voltageMatchWeight;
       }
     } else if (inv.batteryVoltageClass === 'None') {
-      score += 55;
+      score += 85;
     }
     const diff = Math.abs(inv.powerKw - actualKwp);
     return score - diff;
@@ -982,13 +995,15 @@ export function computeAdvisoryEnergyRecommendation(
         ? `${stringsCount} سلاسل × ${basePanelsInStr} ألواح`
         : `${stringsCount} سلاسل (${distributionParts.join(' + ')})`;
 
-  // Battery selection (Hybrid / Off-Grid) using actual Night Consumption + 25% reserve + 5 kWh HV modules
+  // Battery selection (Hybrid / Off-Grid) based on resolved voltage class (LV vs HV) & expanded night consumption
   const resolvedVoltageClass: BatteryVoltageClass | 'None' =
     input.systemType === 'On-Grid'
       ? 'None'
       : selectedInverter.batteryVoltageClass === 'HV' || selectedInverter.batteryVoltageClass === 'LV'
         ? selectedInverter.batteryVoltageClass
-        : 'HV';
+        : preferredVoltage === 'LV' || preferredVoltage === 'HV'
+          ? preferredVoltage
+          : 'LV';
 
   const nightRatio = settings.coefficients.nightLoadRatioBySite[input.siteType] ?? 0.35;
   const monthlyDays = Math.max(1, settings.production.monthlyDays);
@@ -1005,29 +1020,16 @@ export function computeAdvisoryEnergyRecommendation(
   const expandedNightMonthlyKwh = Number((nightMonthlyKwh * reserveFactor).toFixed(1));
   const expandedNightDailyKwh = Number((expandedNightMonthlyKwh / monthlyDays).toFixed(2));
 
-  const backupHours = Math.max(
-    1,
-    Number(input.backupHours ?? settings.coefficients.defaultBackupHours) || settings.coefficients.defaultBackupHours
-  );
   const dod = Math.max(0.5, settings.coefficients.dodPercent / 100);
   const batEff = Math.max(0.6, settings.coefficients.batteryEfficiency / 100);
   const targetBatteryKwh =
     input.systemType === 'On-Grid'
       ? 0
       : Math.max(
-          5,
+          resolvedVoltageClass === 'LV' ? 4.8 : 5,
           (expandedNightDailyKwh * (input.systemType === 'Off-Grid' ? 1.15 : 1)) /
             (dod * batEff)
         );
-
-  const hvModuleKwh = 5;
-  const cabinetMaxModules = 13;
-  const hvModulesCount =
-    input.systemType === 'On-Grid' ? 0 : Math.max(1, Math.ceil(targetBatteryKwh / hvModuleKwh));
-  const hvTotalKwh = hvModulesCount * hvModuleKwh;
-  const storageCabinetsCount =
-    hvModulesCount > 0 ? Math.ceil(hvModulesCount / cabinetMaxModules) : 0;
-  const bmsCount = storageCabinetsCount;
 
   const matchingBatteries = settings.batteryModels.filter(
     (b) => b.voltageClass === (resolvedVoltageClass === 'None' ? 'HV' : resolvedVoltageClass)
@@ -1035,13 +1037,54 @@ export function computeAdvisoryEnergyRecommendation(
   const batteryPool =
     matchingBatteries.length > 0 ? matchingBatteries : settings.batteryModels;
 
+  const isHvStorage = input.systemType !== 'On-Grid' && resolvedVoltageClass === 'HV';
+  const isLvStorage = input.systemType !== 'On-Grid' && resolvedVoltageClass === 'LV';
+
+  const hvModuleKwh = isHvStorage ? 5 : 0;
+  const cabinetMaxModules = 13;
+  const hvModulesCount = isHvStorage ? Math.max(1, Math.ceil(targetBatteryKwh / 5)) : 0;
+  const hvTotalKwh = hvModulesCount * hvModuleKwh;
+  const storageCabinetsCount =
+    hvModulesCount > 0 ? Math.ceil(hvModulesCount / cabinetMaxModules) : 0;
+  const bmsCount = storageCabinetsCount;
+
   let selectedBattery: PublicEnergyBatteryModel | null = null;
-  let batteryUnitsCount = hvModulesCount;
-  let totalBatteryKwh = hvTotalKwh;
+  let batteryUnitsCount = 0;
+  let batteryUnitKwh = 0;
+  let totalBatteryKwh = 0;
   let batteryRuntimeHours = 0;
 
-  if (input.systemType !== 'On-Grid' && batteryPool.length > 0) {
-    selectedBattery = batteryPool[0];
+  if (isHvStorage && batteryPool.length > 0) {
+    selectedBattery =
+      [...batteryPool].sort(
+        (a, b) =>
+          Math.abs(a.capacityKwh - Math.max(hvTotalKwh, 15)) -
+          Math.abs(b.capacityKwh - Math.max(hvTotalKwh, 15))
+      )[0] || batteryPool[0];
+    batteryUnitsCount = hvModulesCount;
+    batteryUnitKwh = hvModuleKwh;
+    totalBatteryKwh = hvTotalKwh;
+  } else if (isLvStorage && batteryPool.length > 0) {
+    // Score each LV battery model by clean capacity fit & minimal parallel unit count
+    const rankedLv = [...batteryPool]
+      .map((bat) => {
+        const cap = Math.max(0.5, bat.capacityKwh);
+        const units = Math.max(1, Math.ceil(targetBatteryKwh / cap));
+        const delivered = units * cap;
+        const oversize = Math.max(0, delivered - targetBatteryKwh);
+        const penalty = oversize * 8 + (units - 1) * 12;
+        return { bat, units, cap, delivered, penalty };
+      })
+      .sort((a, b) => a.penalty - b.penalty || a.units - b.units);
+
+    const bestLv = rankedLv[0];
+    selectedBattery = bestLv.bat;
+    batteryUnitsCount = bestLv.units;
+    batteryUnitKwh = Number(bestLv.cap.toFixed(2));
+    totalBatteryKwh = Number(bestLv.delivered.toFixed(2));
+  }
+
+  if (totalBatteryKwh > 0) {
     batteryRuntimeHours = Number(
       (((totalBatteryKwh * dod * batEff) / Math.max(0.5, expandedNightDailyKwh)) * 12).toFixed(1)
     );
@@ -1058,25 +1101,33 @@ export function computeAdvisoryEnergyRecommendation(
   const expectedAnnualProductionKwh = Math.round(
     actualKwp * settings.production.annualProductionPerKw
   );
+  const expectedMonthlyProductionValueIls = Math.round(
+    expectedMonthlyProductionKwh * kwhPrice
+  );
 
   const coverageRatioExpanded = expectedMonthlyProductionKwh / Math.max(1, monthlyConsumptionKwh);
   const energyCoveragePercent = Math.min(100, Math.max(35, Math.round(coverageRatioExpanded * 100)));
 
-  const productionToCurrentRatio =
-    expectedMonthlyProductionKwh / Math.max(1, baseMonthlyConsumptionKwh);
-  const residualBillRatio =
+  const estimatedBillAfterSystemIls =
     input.systemType === 'Off-Grid'
       ? 0
-      : Math.max(0.1, 1 - Math.min(0.9, productionToCurrentRatio * 0.9));
-  const estimatedBillAfterSystemIls = Math.round(monthlyBillIls * residualBillRatio);
-  const expectedMonthlySavingsIls = Math.max(0, Math.round(monthlyBillIls - estimatedBillAfterSystemIls));
+      : Math.max(0, Math.round(monthlyBillIls - expectedMonthlyProductionValueIls));
+  const expectedMonthlySavingsIls = Math.max(
+    0,
+    Math.round(monthlyBillIls - estimatedBillAfterSystemIls)
+  );
   const expectedAnnualSavingsIls = expectedMonthlySavingsIls * 12;
+  const annualDesignCoverageIls = Math.max(
+    expectedAnnualSavingsIls,
+    expectedMonthlyProductionValueIls * 12
+  );
   const fiveYearSavingsTimeline = [1, 2, 3, 4, 5].map((year) => ({
     year,
-    cumulativeIls: expectedAnnualSavingsIls * year,
+    cumulativeIls: annualDesignCoverageIls * year,
   }));
 
-  const annualSavingsIls = expectedAnnualSavingsIls || Math.round(expectedAnnualProductionKwh * kwhPrice);
+  const annualSavingsIls =
+    annualDesignCoverageIls || Math.round(expectedAnnualProductionKwh * kwhPrice);
 
   // Internal ERP Quotation Draft Pricing (not shown in public consultant)
   const margin = settings.profitRules.targetMarginPercent;
@@ -1090,27 +1141,38 @@ export function computeAdvisoryEnergyRecommendation(
     (selectedInverter as EnergyInverterModel).purchasePrice,
     margin
   );
-  const hvModuleUnitPrice = selectedBattery
-    ? Math.round(
-        (getEffectiveSellingPrice(
-          selectedBattery.sellingPrice,
-          (selectedBattery as EnergyBatteryModel).purchasePrice,
-          margin
-        ) /
-          Math.max(1, selectedBattery.capacityKwh)) *
-          hvModuleKwh
+
+  let batteryUnitSellingPrice = 0;
+  if (isHvStorage) {
+    batteryUnitSellingPrice = selectedBattery
+      ? Math.round(
+          (getEffectiveSellingPrice(
+            selectedBattery.sellingPrice,
+            (selectedBattery as EnergyBatteryModel).purchasePrice,
+            margin
+          ) /
+            Math.max(1, selectedBattery.capacityKwh)) *
+            hvModuleKwh
+        )
+      : hvModuleKwh * 720;
+  } else if (isLvStorage && selectedBattery) {
+    batteryUnitSellingPrice = Math.round(
+      getEffectiveSellingPrice(
+        selectedBattery.sellingPrice,
+        (selectedBattery as EnergyBatteryModel).purchasePrice,
+        margin
       )
-    : hvModuleKwh * 720;
+    );
+  }
 
   const panelsTotalIls = Math.round(panelsCount * panelUnitPrice);
   const invertersTotalIls = Math.round(inverterCount * inverterUnitPrice);
-  const batteriesTotalIls = Math.round(hvModulesCount * hvModuleUnitPrice);
+  const batteriesTotalIls = Math.round(batteryUnitsCount * batteryUnitSellingPrice);
   const estimatedEquipmentPriceIls = panelsTotalIls + invertersTotalIls + batteriesTotalIls;
 
-  const protectionCost =
-    hvModulesCount > 0
-      ? settings.profitRules.hvCombinerBmsCost * Math.max(1, bmsCount)
-      : settings.profitRules.lvProtectionCost;
+  const protectionCost = isHvStorage
+    ? settings.profitRules.hvCombinerBmsCost * Math.max(1, bmsCount)
+    : settings.profitRules.lvProtectionCost;
   const estimatedAccessoriesPriceIls = Math.round(
     panelsCount * settings.profitRules.accessoriesPerPanelCost + protectionCost
   );
@@ -1125,7 +1187,7 @@ export function computeAdvisoryEnergyRecommendation(
   );
 
   const accessoriesList: Array<{ name: string; qty: number; unit: string; unitPriceIls: number }> = [
-    ...(hvModulesCount > 0
+    ...(isHvStorage
       ? [
           {
             name: 'نظام إدارة البطاريات الذكي (BMS High Voltage)',
@@ -1140,14 +1202,23 @@ export function computeAdvisoryEnergyRecommendation(
             unitPriceIls: Math.round(settings.profitRules.hvCombinerBmsCost * 0.4),
           },
         ]
-      : [
-          {
-            name: 'قواطع حماية DC/AC + مانع صواعق SPD + نظام تأريض متكامل',
-            qty: 1,
-            unit: 'طقم',
-            unitPriceIls: settings.profitRules.lvProtectionCost,
-          },
-        ]),
+      : isLvStorage
+        ? [
+            {
+              name: 'قواطع حماية البطاريات LV DC + كوابل ربط نحاسية مرنة + مانع صواعق SPD وتأريض',
+              qty: 1,
+              unit: 'طقم',
+              unitPriceIls: settings.profitRules.lvProtectionCost,
+            },
+          ]
+        : [
+            {
+              name: 'قواطع حماية DC/AC + مانع صواعق SPD + نظام تأريض متكامل',
+              qty: 1,
+              unit: 'طقم',
+              unitPriceIls: settings.profitRules.lvProtectionCost,
+            },
+          ]),
     {
       name: `كوابل شمسية DC 6mm² + وصلات MC4 + مستلزمات التمديد`,
       qty: panelsCount,
@@ -1187,6 +1258,7 @@ export function computeAdvisoryEnergyRecommendation(
     nearbyInverters,
     voltageClass: resolvedVoltageClass,
     selectedBattery,
+    batteryUnitKwh,
     batteryUnitsCount,
     totalBatteryKwh,
     hvModuleKwh,
@@ -1199,6 +1271,7 @@ export function computeAdvisoryEnergyRecommendation(
     expectedDailyProductionKwh,
     expectedMonthlyProductionKwh,
     expectedAnnualProductionKwh,
+    expectedMonthlyProductionValueIls,
     energyCoveragePercent,
     estimatedBillAfterSystemIls,
     expectedMonthlySavingsIls,

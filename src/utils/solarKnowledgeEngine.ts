@@ -12,9 +12,13 @@ export interface CalculatorContextPayload {
   estimatedKw: number;
   recommendedInverter: string;
   batteryKwh: number;
+  voltageClass?: 'LV' | 'HV' | 'None';
+  selectedBatteryModel?: string;
+  batteryUnitKwh?: number;
   hvModulesCount?: number;
   bmsCount?: number;
   storageCabinetsCount?: number;
+  adjustedMonthlyBillIls?: number;
   coveragePercent?: number;
   annualSavingsIls?: number;
   paybackYears?: number;
@@ -63,6 +67,14 @@ export interface ConsultantHistoryTurn {
   text: string;
 }
 
+export interface KbArticleInput {
+  id?: string;
+  category?: string;
+  title: string;
+  content: string;
+  keywords?: string[];
+}
+
 export interface EnergyConsultantRequest {
   question: string;
   language?: 'auto' | 'ar' | 'en';
@@ -71,6 +83,7 @@ export interface EnergyConsultantRequest {
   electricityBillKwh?: number;
   calculatorContext?: CalculatorContextPayload | null;
   conversationHistory?: ConsultantHistoryTurn[];
+  kbArticles?: KbArticleInput[];
   clientSessionId?: string;
   mode?: 'explain' | 'chat';
 }
@@ -89,7 +102,11 @@ export interface EnergyConsultantUsageMeta {
 export interface EnergyConsultantResponse {
   ok: true;
   language: ConsultantLanguage;
-  providerId: 'local-knowledge-engine' | 'gemini-free-tier' | 'openai-compatible-free';
+  providerId:
+    | 'local-knowledge-engine'
+    | 'gemini-free-tier'
+    | 'groq'
+    | 'openai-compatible-free';
   providerLabel: string;
   modelUsed?: string;
   summary: string;
@@ -99,6 +116,9 @@ export interface EnergyConsultantResponse {
   disclaimer: string;
   aiNotice?: string;
   cacheHit?: boolean;
+  fallbackUsed?: boolean;
+  fallbackErrorCode?: string;
+  responseTimeMs?: number;
   usageMeta?: EnergyConsultantUsageMeta;
   capabilities: {
     supportsPdfAnalysisReady: boolean;
@@ -805,8 +825,19 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `Estimated Solar Generation: ~${estDailyGen} kWh/day (~${(estDailyGen * 30).toLocaleString()} kWh/month · ~${annualYieldKwh.toLocaleString()} kWh/year).`,
             'Standard Protection Architecture: DC/AC SPD surge protection, isolated breakers, and certified copper earthing.',
             'Shift heavy daytime loads (water heaters, HVAC, industrial motors) to peak solar hours (10:00 AM – 3:30 PM) to maximize direct self-consumption.',
+            'For a tailored site engineering study, please contact the Al-Rawafid Renewable Energy engineering team.',
           ],
         },
+        ...(Array.isArray(req.kbArticles) && req.kbArticles.length > 0
+          ? [
+              {
+                title: '4. Al-Rawafid Solar Knowledge Base',
+                bullets: req.kbArticles
+                  .slice(0, 2)
+                  .map((a) => `${a.title}: ${a.content.slice(0, 260)}`),
+              },
+            ]
+          : []),
       ],
       matchedItems: ragMatch.items,
       quoteDraft: {
@@ -816,6 +847,8 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         panelModelLabel: `Jinko ${panelWatts}W N-Type`,
         estimatedBatteryKwh: snappedBatteryKwh,
         recommendedInverter: inverterRec,
+        annualSavingsIls: calcCtx?.annualSavingsIls,
+        paybackYears: calcCtx?.paybackYears,
         summaryItems: [
           `Smart Energy Center — ${systemTypeKey.toUpperCase()} (~${estimatedKw} kW)`,
           `${minPanelsExact}–${recommendedPanelsOversized} × Jinko ${panelWatts}W N-Type Panels`,
@@ -844,7 +877,7 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         : '';
 
     const calcPrefixAr = usingCalcBaseline && calcCtx
-      ? `استناداً إلى استهلاكك وفاتورتك الحالية${calcCtx.monthlyBillIls ? ` (${calcCtx.monthlyBillIls.toLocaleString()} ₪)` : ''} وتصميم التوسع الهندسي (${calcCtx.monthlyKwh} kWh/شهر): `
+      ? `استناداً إلى استهلاكك وفاتورتك الحالية${calcCtx.monthlyBillIls ? ` (${calcCtx.monthlyBillIls.toLocaleString()} ₪${calcCtx.adjustedMonthlyBillIls && calcCtx.adjustedMonthlyBillIls > calcCtx.monthlyBillIls ? ` ← تصميم +25% على ${calcCtx.adjustedMonthlyBillIls.toLocaleString()} ₪` : ''})` : ''} وتصميم التوسع الهندسي (${calcCtx.monthlyKwh} kWh/شهر): `
       : '';
 
     const isExplainMode = req.mode === 'explain';
@@ -867,6 +900,18 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         qNormFallback
       );
 
+    const calcBatteryLabelAr = (() => {
+      if (snappedBatteryKwh <= 0) return '';
+      if (calcCtx?.voltageClass === 'LV') {
+        const units = calcCtx.batteryCount ?? 1;
+        const unitCap = calcCtx.batteryUnitKwh ? ` × ${calcCtx.batteryUnitKwh} kWh` : '';
+        const modelText = calcCtx.selectedBatteryModel ? ` (${calcCtx.selectedBatteryModel})` : ' جهد منخفض LV';
+        return `${units} بطارية${modelText}${unitCap} بسعة إجمالية ${snappedBatteryKwh} kWh (BMS مدمج)`;
+      }
+      const hvCount = calcCtx?.hvModulesCount ?? calcCtx?.batteryCount ?? Math.max(1, Math.ceil(snappedBatteryKwh / 5));
+      return `${hvCount} بطارية High Voltage (${snappedBatteryKwh} kWh)${calcCtx?.bmsCount ? ` + ${calcCtx.bmsCount} BMS` : ''}${calcCtx?.storageCabinetsCount ? ` + ${calcCtx.storageCabinetsCount} خزانة تخزين` : ''}`;
+    })();
+
     let summary: string;
     if (!isExplainMode && question.length >= 3 && !hasAnySolarDomainTerm) {
       summary =
@@ -874,16 +919,16 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
     } else if (!isExplainMode && usingCalcBaseline && calcCtx && intent.asksBattery && !intent.asksDeye && !intent.asksJinko) {
       summary =
         snappedBatteryKwh > 0
-          ? `بخصوص التخزين الليلي في منظومتك المقترحة: تم تخصيص ${calcCtx.hvModulesCount ?? calcCtx.batteryCount ?? Math.max(1, Math.ceil(snappedBatteryKwh / 5))} وحدة بطارية High Voltage بسعة إجمالية ${snappedBatteryKwh} kWh${calcCtx.bmsCount ? ` مع ${calcCtx.bmsCount} وحدة BMS` : ''}${calcCtx.storageCabinetsCount ? ` و${calcCtx.storageCabinetsCount} خزانة تخزين` : ''} لتغطية استهلاكك الليلي البالغ ${calcCtx.nightKwh ?? 0} kWh/يوم بكفاءة وأمان.`
-          : `وفق معطيات الحاسبة الحالية تم اختيار نظام متصل بالشبكة On-Grid (بدون بطاريات). إذا كنت ترغب بتغطية أحمال ليلية أو الحماية من انقطاع الكهرباء، ننصح بالتحويل إلى نظام هجين (Hybrid) مع بطاريات LiFePO4 بسعة تبدأ من 5–10 kWh.`;
+          ? `بخصوص التخزين الليلي في منظومتك المقترحة: تم تخصيص ${calcBatteryLabelAr} لتغطية استهلاكك الليلي البالغ ${calcCtx.nightKwh ?? 0} kWh/يوم بكفاءة وأمان.`
+          : `وفق معطيات الحاسبة الحالية تم اختيار نظام متصل بالشبكة On-Grid (بدون بطاريات). إذا كنت ترغب بتغطية أحمال ليلية أو الحماية من انقطاع الكهرباء، ننصح بالتحويل إلى نظام هجين (Hybrid) مع بطاريات LiFePO4 المناسبة للقدرة (LV أو HV).`;
     } else if (!isExplainMode && usingCalcBaseline && calcCtx && intent.asksDeye && !intent.asksBattery) {
       summary = `بخصوص الانفرتر المقترح في نتيجتك: تم ترشيح ${inverterRec} ليتوافق مع تغذية (${calcCtx.phase === '1p' ? 'فاز واحد 230V' : '3 فاز 380V'}) ومع ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W (${calcCtx.estimatedKw} kWp)، مع دعم المراقبة الذكية والتحول الفوري للنظام الهجين.`;
     } else if (!isExplainMode && usingCalcBaseline && calcCtx && (intent.asksJinko || /شتاء|غيم|غيوم|غبار|سطح|مساح/i.test(qNormFallback))) {
       summary = `بخصوص الألواح الشمسية في نتيجتك: تعتمد المنظومة على ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W N-Type بقدرة إجمالية ${calcCtx.estimatedKw} kWp (محسوبة على متوسط 5.2 ساعة شمس فعالة يومياً)، وتتميز ألواح N-Type بأداء مستقر في الحرارة العالية والأجواء الغائمة الجزئية.`;
     } else if (!isExplainMode && usingCalcBaseline && calcCtx && (intent.asksSavings || /توفير|فاتور|استهلاك/i.test(qNormFallback))) {
-      summary = `بخصوص التوفير في فاتورتك (${calcCtx.monthlyBillIls ? `${calcCtx.monthlyBillIls.toLocaleString()} ₪` : `${calcCtx.monthlyKwh} kWh/شهر`}): تُنتج المنظومة المقترحة (${calcCtx.estimatedKw} kWp) ما يقارب ${estDailyGen} kWh يومياً لتغطية نحو ${calcCtx.coveragePercent ?? 90}% من استهلاكك وتخفيض الفاتورة الشهرية بشكل ملموس.`;
+      summary = `بخصوص التوفير في فاتورتك (${calcCtx.monthlyBillIls ? `${calcCtx.monthlyBillIls.toLocaleString()} ₪` : `${calcCtx.monthlyKwh} kWh/شهر`}): تُنتج المنظومة المقترحة (${calcCtx.estimatedKw} kWp) ما يقارب ${estDailyGen} kWh يومياً لتغطية نحو ${calcCtx.coveragePercent ?? 90}% من استهلاكك (شامل التوسع +25%) وتخفيض الفاتورة الشهرية بالكامل.`;
     } else if (usingCalcBaseline && calcCtx) {
-      summary = `${calcPrefixAr}أوصينا بنظام ${targetConnectionAr} مكوّن من ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W (${calcCtx.estimatedKw} kWp) مع انفرتر ${inverterRec}${snappedBatteryKwh > 0 ? ` و${calcCtx.hvModulesCount ?? calcCtx.batteryCount ?? Math.max(1, Math.ceil(snappedBatteryKwh / 5))} بطارية High Voltage (${snappedBatteryKwh} kWh)${calcCtx.bmsCount ? ` + ${calcCtx.bmsCount} BMS` : ''}${calcCtx.storageCabinetsCount ? ` + ${calcCtx.storageCabinetsCount} خزانة تخزين` : ''}` : ''}${calcCtx.coveragePercent ? ` ليغطي نحو ${calcCtx.coveragePercent}% من احتياجك الشهري.` : '.'}`;
+      summary = `${calcPrefixAr}أوصينا بنظام ${targetConnectionAr} مكوّن من ${calcCtx.panelsCount} لوح Jinko Solar ${panelWatts}W (${calcCtx.estimatedKw} kWp) مع انفرتر ${inverterRec}${snappedBatteryKwh > 0 ? ` و${calcBatteryLabelAr}` : ''}${calcCtx.coveragePercent ? ` ليغطي نحو ${calcCtx.coveragePercent}% من احتياجك التصميمي.` : '.'}`;
     } else if (intent.targetKw) {
       summary = `لمشروع بقدرة ${estimatedKw} كيلوواط (${targetConnectionAr}) باستخدام ألواح جينكو ${panelWatts} واط وانفرترات Deye، يلزم كحد أدنى ${minPanelsExact} لوحاً (${pvKwExact} kWp)، ويُوصى هندسياً بتركيب ${recommendedPanelsOversized} لوحاً (${pvKwRecommended} kWp) بإنتاج متوقع ~${estDailyGen} kWh/يوم.`;
     } else if (intent.dailyKwh) {
@@ -931,8 +976,19 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
             `الإنتاج المتوقع للمنظومة: نحو ${estDailyGen} kWh/يوم (~${(estDailyGen * 30).toLocaleString()} kWh/شهر · ~${annualYieldKwh.toLocaleString()} kWh/سنة).`,
             'تُجهز المنظومة بحماية كاملة DC/AC وقواطع عزل ومانعات صواعق SPD ونظام تأريض هندسي معتمد.',
             'جدولة الأحمال الثقيلة (سخانات المياه، التكييف، المضخات) نهاراً خلال ذروة الشمس (10 صباحاً – 3:30 عصراً) يرفع الكفاءة ويقلل الضغط على البطاريات.',
+            'للحصول على دراسة هندسية تفصيلية ومعاينة ميدانية مجانية، يرجى التواصل مع فريق شركة الروافد للطاقة المتجددة.',
           ],
         },
+        ...(Array.isArray(req.kbArticles) && req.kbArticles.length > 0
+          ? [
+              {
+                title: '4. معلومات إضافية من قاعدة المعرفة الهندسية للروافد',
+                bullets: req.kbArticles
+                  .slice(0, 2)
+                  .map((a) => `${a.title}: ${a.content.slice(0, 280)}`),
+              },
+            ]
+          : []),
       ],
       matchedItems: ragMatch.items,
       quoteDraft: {
@@ -942,6 +998,8 @@ export function buildRagConsultation(req: EnergyConsultantRequest): RagEvaluatio
         panelModelLabel: `Jinko ${panelWatts}W N-Type`,
         estimatedBatteryKwh: snappedBatteryKwh,
         recommendedInverter: inverterRec,
+        annualSavingsIls: calcCtx?.annualSavingsIls,
+        paybackYears: calcCtx?.paybackYears,
         summaryItems: [
           `مركز الطاقة الذكي — نظام ${targetConnectionAr} بقدرة ~${estimatedKw} kW`,
           `الألواح: ${minPanelsExact} إلى ${recommendedPanelsOversized} × لوح Jinko ${panelWatts}W N-Type`,

@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  AiLogRecord,
   AiUsageLog,
   BatteryVoltageClass,
   EnergyBatteryModel,
@@ -23,12 +24,24 @@ import {
   EnergySettings,
   SmartSiteType,
   SmartSystemArchitecture,
+  SolarKnowledgeArticle,
+  SolarKnowledgeCategory,
 } from '../types';
 import {
   DEFAULT_ENERGY_SETTINGS,
   SITE_TYPE_META,
 } from '../services/energySettingsService';
-import { subscribeAiUsageLogs } from '../services/aiUsageLogService';
+import {
+  subscribeAiLogs,
+  subscribeAiUsageLogs,
+} from '../services/aiUsageLogService';
+import {
+  DEFAULT_SOLAR_KNOWLEDGE_ARTICLES,
+  deleteSolarKnowledgeArticle,
+  saveSolarKnowledgeArticle,
+  seedDefaultSolarKnowledgeBase,
+  subscribeSolarKnowledgeBase,
+} from '../services/solarKnowledgeBaseService';
 
 interface EnergySettingsPanelProps {
   energySettings: EnergySettings;
@@ -48,6 +61,12 @@ export const EnergySettingsPanel: React.FC<EnergySettingsPanelProps> = ({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [aiLogs, setAiLogs] = useState<AiUsageLog[]>([]);
+  const [providerLogs, setProviderLogs] = useState<AiLogRecord[]>([]);
+  const [kbArticles, setKbArticles] = useState<SolarKnowledgeArticle[]>([]);
+  const [seedingKb, setSeedingKb] = useState(false);
+  const [newKbCategory, setNewKbCategory] = useState<SolarKnowledgeCategory>('solar_article');
+  const [newKbTitle, setNewKbTitle] = useState('');
+  const [newKbContent, setNewKbContent] = useState('');
   const [aiLogsError, setAiLogsError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -57,11 +76,27 @@ export const EnergySettingsPanel: React.FC<EnergySettingsPanelProps> = ({
   useEffect(() => {
     if (activeSubTab !== 'ai_logs' || !canEdit) return;
     setAiLogsError(null);
-    const unsubscribe = subscribeAiUsageLogs(
+    const unsubUsage = subscribeAiUsageLogs(
       (logs) => setAiLogs(logs),
       (err) => setAiLogsError(err.message || 'تعذر تحميل سجلات استخدام الذكاء الاصطناعي.')
     );
-    return () => unsubscribe();
+    const unsubLogs = subscribeAiLogs(
+      (logs) => setProviderLogs(logs),
+      () => {
+        // Non-blocking fallback
+      }
+    );
+    const unsubKb = subscribeSolarKnowledgeBase(
+      (articles) => setKbArticles(articles),
+      () => {
+        // Non-blocking fallback
+      }
+    );
+    return () => {
+      unsubUsage();
+      unsubLogs();
+      unsubKb();
+    };
   }, [activeSubTab, canEdit]);
 
   const showMsg = (type: 'ok' | 'err', text: string) => {
@@ -1142,19 +1177,27 @@ export const EnergySettingsPanel: React.FC<EnergySettingsPanelProps> = ({
                 ) : (
                   aiLogs.map((log) => {
                     const statusBadge =
-                      log.status === 'success'
-                        ? { label: 'ناجح (Gemini)', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' }
-                        : log.status === 'fallback'
-                          ? { label: 'محرك المعرفة', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35' }
-                          : log.status === 'cooldown'
-                            ? { label: 'تهدئة Cooldown', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' }
-                            : log.status === 'rate_limited'
-                              ? { label: 'مرفوض (حد الطلبات)', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' }
-                              : log.status === 'domain_blocked'
-                                ? { label: 'مرفوض (النطاق)', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' }
-                                : log.status === 'validation_rejected'
-                                  ? { label: 'مرفوض (تحقق)', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' }
-                                  : { label: 'خطأ خدمة', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' };
+                      log.errorReason?.includes('[cache_hit]')
+                        ? { label: 'ذاكرة مؤقتة (Cache)', cls: 'bg-teal-500/15 text-teal-300 border-teal-500/35' }
+                        : log.status === 'success'
+                          ? {
+                              label:
+                                log.provider === 'openai-compatible-free' || log.errorReason?.includes('[groq]')
+                                  ? 'ناجح (Groq)'
+                                  : 'ناجح (Gemini)',
+                              cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+                            }
+                          : log.status === 'fallback'
+                            ? { label: 'محرك المعرفة', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35' }
+                            : log.status === 'cooldown'
+                              ? { label: 'تهدئة Cooldown', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' }
+                              : log.status === 'rate_limited'
+                                ? { label: 'مرفوض (حد الطلبات)', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' }
+                                : log.status === 'domain_blocked'
+                                  ? { label: 'مرفوض (النطاق)', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' }
+                                  : log.status === 'validation_rejected'
+                                    ? { label: 'مرفوض (تحقق)', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' }
+                                    : { label: 'خطأ خدمة', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/35' };
 
                     return (
                       <tr key={log.id} className="hover:bg-slate-900/50">
@@ -1198,6 +1241,206 @@ export const EnergySettingsPanel: React.FC<EnergySettingsPanelProps> = ({
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Structured Fallback & Provider Logs (ai_logs) */}
+          <div className="pt-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+              <div>
+                <h4 className="font-black text-emerald-300">
+                  سجل التحويل التلقائي والسرعة (ai_logs: Gemini → Groq → Local KB)
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  توثيق المزود المستخدم، زمن الاستجابة (ms)، وحالة الذاكرة المؤقتة (24 ساعة) بدون كشف أي أخطاء للعميل.
+                </p>
+              </div>
+              <div className="text-[11px] font-mono text-slate-300">
+                السجلات: <strong className="text-white">{providerLogs.length}</strong>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/70">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-900/90 text-slate-300 border-b border-slate-800">
+                  <tr>
+                    <th className="py-2 px-3 font-bold">الوقت</th>
+                    <th className="py-2 px-3 font-bold">المستخدم</th>
+                    <th className="py-2 px-3 font-bold">المزود</th>
+                    <th className="py-2 px-3 font-bold">الحالة</th>
+                    <th className="py-2 px-3 font-bold text-center">زمن الرد</th>
+                    <th className="py-2 px-3 font-bold">التحويل / الملاحظة</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80">
+                  {providerLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-4 text-center text-slate-400">
+                        لا توجد سجلات في ai_logs بعد.
+                      </td>
+                    </tr>
+                  ) : (
+                    providerLogs.map((pl) => (
+                      <tr key={pl.id} className="hover:bg-slate-900/50">
+                        <td className="py-2 px-3 font-mono text-[11px] text-slate-300 whitespace-nowrap" dir="ltr">
+                          {new Date(pl.timestampIso).toLocaleString('en-GB', {
+                            month: '2-digit',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-slate-200 max-w-[150px] truncate" dir="ltr">
+                          {pl.userId}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-amber-300 font-bold">
+                          {pl.provider}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-emerald-300">
+                          {pl.status}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-center text-slate-200" dir="ltr">
+                          {pl.responseTime} ms
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[10px] text-slate-400 max-w-[220px] truncate" dir="ltr">
+                          {pl.error || '-'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Local Solar Knowledge Base Manager (solar_knowledge_base) */}
+          <div className="pt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+              <div>
+                <h4 className="font-black text-sky-300">
+                  قاعدة المعرفة المحلية في Firebase (solar_knowledge_base)
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  مقالات الطاقة الشمسية ومواصفات Deye وJinko وبطاريات High Voltage والأسئلة الشائعة المستخدمة عند التحويل المحلي.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={seedingKb}
+                onClick={async () => {
+                  setSeedingKb(true);
+                  try {
+                    const seeded = await seedDefaultSolarKnowledgeBase();
+                    showMsg('ok', `تم نشر ${seeded} مقالاً معرفياً في قاعدة بيانات solar_knowledge_base.`);
+                  } catch (e: any) {
+                    showMsg('err', e?.message || 'تعذر مزامنة قاعدة المعرفة.');
+                  } finally {
+                    setSeedingKb(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold transition"
+              >
+                {seedingKb
+                  ? 'جاري المزامنة...'
+                  : `تهيئة المقالات الافتراضية (${DEFAULT_SOLAR_KNOWLEDGE_ARTICLES.length})`}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-2 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+              <select
+                value={newKbCategory}
+                onChange={(e) => setNewKbCategory(e.target.value as SolarKnowledgeCategory)}
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              >
+                <option value="solar_article">مقال طاقة شمسية</option>
+                <option value="deye">معلومات Deye</option>
+                <option value="jinko">معلومات Jinko</option>
+                <option value="hv_battery">بطاريات High Voltage</option>
+                <option value="faq">الأسئلة الشائعة</option>
+              </select>
+              <input
+                type="text"
+                value={newKbTitle}
+                onChange={(e) => setNewKbTitle(e.target.value)}
+                placeholder="عنوان المقال أو السؤال..."
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              />
+              <input
+                type="text"
+                value={newKbContent}
+                onChange={(e) => setNewKbContent(e.target.value)}
+                placeholder="المحتوى الهندسي المبسط..."
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (newKbTitle.trim().length < 3 || newKbContent.trim().length < 10) {
+                    showMsg('err', 'يرجى كتابة عنوان ومحتوى واضح للمقال.');
+                    return;
+                  }
+                  const id = `kb-${Date.now()}`;
+                  try {
+                    await saveSolarKnowledgeArticle(
+                      {
+                        id,
+                        category: newKbCategory,
+                        title: newKbTitle.trim(),
+                        content: newKbContent.trim(),
+                        keywords: newKbTitle.trim().split(/\s+/).slice(0, 8),
+                        isPublished: true,
+                        sortOrder: (kbArticles.length + 1) * 10,
+                      },
+                      true
+                    );
+                    setNewKbTitle('');
+                    setNewKbContent('');
+                    showMsg('ok', 'تمت إضافة المقال إلى قاعدة المعرفة بنجاح.');
+                  } catch (e: any) {
+                    showMsg('err', e?.message || 'تعذر حفظ المقال في قاعدة المعرفة.');
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة مقال</span>
+              </button>
+            </div>
+
+            {kbArticles.length > 0 && (
+              <div className="space-y-1.5 max-h-[240px] overflow-y-auto">
+                {kbArticles.map((art) => (
+                  <div
+                    key={art.id}
+                    className="flex items-start justify-between gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-sky-300">
+                          {art.category}
+                        </span>
+                        <span className="font-bold text-white">{art.title}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">{art.content}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await deleteSolarKnowledgeArticle(art.id);
+                        } catch (e: any) {
+                          showMsg('err', e?.message || 'تعذر حذف المقال.');
+                        }
+                      }}
+                      className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 shrink-0"
+                      title="حذف المقال"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
