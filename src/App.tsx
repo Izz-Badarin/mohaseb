@@ -11,6 +11,7 @@ import {
   initialDailyGoals,
   MATAHT_ALSHAMS_SUPPLIER,
   MATAHT_ALSHAMS_PRODUCTS,
+  READY_PRICED_SOLAR_SYSTEMS,
 } from './mockData';
 import {
   Project,
@@ -107,6 +108,7 @@ import {
   ErpCollectionName,
   seedInitialWorkspaceDataIfNeeded,
   seedMissingMatahtAlshamsCatalog,
+  seedMissingSolarSystemsCatalog,
   subscribeErpCollection,
   syncErpCollectionDiff,
 } from './services/firestoreErp';
@@ -248,6 +250,67 @@ function mergeAuditLogLists(primary: AuditLogRecord[], secondary: AuditLogRecord
   return Array.from(byId.values())
     .sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
     .slice(0, 1000);
+}
+
+const LEGACY_NON_MATAHT_SUPPLIER_IDS = new Set([
+  'sup-jinko-agent',
+  'sup-fast-cash',
+  'sup-wind-horizons',
+  'sup-deye-main',
+  'sup-breakers-ind',
+  'sup-panels-board',
+  'sup-steel-hebron',
+]);
+
+const LEGACY_NON_MATAHT_SUPPLIER_NAMES = new Set([
+  'وكيل jinko المعتمد - الخليل',
+  'مستودع الطاقة السريع (نقدي)',
+  'شركة الآفاق للحلول الريحية',
+  'المستودع الرئيسي - deye',
+  'شركة القواطع الصناعية',
+  'مورد اللوحات الكهربائية',
+  'مشغل الحديد والهياكل - الخليل',
+]);
+
+function isLegacyNonMatahtSupplier(id?: string, name?: string, companyName?: string): boolean {
+  if (id && LEGACY_NON_MATAHT_SUPPLIER_IDS.has(id.trim())) return true;
+  const n = (name || '').trim().toLowerCase();
+  const cn = (companyName || '').trim().toLowerCase();
+  return Boolean((n && LEGACY_NON_MATAHT_SUPPLIER_NAMES.has(n)) || (cn && LEGACY_NON_MATAHT_SUPPLIER_NAMES.has(cn)));
+}
+
+function mergeReadySolarSystems(items: SolarSystemPackage[]): SolarSystemPackage[] {
+  const filtered = items.filter((s) => s.id !== 'sys-1');
+  const existingIds = new Set(filtered.map((s) => s.id));
+  const missing = READY_PRICED_SOLAR_SYSTEMS.filter((s) => !existingIds.has(s.id));
+  return [...filtered, ...missing].sort((a, b) => (a.capacityKW || 0) - (b.capacityKW || 0));
+}
+
+function mergeMatahtContractCatalog(items: ContractEquipmentItem[]): ContractEquipmentItem[] {
+  const defaultById = new Map(DEFAULT_CONTRACT_CATALOG.map((d) => [d.id, d]));
+  const customOrMataht = items
+    .map((item) => {
+      const hasMataht = (item.suppliers || []).some(
+        (sup) => !isLegacyNonMatahtSupplier(sup.supplierId, sup.name)
+      );
+      if (hasMataht) {
+        return {
+          ...item,
+          suppliers: (item.suppliers || []).filter(
+            (sup) => !isLegacyNonMatahtSupplier(sup.supplierId, sup.name)
+          ),
+        };
+      }
+      if (defaultById.has(item.id)) {
+        return defaultById.get(item.id)!;
+      }
+      return null;
+    })
+    .filter((x): x is ContractEquipmentItem => x !== null);
+
+  const existingIds = new Set(customOrMataht.map((x) => x.id));
+  const missingDefaults = DEFAULT_CONTRACT_CATALOG.filter((d) => !existingIds.has(d.id));
+  return [...customOrMataht, ...missingDefaults];
 }
 
 function findMatchingSupplier(list: Supplier[], supplierId?: string, supplierName?: string): Supplier | undefined {
@@ -702,24 +765,31 @@ function AppContent() {
       bindCollection<Product>(ERP_COLLECTIONS.products, productsRef, setProducts, {
         keepDefaultsIfEmpty: true,
         transform: (items) => {
-          if (canManageSuppliers && !mtsLocalFallbackActiveRef.current) return items;
-          const existingIds = new Set(items.map((p) => p.id));
+          const onlyMatahtAndCustom = items.filter(
+            (p) => !isLegacyNonMatahtSupplier(p.supplierId, p.supplierName)
+          );
+          const existingIds = new Set(onlyMatahtAndCustom.map((p) => p.id));
           const missing = MATAHT_ALSHAMS_PRODUCTS.filter((p) => !existingIds.has(p.id));
-          return missing.length > 0 ? [...items, ...missing] : items;
+          if (canManageSuppliers && !mtsLocalFallbackActiveRef.current && missing.length === 0) {
+            return onlyMatahtAndCustom;
+          }
+          return missing.length > 0 ? [...onlyMatahtAndCustom, ...missing] : onlyMatahtAndCustom;
         },
       }),
       bindCollection<Client>(ERP_COLLECTIONS.clients, clientsRef, setClients),
       bindCollection<Supplier>(ERP_COLLECTIONS.suppliers, suppliersRef, setSuppliers, {
         keepDefaultsIfEmpty: true,
         transform: (items) => {
-          if (canManageSuppliers && !mtsLocalFallbackActiveRef.current) return items;
-          const hasMtsSup = items.some(
+          const clean = items.filter(
+            (s) => !isLegacyNonMatahtSupplier(s.id, s.name, s.companyName)
+          );
+          const hasMtsSup = clean.some(
             (s) =>
               s.id === MATAHT_ALSHAMS_SUPPLIER.id ||
               s.name.trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim() ||
               (s.companyName || '').trim() === MATAHT_ALSHAMS_SUPPLIER.name.trim()
           );
-          return hasMtsSup ? items : [MATAHT_ALSHAMS_SUPPLIER, ...items];
+          return hasMtsSup ? clean : [MATAHT_ALSHAMS_SUPPLIER, ...clean];
         },
       }),
       bindCollection<Invoice>(ERP_COLLECTIONS.invoices, invoicesRef, setInvoices),
@@ -732,7 +802,10 @@ function AppContent() {
         ERP_COLLECTIONS.solarSystems,
         solarSystemsRef,
         setSolarSystems,
-        { keepDefaultsIfEmpty: true }
+        {
+          keepDefaultsIfEmpty: true,
+          transform: (items) => mergeReadySolarSystems(items),
+        }
       ),
       bindCollection<Currency>(ERP_COLLECTIONS.currencies, currenciesRef, setCurrencies, {
         keepDefaultsIfEmpty: true,
@@ -755,7 +828,10 @@ function AppContent() {
         ERP_COLLECTIONS.contractCatalog,
         contractCatalogRef,
         setContractCatalog,
-        { keepDefaultsIfEmpty: true }
+        {
+          keepDefaultsIfEmpty: true,
+          transform: (items) => mergeMatahtContractCatalog(items),
+        }
       ),
       bindCollection<SavedContract>(
         ERP_COLLECTIONS.savedContracts,
@@ -921,6 +997,31 @@ function AppContent() {
     void runMatahtAlshamsCatalogSync(false);
   }, [authReady, isAuthorizedTeamMember, canManageSuppliers, profile?.email, runMatahtAlshamsCatalogSync]);
 
+  const solarSystemsSyncedRef = useRef(false);
+  const runReadySolarSystemsSync = useCallback(async () => {
+    if (!profile?.email) return { addedCount: 0, removedLegacyCount: 0 };
+    const res = await seedMissingSolarSystemsCatalog({
+      actorEmail: profile.email,
+      systems: READY_PRICED_SOLAR_SYSTEMS,
+      removeLegacyIds: canDeleteRecords ? ['sys-1'] : [],
+    });
+    if (res.error) {
+      setSolarSystems((prev) => {
+        const next = mergeReadySolarSystems(prev);
+        solarSystemsRef.current = next;
+        return next;
+      });
+    }
+    return res;
+  }, [profile?.email, canDeleteRecords]);
+
+  useEffect(() => {
+    if (!authReady || !isAuthorizedTeamMember || !canEditRecords || !profile?.email) return;
+    if (solarSystemsSyncedRef.current) return;
+    solarSystemsSyncedRef.current = true;
+    void runReadySolarSystemsSync();
+  }, [authReady, isAuthorizedTeamMember, canEditRecords, profile?.email, runReadySolarSystemsSync]);
+
   // Subscribe & seed EnergySettings (fallback smoothly to localStorage if rules aren't deployed yet)
   const seededEnergyRef = useRef(false);
   useEffect(() => {
@@ -1018,22 +1119,31 @@ function AppContent() {
   ) => commitSynced(ERP_COLLECTIONS.wizardTemplates, wizardTemplatesRef, setWizardTemplates, u);
 
   const suppliersDirectory = useMemo<ContractSupplierDirectoryItem[]>(() => {
-    const base =
+    const rawBase =
       Array.isArray(settings.suppliersDirectory) && settings.suppliersDirectory.length > 0
         ? settings.suppliersDirectory
         : DEFAULT_CONTRACT_SUPPLIERS;
+    const base = rawBase.filter(
+      (d) => !isLegacyNonMatahtSupplier(d.id, d.name, d.companyName)
+    );
     const byId = new Map(base.map((d) => [d.id, d]));
-    suppliers.forEach((sup) => {
-      byId.set(sup.id, {
-        id: sup.id,
-        name: sup.name,
-        companyName: sup.companyName || sup.name,
-        contactPerson: sup.contactPerson,
-        phone: sup.phone,
-        term: sup.paymentTerm || 'credit',
-        days: sup.paymentDays ?? 30,
+    const mtsDir = DEFAULT_CONTRACT_SUPPLIERS[0];
+    if (mtsDir && !byId.has(mtsDir.id)) {
+      byId.set(mtsDir.id, mtsDir);
+    }
+    suppliers
+      .filter((sup) => !isLegacyNonMatahtSupplier(sup.id, sup.name, sup.companyName))
+      .forEach((sup) => {
+        byId.set(sup.id, {
+          id: sup.id,
+          name: sup.name,
+          companyName: sup.companyName || sup.name,
+          contactPerson: sup.contactPerson,
+          phone: sup.phone,
+          term: sup.paymentTerm || 'credit',
+          days: sup.paymentDays ?? 30,
+        });
       });
-    });
     return Array.from(byId.values());
   }, [settings.suppliersDirectory, suppliers]);
 
@@ -1796,6 +1906,9 @@ function AppContent() {
     updateProducts(migrated);
     if (canManageSuppliers) {
       void runMatahtAlshamsCatalogSync(true);
+    }
+    if (canEditRecords) {
+      void runReadySolarSystemsSync();
     }
     return missing.length;
   };

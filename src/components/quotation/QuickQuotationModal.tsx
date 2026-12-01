@@ -14,6 +14,7 @@ import {
   computePricingFromBreakdown,
   DEFAULT_QUOTATION_NOTES,
 } from '../../services/quotationWorkflow';
+import { MATAHT_ALSHAMS_PRODUCTS } from '../../mockData';
 
 interface QuickQuotationModalProps {
   open: boolean;
@@ -27,11 +28,25 @@ interface QuickQuotationModalProps {
   onSaveFastQuotation: (quote: SavedQuotation, openInEditorAfterSave?: boolean) => void;
 }
 
+const BMS_SELL_PRICE_ILS = 3360; // BMS High Voltage Control Box (ما تحت الشمس)
+const CABINET_SELL_PRICE_ILS = 7200; // LVTOPSUN Cabinet LVTS-512314-G4 16kWh (ما تحت الشمس)
+
+const isMatahtProduct = (p: Product): boolean =>
+  p.supplierId === 'sup-mataht-alshams' ||
+  (p.supplierName || '').includes('تحت الشمس') ||
+  p.id.startsWith('mts-');
+
 const READY_CAPACITY_PRESETS = [
-  { kw: 5, label: 'نظام 5kW', panels: 8, panelW: 620, inverter: 'Deye 5kW Hybrid', batteries: 1, bms: 1, cabinet: 0, materials: 9500, steel: 2000, breakers: 1200, profit: 3300 },
-  { kw: 10, label: 'نظام 10kW', panels: 16, panelW: 620, inverter: 'Deye 10kW Hybrid', batteries: 2, bms: 1, cabinet: 1, materials: 17500, steel: 3800, breakers: 2200, profit: 5500 },
-  { kw: 15, label: 'نظام 15kW', panels: 24, panelW: 620, inverter: 'Deye 15kW Hybrid', batteries: 3, bms: 1, cabinet: 1, materials: 25500, steel: 5200, breakers: 3000, profit: 7800 },
-  { kw: 20, label: 'نظام 20kW', panels: 32, panelW: 620, inverter: 'Deye 20kW Hybrid', batteries: 4, bms: 1, cabinet: 1, materials: 34000, steel: 6800, breakers: 4000, profit: 10200 },
+  { kw: 6, label: 'نظام 6kW', panels: 10, panelW: 620, panelPrice: 385, inverter: 'SUN-5K-OG01LP1-EU-AM2 (5kW / 1 فاز)', inverterPrice: 1265, phase: '1-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'Deye SE-F5 PLUS (5kWh)', batteries: 1, batteryPrice: 3480, bms: 0, cabinet: 0, steel: 1600, breakers: 1005, profit: 2000, total: 13200 },
+  { kw: 8, label: 'نظام 8kW', panels: 13, panelW: 620, panelPrice: 385, inverter: 'SUN-8KSG05LP1-EU-SM2 (8kW / 1 فاز)', inverterPrice: 4140, phase: '1-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'Deye SE-F5 PLUS + Pack (10kWh)', batteries: 2, batteryPrice: 3120, bms: 0, cabinet: 0, steel: 2100, breakers: 1215, profit: 2800, total: 21500 },
+  { kw: 10, label: 'نظام 10kW', panels: 16, panelW: 620, panelPrice: 385, inverter: 'SUN-10KSG02LP1-EU-AM3 (10kW / 1 فاز)', inverterPrice: 6900, phase: '1-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'LVTOPSUN LVTS-512314-G4 (16kWh)', batteries: 0, batteryPrice: 2760, bms: 0, cabinet: 1, steel: 2500, breakers: 1440, profit: 2800, total: 27000 },
+  { kw: 16, label: 'نظام 16kW', panels: 26, panelW: 620, panelPrice: 385, inverter: 'SUN-16K-SG01LP1-EU (16kW / 1 فاز)', inverterPrice: 9200, phase: '1-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'LVTOPSUN 16kWh + SE-F5 Pack (21kWh)', batteries: 1, batteryPrice: 2760, bms: 0, cabinet: 1, steel: 3200, breakers: 1630, profit: 3500, total: 37500 },
+  { kw: 20, label: 'نظام 20kW', panels: 32, panelW: 620, panelPrice: 385, inverter: 'SUN-20K-SG05LP3-EU-SM2 (20kW / 3 فاز)', inverterPrice: 10350, phase: '3-Phase' as const, batteryType: 'Low Voltage' as const, batteryModel: 'Deye LV 4×5kWh (20kWh)', batteries: 4, batteryPrice: 2940, bms: 0, cabinet: 0, steel: 4000, breakers: 2070, profit: 4500, total: 45000 },
+  { kw: 25, label: 'نظام 25kW', panels: 40, panelW: 620, panelPrice: 385, inverter: 'SUN-25K-SG01HP3-EU-AM2 HV (3 فاز)', inverterPrice: 9200, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (25kWh)', batteries: 5, batteryPrice: 3360, bms: 1, cabinet: 0, steel: 4800, breakers: 2440, profit: 5500, total: 57500 },
+  { kw: 30, label: 'نظام 30kW', panels: 48, panelW: 620, panelPrice: 385, inverter: 'SUN-30K-SG02HP3-EU-AM3 HV (3 فاز)', inverterPrice: 12650, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (30kWh)', batteries: 6, batteryPrice: 3360, bms: 1, cabinet: 0, steel: 5600, breakers: 2750, profit: 6500, total: 69500 },
+  { kw: 40, label: 'نظام 40kW', panels: 65, panelW: 620, panelPrice: 385, inverter: 'SUN-50KSG01HP3-EU-BM4 HV (3 فاز)', inverterPrice: 17250, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (40kWh)', batteries: 8, batteryPrice: 3360, bms: 1, cabinet: 0, steel: 7000, breakers: 3485, profit: 7500, total: 90500 },
+  { kw: 50, label: 'نظام 50kW', panels: 80, panelW: 620, panelPrice: 385, inverter: 'SUN-50KSG01HP3-EU-BM4 HV (3 فاز)', inverterPrice: 17250, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (50kWh)', batteries: 10, batteryPrice: 3360, bms: 1, cabinet: 0, steel: 8400, breakers: 4090, profit: 9500, total: 107000 },
+  { kw: 60, label: 'نظام 60kW', panels: 96, panelW: 620, panelPrice: 385, inverter: '2× SUN-30K-SG02HP3-EU-AM3 HV (3 فاز)', inverterPrice: 25300, phase: '3-Phase' as const, batteryType: 'High Voltage' as const, batteryModel: 'Deye BOS-G Pro (60kWh)', batteries: 12, batteryPrice: 3360, bms: 2, cabinet: 0, steel: 9800, breakers: 4900, profit: 11000, total: 135000 },
 ];
 
 export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
@@ -56,42 +71,56 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
   const [readySystemName, setReadySystemName] = useState('نظام 10kW');
 
   const [systemType, setSystemType] = useState<'On-Grid' | 'Hybrid' | 'Off-Grid'>('Hybrid');
-  const [phaseType, setPhaseType] = useState<'1-Phase' | '3-Phase'>('3-Phase');
+  const [phaseType, setPhaseType] = useState<'1-Phase' | '3-Phase'>('1-Phase');
 
   const [panelBrand, setPanelBrand] = useState('Jinko');
   const [panelPower, setPanelPower] = useState(620);
   const [panelQty, setPanelQty] = useState(16);
-  const [panelUnitPrice, setPanelUnitPrice] = useState(420);
+  const [panelUnitPrice, setPanelUnitPrice] = useState(385);
 
   const [inverterBrand, setInverterBrand] = useState('Deye');
-  const [inverterModel, setInverterModel] = useState('10kW Hybrid');
+  const [inverterModel, setInverterModel] = useState('SUN-10KSG02LP1-EU-AM3 (10kW / 1 فاز)');
   const [inverterKw, setInverterKw] = useState(10);
-  const [inverterUnitPrice, setInverterUnitPrice] = useState(6000);
+  const [inverterUnitPrice, setInverterUnitPrice] = useState(6900);
 
-  const [batteryType, setBatteryType] = useState<'High Voltage' | 'Low Voltage' | 'None'>('High Voltage');
-  const [batteryModel, setBatteryModel] = useState('HV 5kWh');
-  const [batteryQty, setBatteryQty] = useState(2);
+  const [batteryType, setBatteryType] = useState<'High Voltage' | 'Low Voltage' | 'None'>('Low Voltage');
+  const [batteryModel, setBatteryModel] = useState('LVTOPSUN LVTS-512314-G4 (16kWh)');
+  const [batteryQty, setBatteryQty] = useState(0);
   const [batteryCapacityKwh, setBatteryCapacityKwh] = useState(5);
-  const [batteryUnitPrice, setBatteryUnitPrice] = useState(4800);
+  const [batteryUnitPrice, setBatteryUnitPrice] = useState(2760);
 
-  const [bmsQty, setBmsQty] = useState(1);
+  const [bmsQty, setBmsQty] = useState(0);
   const [cabinetQty, setCabinetQty] = useState(1);
 
-  const [steelCost, setSteelCost] = useState(3800);
-  const [breakersCost, setBreakersCost] = useState(2200);
+  const [steelCost, setSteelCost] = useState(2500);
+  const [breakersCost, setBreakersCost] = useState(1440);
   const [extraCosts, setExtraCosts] = useState(0);
-  const [profit, setProfit] = useState(5500);
+  const [profit, setProfit] = useState(2800);
 
-  const panelProducts = useMemo(() => products.filter((p) => p.category === 'panels'), [products]);
-  const inverterProducts = useMemo(() => products.filter((p) => p.category === 'inverters'), [products]);
-  const batteryProducts = useMemo(() => products.filter((p) => p.category === 'batteries'), [products]);
+  const matahtSourceProducts = useMemo(() => {
+    const filtered = products.filter(isMatahtProduct);
+    return filtered.length > 0 ? filtered : MATAHT_ALSHAMS_PRODUCTS;
+  }, [products]);
+
+  const panelProducts = useMemo(
+    () => matahtSourceProducts.filter((p) => p.category === 'panels'),
+    [matahtSourceProducts]
+  );
+  const inverterProducts = useMemo(
+    () => matahtSourceProducts.filter((p) => p.category === 'inverters'),
+    [matahtSourceProducts]
+  );
+  const batteryProducts = useMemo(
+    () => matahtSourceProducts.filter((p) => p.category === 'batteries'),
+    [matahtSourceProducts]
+  );
 
   const materialsCost = useMemo(() => {
     const panelsTotal = Math.max(0, panelQty) * Math.max(0, panelUnitPrice);
     const invTotal = Math.max(0, inverterUnitPrice);
     const batTotal = batteryType === 'None' ? 0 : Math.max(0, batteryQty) * Math.max(0, batteryUnitPrice);
-    const bmsTotal = Math.max(0, bmsQty) * 1400;
-    const cabTotal = Math.max(0, cabinetQty) * 1800;
+    const bmsTotal = Math.max(0, bmsQty) * BMS_SELL_PRICE_ILS;
+    const cabTotal = Math.max(0, cabinetQty) * CABINET_SELL_PRICE_ILS;
     return Math.round(panelsTotal + invTotal + batTotal + bmsTotal + cabTotal);
   }, [panelQty, panelUnitPrice, inverterUnitPrice, batteryType, batteryQty, batteryUnitPrice, bmsQty, cabinetQty]);
 
@@ -114,19 +143,20 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
     setReadySystemId('');
     setReadySystemName(preset.label);
     setSystemType('Hybrid');
-    setPhaseType(preset.kw >= 10 ? '3-Phase' : '1-Phase');
+    setPhaseType(preset.phase);
     setPanelBrand('Jinko');
     setPanelPower(preset.panelW);
     setPanelQty(preset.panels);
-    setPanelUnitPrice(420);
+    setPanelUnitPrice(preset.panelPrice);
     setInverterBrand('Deye');
     setInverterModel(preset.inverter);
     setInverterKw(preset.kw);
-    setInverterUnitPrice(preset.kw * 550);
-    setBatteryType('High Voltage');
+    setInverterUnitPrice(preset.inverterPrice);
+    setBatteryType(preset.batteryType);
+    setBatteryModel(preset.batteryModel);
     setBatteryQty(preset.batteries);
     setBatteryCapacityKwh(5);
-    setBatteryUnitPrice(4800);
+    setBatteryUnitPrice(preset.batteryPrice);
     setBmsQty(preset.bms);
     setCabinetQty(preset.cabinet);
     setSteelCost(preset.steel);
@@ -136,27 +166,39 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
   };
 
   const applyCatalogSystem = (sys: SolarSystemPackage) => {
+    const matchedPreset = READY_CAPACITY_PRESETS.find((p) => p.kw === sys.capacityKW);
+    if (matchedPreset) {
+      applyPreset(matchedPreset);
+      setReadySystemId(sys.id);
+      setReadySystemName(sys.name);
+      return;
+    }
     setSystemMode('ready');
     setReadySystemId(sys.id);
     setReadySystemName(sys.name);
     setInverterKw(sys.capacityKW);
-    setInverterModel(`${sys.capacityKW}kW`);
-    setPhaseType(sys.capacityKW >= 10 ? '3-Phase' : '1-Phase');
+    setInverterModel(`Deye ${sys.capacityKW}kW (ما تحت الشمس)`);
+    setPhaseType(sys.capacityKW >= 20 ? '3-Phase' : '1-Phase');
     const estPanels = Math.max(2, Math.round((sys.capacityKW * 1000) / 620));
     setPanelQty(estPanels);
     setPanelPower(620);
+    setPanelBrand('Jinko');
+    setPanelUnitPrice(385);
     const total = Number(sys.price) || sys.capacityKW * 2400;
-    const estSteel = Math.round(total * 0.14);
-    const estBreakers = Math.round(total * 0.08);
-    const estProfit = Math.round(total * 0.22);
+    const estSteel = Math.round(total * 0.11);
+    const estBreakers = Math.round(total * 0.06);
+    const estProfit = Math.round(total * 0.11);
     const estMat = Math.max(0, total - estSteel - estBreakers - estProfit);
     setSteelCost(estSteel);
     setBreakersCost(estBreakers);
     setProfit(estProfit);
-    setPanelUnitPrice(Math.round((estMat * 0.4) / Math.max(1, estPanels)));
-    setInverterUnitPrice(Math.round(estMat * 0.25));
+    setBmsQty(sys.capacityKW >= 25 ? 1 : 0);
+    setCabinetQty(0);
+    const panelsMat = estPanels * 385;
+    const remMat = Math.max(0, estMat - panelsMat - (sys.capacityKW >= 25 ? BMS_SELL_PRICE_ILS : 0));
+    setInverterUnitPrice(Math.round(remMat * 0.4));
     setBatteryQty(2);
-    setBatteryUnitPrice(Math.round((estMat * 0.35) / 2));
+    setBatteryUnitPrice(Math.round((remMat * 0.6) / 2));
   };
 
   const handleSubmit = (openInEditorAfterSave = false) => {
@@ -186,8 +228,8 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
         capacityPerBattery: Math.max(0, Number(batteryCapacityKwh) || 5),
         unitPrice: Math.max(0, Number(batteryUnitPrice) || 0),
       },
-      bms: { quantity: Math.max(0, Number(bmsQty) || 0), unitPrice: 1400 },
-      storageCabinet: { quantity: Math.max(0, Number(cabinetQty) || 0), unitPrice: 1800 },
+      bms: { quantity: Math.max(0, Number(bmsQty) || 0), unitPrice: BMS_SELL_PRICE_ILS },
+      storageCabinet: { quantity: Math.max(0, Number(cabinetQty) || 0), unitPrice: CABINET_SELL_PRICE_ILS },
     };
 
     const items = buildItemsFromSystemAndPricing(spec, pricing);
@@ -381,7 +423,7 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
 
             {systemMode === 'ready' ? (
               <div className="space-y-3">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   {READY_CAPACITY_PRESETS.map((preset) => {
                     const active = readySystemName === preset.label && !readySystemId;
                     return (
@@ -396,7 +438,10 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
                         }`}
                       >
                         <div className="font-mono font-black text-sm">{preset.kw}kW</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">{preset.panels} لوح</div>
+                        <div className="text-[10px] text-emerald-400 font-mono font-bold mt-0.5">
+                          {formatMoney(preset.total)}
+                        </div>
+                        <div className="text-[10px] text-slate-400">{preset.panels} لوح</div>
                       </button>
                     );
                   })}
@@ -426,6 +471,10 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
                   </div>
                 )}
 
+                <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-1.5 text-[11px] font-bold text-amber-300">
+                  توريد المعدات حصرياً من شركة: ما تحت الشمس (التلاحمة)
+                </div>
+
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 flex flex-wrap gap-3 text-[11px] text-slate-300">
                   <span>
                     <Layers className="w-3.5 h-3.5 inline text-amber-400 ml-1" />
@@ -436,7 +485,15 @@ export const QuickQuotationModal: React.FC<QuickQuotationModalProps> = ({
                     {inverterBrand} {inverterModel}
                   </span>
                   <span>
-                    {batteryType === 'None' ? 'بدون بطاريات' : `${batteryQty} بطارية · ${bmsQty} BMS`}
+                    {batteryType === 'None'
+                      ? 'بدون بطاريات'
+                      : [
+                          batteryQty > 0 ? `${batteryQty} بطارية` : '',
+                          cabinetQty > 0 ? `${cabinetQty} خزانة 16kWh` : '',
+                          bmsQty > 0 ? `${bmsQty} BMS HV` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || batteryModel}
                   </span>
                 </div>
               </div>

@@ -898,6 +898,60 @@ export async function seedMissingMatahtAlshamsCatalog(params: {
   return { supplierAdded, productsAdded };
 }
 
+export async function seedMissingSolarSystemsCatalog(params: {
+  actorEmail: string;
+  systems: SolarSystemPackage[];
+  removeLegacyIds?: string[];
+}): Promise<{ addedCount: number; removedLegacyCount: number; error?: string }> {
+  let addedCount = 0;
+  let removedLegacyCount = 0;
+
+  try {
+    const snap = await getDocs(
+      query(collection(db, ERP_COLLECTIONS.solarSystems), where('workspaceId', '==', WORKSPACE_ID))
+    );
+
+    const existingIds = new Set<string>();
+    snap.docs.forEach((d) => existingIds.add(d.id));
+
+    const missingSystems = params.systems.filter((s) => !existingIds.has(normalizeDocId(s.id)));
+    const legacyToRemove = (params.removeLegacyIds || []).filter((id) =>
+      existingIds.has(normalizeDocId(id))
+    );
+
+    if (missingSystems.length === 0 && legacyToRemove.length === 0) {
+      return { addedCount: 0, removedLegacyCount: 0 };
+    }
+
+    const batch = writeBatch(db);
+    for (const sys of missingSystems) {
+      const { docId, payload } = serializeErpDocForFirestore(
+        ERP_COLLECTIONS.solarSystems,
+        sys.id,
+        sys as unknown as Record<string, unknown>,
+        params.actorEmail
+      );
+      batch.set(doc(db, ERP_COLLECTIONS.solarSystems, docId), payload);
+      addedCount += 1;
+    }
+
+    for (const legId of legacyToRemove) {
+      const docId = normalizeDocId(legId);
+      batch.delete(doc(db, ERP_COLLECTIONS.solarSystems, docId));
+      createdAtRegistry.delete(regKey(ERP_COLLECTIONS.solarSystems, docId));
+      removedLegacyCount += 1;
+    }
+
+    await batch.commit();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('Ready solar systems sync notice:', err);
+    return { addedCount: 0, removedLegacyCount: 0, error: msg };
+  }
+
+  return { addedCount, removedLegacyCount };
+}
+
 // Workspace Settings & Public Site Config Sync
 let settingsCreatedAt: Timestamp | null = null;
 let publicConfigCreatedAt: Timestamp | null = null;
