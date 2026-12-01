@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AppSettings,
   ContractAccessoryLine,
   ContractCurrencyCode,
   ContractEquipmentItem,
@@ -7,7 +8,6 @@ import {
   ContractState,
   MaintenanceReason,
 } from '../types';
-import { AppSettings } from '../contexts/SettingsContext';
 import { COMPANY_INFO, CONTRACT_CURRENCY_META } from '../mockData';
 import { MOUNTING_SURFACE_META } from '../utils/contractCalculator';
 import {
