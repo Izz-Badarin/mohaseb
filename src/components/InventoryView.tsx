@@ -304,6 +304,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const supplierPriceIls = convertToIls(Number(formState.supplierPriceDisplay));
     const costPriceIls = convertToIls(Number(formState.costPriceDisplay)) || supplierPriceIls;
     const sellingPriceIls = convertToIls(Number(formState.sellingPriceDisplay));
+    const hasCustomPhoto = Boolean(formState.imageUrl.trim() && !isSvgFallbackImage(formState.imageUrl.trim()));
     const resolvedImg =
       formState.imageUrl.trim() ||
       getCategoryFallbackImage(formState.category, formState.brand || formState.name);
@@ -311,8 +312,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       ? formState.galleryImages.filter((g) => Boolean(g) && !isSvgFallbackImage(g)).slice(0, 6)
       : [];
 
+    let savedProduct: Product;
     if (editingProduct && onUpdateProduct) {
-      onUpdateProduct({
+      savedProduct = {
         ...editingProduct,
         name: formState.name,
         sku: formState.sku || undefined,
@@ -332,9 +334,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         imageUrl: resolvedImg,
         thumbnailUrl: formState.thumbnailUrl || undefined,
         galleryImages: cleanGallery,
-      });
+      };
+      onUpdateProduct(savedProduct);
     } else {
-      const created: Product = {
+      savedProduct = {
         id: `prod-${Date.now()}`,
         sku: formState.sku || undefined,
         name: formState.name,
@@ -356,9 +359,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         thumbnailUrl: formState.thumbnailUrl || undefined,
         galleryImages: cleanGallery,
       };
-      onAddProduct(created);
+      onAddProduct(savedProduct);
     }
     setIsFormModalOpen(false);
+
+    if (!hasCustomPhoto && onUpdateProduct) {
+      void autoFetchBestProductImage({
+        name: savedProduct.name,
+        brand: savedProduct.brand,
+        model: savedProduct.model,
+        category: savedProduct.category,
+      }).then((fetched) => {
+        if (!fetched.matchedOnline) return;
+        const nextGallery = Array.from(new Set([fetched.imageUrl, ...cleanGallery])).slice(0, 6);
+        onUpdateProduct({
+          ...savedProduct,
+          imageUrl: fetched.imageUrl,
+          thumbnailUrl: fetched.thumbnailUrl,
+          galleryImages: nextGallery,
+        });
+      });
+    }
   };
 
   const handleAddSerial = (e: React.FormEvent) => {
@@ -856,15 +877,37 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {onDeleteProduct && (
-                            <button
-                              onClick={() => onDeleteProduct(prod.id)}
-                              className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20"
-                              title="حذف الصنف"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                          {onDeleteProduct &&
+                            (deleteConfirmId === prod.id ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteProduct(prod.id);
+                                    setDeleteConfirmId(null);
+                                  }}
+                                  className="px-2 py-1 rounded bg-red-600 text-white text-[10px] font-bold"
+                                >
+                                  تأكيد
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteConfirmId(null)}
+                                  className="px-2 py-1 rounded bg-slate-800 text-slate-300 text-[10px]"
+                                >
+                                  إلغاء
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteConfirmId(prod.id)}
+                                className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20"
+                                title="حذف الصنف"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            ))}
                         </div>
                       </td>
                     </tr>

@@ -571,7 +571,7 @@ export const initialProducts: Product[] = [
     supplierPrice: 380,
     connectionType: 'هجين',
     stockAvailability: 'متوفر',
-    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/30/Solar_array-3.jpg/960px-Solar_array-3.jpg',
+    imageUrl: 'https://jinkosolarcdn.shwebspace.com/themes/basicen/skin/images/tige2.png',
   },
   {
     id: 'eq-solar-jinko-585',
@@ -653,7 +653,7 @@ export const initialProducts: Product[] = [
     supplierPrice: 6100,
     connectionType: 'هجين',
     stockAvailability: 'متوفر',
-    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/42/Dornbirn-SMA_Sunny_Boy_inverter-01ASD.jpg/960px-Dornbirn-SMA_Sunny_Boy_inverter-01ASD.jpg',
+    imageUrl: 'https://deye.com/wp-content/uploads/2024/06/sun-5-12k-sg04lp3-eu-1-scaled.png',
   },
   {
     id: 'eq-inv-deye-8kw',
@@ -733,7 +733,7 @@ export const initialProducts: Product[] = [
     supplierPrice: 7200,
     connectionType: 'هجين',
     stockAvailability: 'متوفر',
-    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/42/Dornbirn-SMA_Sunny_Boy_inverter-01ASD.jpg/960px-Dornbirn-SMA_Sunny_Boy_inverter-01ASD.jpg',
+    imageUrl: 'https://deye.com/wp-content/uploads/2024/06/sun-5-12k-sg04lp3-eu-1-scaled.png',
   },
   {
     id: 'eq-inv-deye-20kw-hv',
@@ -895,7 +895,7 @@ export const initialProducts: Product[] = [
     supplierPrice: 7400,
     connectionType: 'هجين',
     stockAvailability: 'متوفر',
-    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7c/Telecomm_batteries.jpg/960px-Telecomm_batteries.jpg',
+    imageUrl: 'https://deye.com/wp-content/uploads/2023/02/%E6%AD%A3%E9%9D%A2-768x768.jpg',
   },
   {
     id: 'eq-bat-dyness-hv',
@@ -1445,6 +1445,7 @@ export const initialProducts: Product[] = [
     supplierPrice: 20,
     connectionType: 'هجين',
     stockAvailability: 'متوفر',
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c9/MCB_Circuit_breakers_for_DIN_rail.jpg/960px-MCB_Circuit_breakers_for_DIN_rail.jpg',
   },
   {
     id: 'eq-std-square-1525',
@@ -1464,6 +1465,7 @@ export const initialProducts: Product[] = [
     supplierPrice: 15,
     connectionType: 'هجين',
     stockAvailability: 'متوفر',
+    imageUrl: 'https://api.openverse.org/v1/images/8f2b7acd-39a6-4921-a55b-58cc32c91667/thumb/',
   },
   {
     id: 'eq-std-cable-0407',
@@ -1483,6 +1485,7 @@ export const initialProducts: Product[] = [
     supplierPrice: 4,
     connectionType: 'أون-جريد',
     stockAvailability: 'متوفر',
+    imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/8/84/%27Twin_and_Earth%27_electrical_cable._BS_6004%2C_6mm%C2%B2.jpg/960px-%27Twin_and_Earth%27_electrical_cable._BS_6004%2C_6mm%C2%B2.jpg',
   },
 ];
 

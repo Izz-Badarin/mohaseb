@@ -1,19 +1,21 @@
 import React, { useState } from 'react';
 import { SolarSystemPackage } from '../types';
-import { Sun, Plus, Edit3, Printer, Share2, ShieldCheck, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Sun, Plus, Edit3, Printer, Share2, ShieldCheck, CheckCircle2, AlertTriangle, Trash2 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 
 interface SolarSystemsViewProps {
   systems: SolarSystemPackage[];
   onUpdateSystem: (system: SolarSystemPackage) => void;
   onAddSystem: (system: SolarSystemPackage) => void;
+  onDeleteSystem?: (sysId: string) => void;
 }
 
-export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onUpdateSystem, onAddSystem }) => {
+export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onUpdateSystem, onAddSystem, onDeleteSystem }) => {
   const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingSystem, setEditingSystem] = useState<SolarSystemPackage | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -127,13 +129,47 @@ export const SolarSystemsView: React.FC<SolarSystemsViewProps> = ({ systems, onU
                   </span>
                   <h3 className="text-lg font-bold text-white mt-2">{sys.name}</h3>
                 </div>
-                <button
-                  onClick={() => handleOpenEdit(sys)}
-                  className="p-2 rounded-xl bg-slate-800 text-amber-400 hover:bg-slate-700 transition"
-                  title="تعديل النظام والسعر"
-                >
-                  <Edit3 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEdit(sys)}
+                    className="p-2 rounded-xl bg-slate-800 text-amber-400 hover:bg-slate-700 transition"
+                    title="تعديل النظام والسعر"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                  {onDeleteSystem &&
+                    (confirmDeleteId === sys.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteSystem(sys.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl bg-red-600 text-white text-[11px] font-bold hover:bg-red-500 transition"
+                        >
+                          تأكيد الحذف
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-[11px]"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(sys.id)}
+                        className="p-2 rounded-xl bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/25 transition"
+                        title="حذف المنظومة الجاهزة"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    ))}
+                </div>
               </div>
 
               <p className="text-xs text-slate-300 leading-relaxed">{sys.description}</p>

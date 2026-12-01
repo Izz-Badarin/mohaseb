@@ -1022,6 +1022,7 @@ export interface PublicSiteConfig {
   systemsSectionTitle?: string;
   systemsSectionSubtitle?: string;
   hiddenSystemIds?: string[];
+  deletedSystemIds?: string[];
   systemImages?: Record<string, string>;
 
   productsSectionTag?: string;

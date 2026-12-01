@@ -791,6 +791,9 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
       notify('err', 'يرجى إدخال اسم المنتج.');
       return;
     }
+    const hasCustomPhoto = Boolean(
+      productForm.imageUrl.trim() && !isSvgFallbackImage(productForm.imageUrl.trim())
+    );
     const finalImg =
       productForm.imageUrl.trim() ||
       getCategoryFallbackImage(productForm.category, productForm.brand || productForm.name);
@@ -798,10 +801,11 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
       ? productForm.galleryImages.filter((g) => Boolean(g) && !isSvgFallbackImage(g)).slice(0, 6)
       : [];
 
+    let savedProduct: Product | null = null;
     if (editingProductId) {
       const existing = products.find((p) => p.id === editingProductId);
       if (existing) {
-        onUpdateProduct({
+        savedProduct = {
           ...existing,
           name: productForm.name.trim(),
           category: productForm.category,
@@ -815,36 +819,55 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
           imageUrl: finalImg,
           thumbnailUrl: productForm.thumbnailUrl || undefined,
           galleryImages: cleanGallery,
-        });
+        };
+        onUpdateProduct(savedProduct);
         notify('ok', 'تم تحديث بيانات وصور المنتج في المستودع والموقع الخارجي.');
       }
       setEditingProductId(null);
-      return;
+    } else {
+      savedProduct = {
+        id: `prod-${Date.now()}`,
+        name: productForm.name.trim(),
+        category: productForm.category,
+        brand: productForm.brand.trim() || 'الروافد',
+        model: productForm.model.trim() || 'Standard',
+        sku: productForm.sku.trim() || undefined,
+        supplierName: 'مستودع الروافد',
+        supplierPrice: 0,
+        costPrice: 0,
+        sellingPrice: 0,
+        stockQty: Math.max(0, Number(productForm.stockQty) || 0),
+        minLimit: Math.max(0, Number(productForm.minLimit) || 0),
+        unit: productForm.unit.trim() || 'قطعة',
+        serialNumbers: [],
+        specs: productForm.specs.trim() || undefined,
+        imageUrl: finalImg,
+        thumbnailUrl: productForm.thumbnailUrl || undefined,
+        galleryImages: cleanGallery,
+      };
+      onAddProduct(savedProduct);
+      setIsAddingProduct(false);
+      notify('ok', 'تمت إضافة المنتج الجديد ونشره في معرض المنتجات الخارجي (بدون سعر).');
     }
 
-    const created: Product = {
-      id: `prod-${Date.now()}`,
-      name: productForm.name.trim(),
-      category: productForm.category,
-      brand: productForm.brand.trim() || 'الروافد',
-      model: productForm.model.trim() || 'Standard',
-      sku: productForm.sku.trim() || undefined,
-      supplierName: 'مستودع الروافد',
-      supplierPrice: 0,
-      costPrice: 0,
-      sellingPrice: 0,
-      stockQty: Math.max(0, Number(productForm.stockQty) || 0),
-      minLimit: Math.max(0, Number(productForm.minLimit) || 0),
-      unit: productForm.unit.trim() || 'قطعة',
-      serialNumbers: [],
-      specs: productForm.specs.trim() || undefined,
-      imageUrl: finalImg,
-      thumbnailUrl: productForm.thumbnailUrl || undefined,
-      galleryImages: cleanGallery,
-    };
-    onAddProduct(created);
-    setIsAddingProduct(false);
-    notify('ok', 'تمت إضافة المنتج الجديد ونشره في معرض المنتجات الخارجي (بدون سعر).');
+    if (savedProduct && !hasCustomPhoto) {
+      const targetProd = savedProduct;
+      void autoFetchBestProductImage({
+        name: targetProd.name,
+        brand: targetProd.brand,
+        model: targetProd.model,
+        category: targetProd.category,
+      }).then((fetched) => {
+        if (!fetched.matchedOnline) return;
+        const nextGallery = Array.from(new Set([fetched.imageUrl, ...cleanGallery])).slice(0, 6);
+        onUpdateProduct({
+          ...targetProd,
+          imageUrl: fetched.imageUrl,
+          thumbnailUrl: fetched.thumbnailUrl,
+          galleryImages: nextGallery,
+        });
+      });
+    }
   };
 
   const filteredProducts = useMemo(() => {
@@ -861,18 +884,33 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
     });
   }, [products, productSearch, productCatFilter]);
 
-  // Systems merged list (ERP + Curated)
+  // Systems merged list (ERP + Curated, respecting deletedSystemIds)
+  const deletedSystemsSet = useMemo(
+    () => new Set(siteConfig.deletedSystemIds || []),
+    [siteConfig.deletedSystemIds]
+  );
+
   const mergedSystems = useMemo(() => {
     const erpIds = new Set(solarSystems.map((s) => s.id));
     return [
-      ...solarSystems.map((s) => ({ ...s, isErp: true })),
-      ...CURATED_PUBLIC_SOLAR_SYSTEMS.filter((c) => !erpIds.has(c.id)).map((c) => ({
+      ...solarSystems.filter((s) => !deletedSystemsSet.has(s.id)).map((s) => ({ ...s, isErp: true })),
+      ...CURATED_PUBLIC_SOLAR_SYSTEMS.filter((c) => !erpIds.has(c.id) && !deletedSystemsSet.has(c.id)).map((c) => ({
         ...c,
         price: 0,
         isErp: false,
       })),
     ];
-  }, [solarSystems]);
+  }, [solarSystems, deletedSystemsSet]);
+
+  const handleDeleteAnySystem = (sys: { id: string; isErp: boolean; name: string }) => {
+    if (sys.isErp) {
+      onDeleteSolarSystem(sys.id);
+    }
+    const nextDeleted = Array.from(new Set([...(siteConfig.deletedSystemIds || []), sys.id]));
+    patchSiteConfig({ deletedSystemIds: nextDeleted });
+    setConfirmDeleteSysId(null);
+    notify('ok', `تم حذف منظومة "${sys.name}".`);
+  };
 
   const openAddSystem = () => {
     setEditingSystemId(null);
@@ -3313,18 +3351,32 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
             </form>
           )}
 
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-slate-400">
               يتم عرض جميع الباقات للزوار بالمواصفات الفنية والصور فقط دون إظهار أي أسعار.
             </span>
-            <button
-              type="button"
-              onClick={openAddSystem}
-              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة منظومة جديدة</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {(siteConfig.deletedSystemIds?.length || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    patchSiteConfig({ deletedSystemIds: [] });
+                    notify('ok', 'تمت استعادة الباقات الجاهزة المحذوفة.');
+                  }}
+                  className="px-3 py-2 rounded-xl border border-slate-700 text-xs font-bold text-slate-300 hover:bg-slate-800"
+                >
+                  استعادة المحذوف ({siteConfig.deletedSystemIds?.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openAddSystem}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة منظومة جديدة</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -3420,38 +3472,32 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                         </button>
                       )}
                     </div>
-                    {sys.isErp && (
-                      confirmDeleteSysId === sys.id ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteSolarSystem(sys.id);
-                              setConfirmDeleteSysId(null);
-                              notify('ok', 'تم حذف المنظومة.');
-                            }}
-                            className="px-2 py-1 rounded bg-red-600 text-white text-[11px] font-bold"
-                          >
-                            حذف
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteSysId(null)}
-                            className="px-2 py-1 rounded bg-slate-800 text-slate-300 text-[11px]"
-                          >
-                            إلغاء
-                          </button>
-                        </div>
-                      ) : (
+                    {confirmDeleteSysId === sys.id ? (
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteSysId(sys.id)}
-                          className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/15"
-                          title="حذف"
+                          onClick={() => handleDeleteAnySystem(sys)}
+                          className="px-2.5 py-1 rounded bg-red-600 text-white text-[11px] font-bold hover:bg-red-500"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          تأكيد الحذف
                         </button>
-                      )
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSysId(null)}
+                          className="px-2 py-1 rounded bg-slate-800 text-slate-300 text-[11px]"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteSysId(sys.id)}
+                        className="p-1.5 rounded-lg text-red-400 hover:bg-red-500/15"
+                        title="حذف المنظومة"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     )}
                   </div>
                 </div>

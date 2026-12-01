@@ -88,6 +88,21 @@ async function searchWikimediaDirectClient(queryText: string): Promise<ProductIm
   }
 }
 
+const CLIENT_ARABIC_TERM_MAP: Array<[string, string]> = [
+  ['لوح', 'solar panel'],
+  ['عاكس', 'solar inverter'],
+  ['انفرتر', 'solar inverter'],
+  ['بطارية', 'LiFePO4 battery'],
+  ['توربين', 'wind turbine'],
+  ['قاطع', 'MCB circuit breaker'],
+  ['اسكوار', 'aluminum mounting bracket'],
+  ['كابل', 'electrical copper cable'],
+  ['كيبل', 'solar cable'],
+  ['مضخة', 'solar water pump'],
+  ['صواعق', 'surge protector DIN rail'],
+  ['مرابط', 'solar mounting clamp'],
+];
+
 export async function searchProductImagesOnline(params: {
   name?: string;
   brand?: string;
@@ -118,7 +133,9 @@ export async function searchProductImagesOnline(params: {
 
   const catKey = String(params.category || 'accessories').toLowerCase();
   const terms = CLIENT_FALLBACK_KEYWORDS[catKey] || CLIENT_FALLBACK_KEYWORDS.accessories;
-  const english = [params.brand, params.model, terms[0]]
+  const rawName = String(params.name || '');
+  const matchedAr = CLIENT_ARABIC_TERM_MAP.find(([ar]) => rawName.includes(ar))?.[1] || '';
+  const english = [params.brand, params.model, matchedAr || terms[0]]
     .filter((s): s is string => Boolean(s && /[a-zA-Z0-9]/.test(s)))
     .join(' ')
     .trim();

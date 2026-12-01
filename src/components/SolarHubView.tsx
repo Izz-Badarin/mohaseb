@@ -32,6 +32,7 @@ interface SolarHubViewProps {
   products: Product[];
   onAddSystem: (sys: SolarSystemPackage) => void;
   onUpdateSystem: (sys: SolarSystemPackage) => void;
+  onDeleteSystem?: (sysId: string) => void;
   onUpdateProduct?: (product: Product) => void;
   onAddProject: (proj: Project) => void;
   initialSubTab?: SolarSubTab;
@@ -56,6 +57,7 @@ export const SolarHubView: React.FC<SolarHubViewProps> = ({
   products,
   onAddSystem,
   onUpdateSystem,
+  onDeleteSystem,
   onUpdateProduct,
   onAddProject,
   initialSubTab = 'systems',
@@ -217,7 +219,7 @@ export const SolarHubView: React.FC<SolarHubViewProps> = ({
       </div>
 
       {subTab === 'systems' ? (
-        <SolarSystemsView systems={systems} onAddSystem={onAddSystem} onUpdateSystem={onUpdateSystem} />
+        <SolarSystemsView systems={systems} onAddSystem={onAddSystem} onUpdateSystem={onUpdateSystem} onDeleteSystem={onDeleteSystem} />
       ) : subTab === 'classified-products' ? (
         <div className="space-y-4">
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-4 shadow-lg">

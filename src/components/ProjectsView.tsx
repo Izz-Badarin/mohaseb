@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Client, Project, ProjectStatus, Product } from '../types';
-import { FolderKanban, Plus, MapPin, Calendar, UserCheck, Eye, X, Upload, FileText, AlertTriangle, Search } from 'lucide-react';
+import { FolderKanban, Plus, MapPin, Calendar, UserCheck, Eye, X, Upload, FileText, AlertTriangle, Search, Trash2 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 
 interface ProjectsViewProps {
@@ -10,14 +10,16 @@ interface ProjectsViewProps {
   onAddProject: (proj: Project) => void;
   onUpdateProjectStatus: (projId: string, status: ProjectStatus) => void;
   onToggleMilestoneStatus?: (projId: string, milestoneId: string) => void;
+  onDeleteProject?: (projId: string) => void;
 }
 
-export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, clients = [], onAddProject, onUpdateProjectStatus, onToggleMilestoneStatus }) => {
+export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, clients = [], onAddProject, onUpdateProjectStatus, onToggleMilestoneStatus, onDeleteProject }) => {
   const { settings, currencySymbol, formatMoney, convertToIls } = useAppSettings();
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // New project form state
   const [newProject, setNewProject] = useState({
@@ -195,27 +197,63 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
               </div>
 
               {/* Actions */}
-              <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between">
+              <div className="mt-4 pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <button
+                  type="button"
                   onClick={() => setSelectedProject(proj)}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-xs font-medium flex items-center gap-1.5 transition"
                 >
                   <Eye className="w-3.5 h-3.5" />
-                  عرض تفاصيل المشروع (360)
+                  تفاصيل (360)
                 </button>
 
-                <select
-                  value={proj.status}
-                  onChange={(e) => onUpdateProjectStatus(proj.id, e.target.value as ProjectStatus)}
-                  className="bg-slate-800 text-white text-xs rounded px-2 py-1 border border-slate-700 focus:outline-none"
-                >
-                  <option value="survey">معاينة</option>
-                  <option value="quotation">عرض سعر</option>
-                  <option value="active">تنفيذ</option>
-                  <option value="installed">مكتمل</option>
-                  <option value="warranty">ضمان</option>
-                  <option value="canceled">ملغى</option>
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={proj.status}
+                    onChange={(e) => onUpdateProjectStatus(proj.id, e.target.value as ProjectStatus)}
+                    className="bg-slate-800 text-white text-xs rounded px-2 py-1 border border-slate-700 focus:outline-none"
+                  >
+                    <option value="survey">معاينة</option>
+                    <option value="quotation">عرض سعر</option>
+                    <option value="active">تنفيذ</option>
+                    <option value="installed">مكتمل</option>
+                    <option value="warranty">ضمان</option>
+                    <option value="canceled">ملغى</option>
+                  </select>
+
+                  {onDeleteProject &&
+                    (confirmDeleteId === proj.id ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteProject(proj.id);
+                            setConfirmDeleteId(null);
+                            if (selectedProject?.id === proj.id) setSelectedProject(null);
+                          }}
+                          className="px-2 py-1 rounded bg-red-600 text-white text-[11px] font-bold hover:bg-red-500"
+                        >
+                          تأكيد الحذف
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1 rounded bg-slate-800 text-slate-300 text-[11px] hover:bg-slate-700"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(proj.id)}
+                        className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/25 transition"
+                        title="حذف المشروع"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ))}
+                </div>
               </div>
             </div>
           );
@@ -232,12 +270,46 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({ projects, products, 
                 <span className="text-xs text-amber-400 font-semibold uppercase tracking-wider">ملف المشروع 360 درجة</span>
                 <h3 className="text-xl font-bold text-white">{selectedProject.projectName}</h3>
               </div>
-              <button
-                onClick={() => setSelectedProject(null)}
-                className="p-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {onDeleteProject &&
+                  (confirmDeleteId === selectedProject.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteProject(selectedProject.id);
+                          setConfirmDeleteId(null);
+                          setSelectedProject(null);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-500"
+                      >
+                        تأكيد حذف المشروع
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-xs"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(selectedProject.id)}
+                      className="px-3 py-1.5 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 hover:bg-red-500/25 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      حذف المشروع
+                    </button>
+                  ))}
+                <button
+                  onClick={() => setSelectedProject(null)}
+                  className="p-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Grid details */}

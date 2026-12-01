@@ -210,7 +210,7 @@ const CATEGORY_SEARCH_KEYWORDS: Record<string, string[]> = {
   inverters: ['solar power inverter', 'hybrid solar inverter'],
   batteries: ['lithium battery energy storage', 'LiFePO4 battery pack'],
   wind: ['wind turbine generator', 'wind power turbine'],
-  breakers: ['circuit breaker electrical', 'surge protection electrical'],
+  breakers: ['circuit breaker DIN rail', 'surge protection electrical'],
   cables: ['solar power cable wire', 'electrical copper cable'],
   mounting: ['solar panel mounting bracket', 'aluminum solar rail'],
   accessories: ['MC4 solar connector', 'solar electrical tool'],
@@ -220,8 +220,225 @@ interface ImageSearchCandidate {
   url: string;
   thumbnailUrl: string;
   title: string;
-  source: 'openverse' | 'wikimedia';
+  source: 'curated' | 'openverse' | 'wikimedia';
 }
+
+const ARABIC_SOLAR_TERM_MAP: Array<[string, string]> = [
+  ['ثنائي الوجه', 'bifacial'],
+  ['لوح شمسي', 'solar panel photovoltaic'],
+  ['ألواح شمسية', 'solar panel photovoltaic'],
+  ['ألواح', 'solar panel'],
+  ['لوح', 'solar panel'],
+  ['انفرتر', 'solar inverter'],
+  ['عاكس هجين', 'hybrid solar inverter'],
+  ['عاكس مضخات', 'solar pump inverter VFD'],
+  ['عاكس', 'solar inverter'],
+  ['بطارية ليثيوم', 'LiFePO4 lithium battery'],
+  ['بطارية جهد عالي', 'high voltage lithium battery rack'],
+  ['بطارية جل', '12V VRLA deep cycle battery'],
+  ['بطارية', 'solar battery storage'],
+  ['توربين رياح عمودي', 'vertical axis wind turbine'],
+  ['توربين رياح', 'wind turbine generator'],
+  ['توربين', 'wind turbine'],
+  ['منظم شحن', 'MPPT solar charge controller'],
+  ['مانع صواعق', 'surge protector SPD DIN rail'],
+  ['صندوق تجميع', 'solar combiner box'],
+  ['مفتاح تحويل', 'automatic transfer switch ATS'],
+  ['قاطع تفاضلي', 'RCCB circuit breaker'],
+  ['قاطع', 'MCB circuit breaker'],
+  ['لوحة توزيع', 'electrical distribution box IP65'],
+  ['لوحة', 'electrical enclosure'],
+  ['كيبل بطاريات', 'battery copper power cable'],
+  ['كيبل شمسي', 'solar PV cable'],
+  ['كابل', 'electrical copper cable'],
+  ['كيبل', 'electrical cable'],
+  ['مواسير', 'electrical cable conduit'],
+  ['تأريض', 'electrical earthing grounding'],
+  ['موصلات', 'MC4 solar connector'],
+  ['اسكوار', 'aluminum mounting bracket'],
+  ['مرابط', 'solar mounting clamp'],
+  ['سكة ألمنيوم', 'aluminum solar mounting rail'],
+  ['سكة', 'aluminum solar rail'],
+  ['قواعد تثبيت', 'solar roof mounting bracket'],
+  ['قواعد خرسانية', 'concrete solar ballast'],
+  ['هياكل معدنية', 'galvanized steel solar mounting'],
+  ['مضخة', 'solar water pump'],
+  ['مراقبة', 'smart energy meter'],
+  ['حقيبة عدة', 'electrician crimping tool kit'],
+];
+
+function translateArabicSolarQuery(rawText: string): string {
+  const clean = rawText.trim();
+  if (!clean) return '';
+  const englishTokens = clean
+    .replace(/[\u0600-\u06FF]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const translated: string[] = [];
+  for (const [ar, en] of ARABIC_SOLAR_TERM_MAP) {
+    if (clean.includes(ar)) {
+      translated.push(en);
+    }
+  }
+  return [englishTokens, ...translated.slice(0, 2)].filter(Boolean).join(' ').trim();
+}
+
+const CURATED_SOLAR_PRODUCT_PHOTOS: Array<{
+  keywords: string[];
+  categories?: string[];
+  candidate: ImageSearchCandidate;
+}> = [
+  {
+    keywords: ['jinko', 'tiger neo', '620w', '720w', '585w', 'جينكو'],
+    categories: ['panels'],
+    candidate: {
+      url: 'https://jinkosolarcdn.shwebspace.com/themes/basicen/skin/images/tige2.png',
+      thumbnailUrl: 'https://jinkosolarcdn.shwebspace.com/themes/basicen/skin/images/tige2.png',
+      title: 'Jinko Solar Tiger Neo N-Type Bifacial Panel',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['bos-g', 'bosg', 'hv', 'برجية', 'جهد عالي'],
+    categories: ['batteries'],
+    candidate: {
+      url: 'https://deye.com/wp-content/uploads/2023/02/%E6%AD%A3%E9%9D%A2-768x768.jpg',
+      thumbnailUrl: 'https://deye.com/wp-content/uploads/2023/02/%E6%AD%A3%E9%9D%A2-768x768.jpg',
+      title: 'Deye BOS-G High Voltage Lithium Battery Rack',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['deye', 'sg04', 'sg01', 'sg03', '12k', '8k', '5k', 'هجين', 'ديا'],
+    categories: ['inverters'],
+    candidate: {
+      url: 'https://deye.com/wp-content/uploads/2024/06/sun-5-12k-sg04lp3-eu-1-scaled.png',
+      thumbnailUrl: 'https://deye.com/wp-content/uploads/2024/06/sun-5-12k-sg04lp3-eu-1-scaled.png',
+      title: 'Deye Hybrid Solar Inverter',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['longi', 'hi-mo', 'لوح شمسي', 'solar panel', 'mono', '200w'],
+    categories: ['panels'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e1/Solar_panels_on_a_roof.jpg/960px-Solar_panels_on_a_roof.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e1/Solar_panels_on_a_roof.jpg/960px-Solar_panels_on_a_roof.jpg',
+      title: 'Monocrystalline Photovoltaic Solar Panel',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['gel', '200ah', 'vrla', 'جل'],
+    categories: ['batteries'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2c/12V_VRLA_Battery.jpg/960px-12V_VRLA_Battery.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2c/12V_VRLA_Battery.jpg/960px-12V_VRLA_Battery.jpg',
+      title: 'Deep Cycle VRLA GEL 12V 200Ah Battery',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['lifepo4', 'se-f16', 'rw-m6', 'dyness', 'pylontech', 'بطارية', 'ليثيوم'],
+    categories: ['batteries'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6f/Tesla_Powerwall_in_Kenya.jpg/960px-Tesla_Powerwall_in_Kenya.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/6/6f/Tesla_Powerwall_in_Kenya.jpg/960px-Tesla_Powerwall_in_Kenya.jpg',
+      title: 'LiFePO4 Solar Energy Storage Battery',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['vawt', 'عمودي', 'توربين رياح', 'wind'],
+    categories: ['wind'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Vertical_Axis_Wind_Turbines.jpg/960px-Vertical_Axis_Wind_Turbines.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Vertical_Axis_Wind_Turbines.jpg/960px-Vertical_Axis_Wind_Turbines.jpg',
+      title: 'Vertical Axis Wind Turbine Generator',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['spd', 'صواعق', 'surge'],
+    categories: ['breakers'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/SwitchboardSurgeProtector-40kA-DinRail.jpg/960px-SwitchboardSurgeProtector-40kA-DinRail.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/SwitchboardSurgeProtector-40kA-DinRail.jpg/960px-SwitchboardSurgeProtector-40kA-DinRail.jpg',
+      title: 'Surge Protection Device SPD DIN Rail',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['ats', 'تحويل'],
+    categories: ['breakers'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Intelligent_Transfer_Switch.jpg/960px-Intelligent_Transfer_Switch.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e2/Intelligent_Transfer_Switch.jpg/960px-Intelligent_Transfer_Switch.jpg',
+      title: 'Automatic Transfer Switch ATS Panel',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['combiner', 'تجميع'],
+    categories: ['breakers'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/36/Solar_combiner_box.jpg/960px-Solar_combiner_box.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/3/36/Solar_combiner_box.jpg/960px-Solar_combiner_box.jpg',
+      title: 'PV DC Solar Combiner Box',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['قاطع', 'mcb', 'rccb', 'breaker', 'فيوز'],
+    categories: ['breakers'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c9/MCB_Circuit_breakers_for_DIN_rail.jpg/960px-MCB_Circuit_breakers_for_DIN_rail.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c9/MCB_Circuit_breakers_for_DIN_rail.jpg/960px-MCB_Circuit_breakers_for_DIN_rail.jpg',
+      title: 'DIN Rail MCB Circuit Breaker',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['اسكوار', 'سكة', 'مرابط', 'قواعد', 'هيكل', 'rail', 'clamp', 'bracket', 'mount'],
+    categories: ['mounting', 'accessories'],
+    candidate: {
+      url: 'https://api.openverse.org/v1/images/8f2b7acd-39a6-4921-a55b-58cc32c91667/thumb/',
+      thumbnailUrl: 'https://api.openverse.org/v1/images/8f2b7acd-39a6-4921-a55b-58cc32c91667/thumb/',
+      title: 'Aluminum Solar Mounting Rail & Bracket Hardware',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['كابل', 'كيبل', 'cable', 'wire', 'نحاس'],
+    categories: ['cables'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/8/84/%27Twin_and_Earth%27_electrical_cable._BS_6004%2C_6mm%C2%B2.jpg/960px-%27Twin_and_Earth%27_electrical_cable._BS_6004%2C_6mm%C2%B2.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/8/84/%27Twin_and_Earth%27_electrical_cable._BS_6004%2C_6mm%C2%B2.jpg/960px-%27Twin_and_Earth%27_electrical_cable._BS_6004%2C_6mm%C2%B2.jpg',
+      title: 'Insulated Copper Electrical Solar Cable',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['mc4', 'موصلات', 'connector'],
+    categories: ['cables', 'accessories'],
+    candidate: {
+      url: 'https://api.openverse.org/v1/images/2ddfe387-a419-4c36-b1a5-c84caa8526e4/thumb/',
+      thumbnailUrl: 'https://api.openverse.org/v1/images/2ddfe387-a419-4c36-b1a5-c84caa8526e4/thumb/',
+      title: 'Waterproof IP68 MC4 Solar Connectors',
+      source: 'curated',
+    },
+  },
+  {
+    keywords: ['logger', 'wifi', 'ct', 'مراقبة', 'عداد'],
+    categories: ['accessories'],
+    candidate: {
+      url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1d/Logarex_smart_household_electricity_meter_build_year_2023.jpg/960px-Logarex_smart_household_electricity_meter_build_year_2023.jpg',
+      thumbnailUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1d/Logarex_smart_household_electricity_meter_build_year_2023.jpg/960px-Logarex_smart_household_electricity_meter_build_year_2023.jpg',
+      title: 'Smart Energy Monitor & Metering',
+      source: 'curated',
+    },
+  },
+];
 
 async function searchOpenverseImages(queryText: string): Promise<ImageSearchCandidate[]> {
   const controller = new AbortController();
@@ -806,22 +1023,28 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
       sku: typeof p?.sku === 'string' ? p.sku.slice(0, 60) : undefined,
     };
   });
+  const deletedSystemIdsServer = Array.isArray(raw?.siteConfig?.deletedSystemIds)
+    ? new Set(raw.siteConfig.deletedSystemIds.map((id: unknown) => String(id || '')))
+    : new Set<string>();
   const solarSystems = Array.isArray(raw.solarSystems)
-    ? raw.solarSystems.slice(0, 45).map((s: any) => {
-        const safeSysImg = sanitizeImageUrlServer(s?.imageUrl, 75000);
-        return {
-          id: String(s?.id || '').slice(0, 80),
-          name: String(s?.name || '').slice(0, 180),
-          capacityKW: Math.max(0, Number(s?.capacityKW) || 0),
-          description: String(s?.description || '').slice(0, 450),
-          components: Array.isArray(s?.components)
-            ? s.components.slice(0, 15).map((c: any) => String(c || '').slice(0, 140))
-            : [],
-          warrantyYears: Math.max(1, Number(s?.warrantyYears) || 10),
-          targetAudience: ['سكني', 'تجاري', 'زراعي'].includes(s?.targetAudience) ? s.targetAudience : 'سكني',
-          ...(safeSysImg ? { imageUrl: safeSysImg } : {}),
-        };
-      })
+    ? raw.solarSystems
+        .filter((s: any) => !deletedSystemIdsServer.has(String(s?.id || '')))
+        .slice(0, 45)
+        .map((s: any) => {
+          const safeSysImg = sanitizeImageUrlServer(s?.imageUrl, 75000);
+          return {
+            id: String(s?.id || '').slice(0, 80),
+            name: String(s?.name || '').slice(0, 180),
+            capacityKW: Math.max(0, Number(s?.capacityKW) || 0),
+            description: String(s?.description || '').slice(0, 450),
+            components: Array.isArray(s?.components)
+              ? s.components.slice(0, 15).map((c: any) => String(c || '').slice(0, 140))
+              : [],
+            warrantyYears: Math.max(1, Number(s?.warrantyYears) || 10),
+            targetAudience: ['سكني', 'تجاري', 'زراعي'].includes(s?.targetAudience) ? s.targetAudience : 'سكني',
+            ...(safeSysImg ? { imageUrl: safeSysImg } : {}),
+          };
+        })
     : [];
   const projects = Array.isArray(raw.projects)
     ? raw.projects.slice(0, 24).map((pr: any) => ({
@@ -921,6 +1144,9 @@ function sanitizePublicPayloadServer(raw: any): Record<string, unknown> | null {
         typeof restSite.contactEmail === 'string'
           ? restSite.contactEmail.trim().slice(0, 160)
           : undefined,
+      deletedSystemIds: Array.isArray(restSite.deletedSystemIds)
+        ? restSite.deletedSystemIds.slice(0, 120).map((id: unknown) => String(id || '').slice(0, 80))
+        : [],
       outOfStockProductIds: Array.isArray(restSite.outOfStockProductIds)
         ? restSite.outOfStockProductIds.slice(0, 120).map((id: unknown) => String(id || '').slice(0, 80))
         : [],
@@ -1225,26 +1451,33 @@ async function startServer() {
       const categoryKey =
         typeof req.body?.category === 'string' ? req.body.category.trim().toLowerCase() : 'accessories';
 
+      const combinedText = `${name} ${brand} ${model}`.toLowerCase();
+      const matchedCurated: ImageSearchCandidate[] = [];
+      for (const entry of CURATED_SOLAR_PRODUCT_PHOTOS) {
+        const kwMatch = entry.keywords.some((kw) => combinedText.includes(kw.toLowerCase()));
+        const catMatch = !entry.categories || entry.categories.includes(categoryKey);
+        if (kwMatch && catMatch) {
+          matchedCurated.push(entry.candidate);
+        }
+      }
+
       const fallbackTerms = CATEGORY_SEARCH_KEYWORDS[categoryKey] || CATEGORY_SEARCH_KEYWORDS.accessories;
-      const englishTokens = [brand, model, fallbackTerms[0]]
-        .filter((s) => s && /[a-zA-Z0-9]/.test(s))
-        .join(' ')
-        .trim();
-      const primaryQuery = englishTokens || fallbackTerms[0];
+      const translatedFromName = translateArabicSolarQuery(`${name} ${brand} ${model}`);
+      const primaryQuery = translatedFromName || fallbackTerms[0];
       const secondaryQuery = fallbackTerms[1] || fallbackTerms[0];
 
-      const [openverseMain, wikiMain] = await Promise.all([
-        searchOpenverseImages(primaryQuery),
+      const [wikiMain, openverseMain] = await Promise.all([
         searchWikimediaImages(primaryQuery),
+        searchOpenverseImages(primaryQuery),
       ]);
 
-      let combined = [...openverseMain, ...wikiMain];
-      if (combined.length < 3 && secondaryQuery !== primaryQuery) {
-        const [openverseFallback, wikiFallback] = await Promise.all([
-          searchOpenverseImages(secondaryQuery),
+      let combined: ImageSearchCandidate[] = [...matchedCurated, ...wikiMain, ...openverseMain];
+      if (combined.length < 4 && secondaryQuery !== primaryQuery) {
+        const [wikiFallback, openverseFallback] = await Promise.all([
           searchWikimediaImages(secondaryQuery),
+          searchOpenverseImages(secondaryQuery),
         ]);
-        combined = [...combined, ...openverseFallback, ...wikiFallback];
+        combined = [...combined, ...wikiFallback, ...openverseFallback];
       }
 
       const seen = new Set<string>();

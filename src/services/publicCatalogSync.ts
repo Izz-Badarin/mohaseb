@@ -634,6 +634,7 @@ export const DEFAULT_PUBLIC_SITE_CONFIG: PublicSiteConfig = {
   systemsSectionSubtitle:
     'مواصفات وباقات هندسية محدّثة مباشرة من نظام الشركة، شاملة المعاينة والتركيب والكفالات المعتمدة بدون أي أسعار معلنة.',
   hiddenSystemIds: [],
+  deletedSystemIds: [],
   systemImages: {},
 
   productsSectionTag: 'الكتالوج المباشر للمستودع',
@@ -947,6 +948,7 @@ export function sanitizePublicSiteConfig(
     systemsSectionTitle: str(cfg.systemsSectionTitle, DEFAULT_PUBLIC_SITE_CONFIG.systemsSectionTitle || '', 220),
     systemsSectionSubtitle: str(cfg.systemsSectionSubtitle, DEFAULT_PUBLIC_SITE_CONFIG.systemsSectionSubtitle || '', 400),
     hiddenSystemIds: idList(cfg.hiddenSystemIds),
+    deletedSystemIds: idList(cfg.deletedSystemIds),
     systemImages: systemImagesOut,
 
     productsSectionTag: str(cfg.productsSectionTag, DEFAULT_PUBLIC_SITE_CONFIG.productsSectionTag || '', 120),
@@ -1065,11 +1067,15 @@ export function buildPublicShowcaseSnapshot(params: {
   let siteConfig = sanitizePublicSiteConfig(params.settings.publicSiteConfig, true, false);
   const systemImages = siteConfig.systemImages;
 
+  const deletedSysSet = new Set(siteConfig.deletedSystemIds || []);
   const erpSystems = params.solarSystems
+    .filter((s) => !deletedSysSet.has(s.id))
     .slice(0, 35)
     .map((s) => sanitizeSolarSystemForPublic(s, systemImages, true));
   const erpIds = new Set(erpSystems.map((s) => s.id));
-  const curatedWithImages = CURATED_PUBLIC_SOLAR_SYSTEMS.filter((s) => !erpIds.has(s.id)).map((s) => ({
+  const curatedWithImages = CURATED_PUBLIC_SOLAR_SYSTEMS.filter(
+    (s) => !erpIds.has(s.id) && !deletedSysSet.has(s.id)
+  ).map((s) => ({
     ...s,
     ...(systemImages?.[s.id] ? { imageUrl: systemImages[s.id] } : {}),
   }));
@@ -1298,10 +1304,13 @@ export function subscribePublicShowcase(
       };
     });
 
+    const deletedSysSet = new Set(safeSiteConfig.deletedSystemIds || []);
     const existingIds = new Set(sanitizedSystemsFromSource.map((s) => s.id));
     const mergedSystems = [
-      ...sanitizedSystemsFromSource,
-      ...CURATED_PUBLIC_SOLAR_SYSTEMS.filter((s) => !existingIds.has(s.id)).map((s) => ({
+      ...sanitizedSystemsFromSource.filter((s) => !deletedSysSet.has(s.id)),
+      ...CURATED_PUBLIC_SOLAR_SYSTEMS.filter(
+        (s) => !existingIds.has(s.id) && !deletedSysSet.has(s.id)
+      ).map((s) => ({
         ...s,
         ...(sysImgMap[s.id] ? { imageUrl: sysImgMap[s.id] } : {}),
       })),

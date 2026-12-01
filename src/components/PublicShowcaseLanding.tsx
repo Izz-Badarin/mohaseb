@@ -353,6 +353,8 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
   const [storageImgFailed, setStorageImgFailed] = useState(false);
   const [windImgFailed, setWindImgFailed] = useState(false);
   const [openFaqId, setOpenFaqId] = useState<string | null>('faq-1');
+  const [quickBillIls, setQuickBillIls] = useState<number>(850);
+  const [activeSectorTab, setActiveSectorTab] = useState<'residential' | 'commercial' | 'agricultural'>('residential');
 
   // Contact / Site Visit Form State
   const [visitName, setVisitName] = useState('');
@@ -513,8 +515,9 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
 
   const visibleSystems = useMemo(() => {
     const hidden = new Set(siteConfig.hiddenSystemIds || []);
-    return snapshot.solarSystems.filter((s) => !hidden.has(s.id));
-  }, [snapshot.solarSystems, siteConfig.hiddenSystemIds]);
+    const deleted = new Set(siteConfig.deletedSystemIds || []);
+    return snapshot.solarSystems.filter((s) => !hidden.has(s.id) && !deleted.has(s.id));
+  }, [snapshot.solarSystems, siteConfig.hiddenSystemIds, siteConfig.deletedSystemIds]);
 
   const visibleProjects = useMemo(() => {
     const hidden = new Set(siteConfig.hiddenProjectIds || []);
@@ -1109,6 +1112,137 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                 </div>
               </section>
 
+              {/* 1B. Interactive Monthly Bill Quick Estimator Bar (No Prices — Sizing & % Savings Only) */}
+              {!hiddenSections.has('calculator') && (() => {
+                const estKwh = Math.round(quickBillIls / 0.62);
+                const estKw = Math.max(3, Math.ceil(estKwh / 135));
+                const estBatKwh = Math.max(5, Math.round(estKw * 1.6));
+                const estSavingPct = quickBillIls >= 1500 ? 85 : 80;
+                return (
+                  <section className="bg-white dark:bg-slate-950 py-8 sm:py-10 border-b border-slate-200 dark:border-slate-800">
+                    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                      <div className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-7 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center shadow-xs">
+                        <div className="lg:col-span-6 space-y-4">
+                          <div className="space-y-1">
+                            <div className="text-xs font-bold text-[#f37021] flex items-center gap-1.5">
+                              <Calculator className="w-3.5 h-3.5 shrink-0" />
+                              <span>تقدير هندسي فوري بدون أي التزام</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                              <h2 className="text-lg sm:text-xl font-black text-[#06294e] dark:text-white">
+                                كم معدل فاتورة الكهرباء الشهرية؟
+                              </h2>
+                              <span className="text-xl sm:text-2xl font-black font-mono tabular-nums text-[#f37021]">
+                                {quickBillIls.toLocaleString('en-US')} ₪ / شهر
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2.5">
+                            <input
+                              type="range"
+                              min={200}
+                              max={5000}
+                              step={50}
+                              value={quickBillIls}
+                              onChange={(e) => setQuickBillIls(Number(e.target.value) || 850)}
+                              aria-label="معدل الفاتورة الشهرية بالشيكل"
+                              className="w-full accent-[#f37021] cursor-pointer h-2 rounded-lg bg-slate-200 dark:bg-slate-800"
+                            />
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              {[
+                                { val: 400, label: 'منزل صغير (400 ₪)' },
+                                { val: 850, label: 'فيلا / عائلة (850 ₪)' },
+                                { val: 1800, label: 'تجاري (1,800 ₪)' },
+                                { val: 3500, label: 'مصنع / مزرعة (3,500 ₪)' },
+                              ].map((preset) => (
+                                <button
+                                  key={preset.val}
+                                  type="button"
+                                  onClick={() => setQuickBillIls(preset.val)}
+                                  className={`px-2.5 py-1 rounded-lg font-bold transition tabular-nums ${
+                                    quickBillIls === preset.val
+                                      ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
+                                      : 'bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-[#f37021]/60'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="lg:col-span-6 space-y-4">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                            <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-center">
+                              <div className="text-lg sm:text-xl font-black font-mono tabular-nums text-[#06294e] dark:text-white">
+                                {estKwh.toLocaleString('en-US')}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                kWh استهلاك شهري
+                              </div>
+                            </div>
+                            <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-center">
+                              <div className="text-lg sm:text-xl font-black font-mono tabular-nums text-[#f37021]">
+                                {estKw} kW
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                القدرة الشمسية الأنسب
+                              </div>
+                            </div>
+                            <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-center">
+                              <div className="text-lg sm:text-xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                                {estBatKwh} kWh
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                سعة بطاريات مقترحة
+                              </div>
+                            </div>
+                            <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-center">
+                              <div className="text-lg sm:text-xl font-black font-mono tabular-nums text-[#06294e] dark:text-amber-300">
+                                حتى {estSavingPct}%
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                خفض متوقع بالفاتورة
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSmartCalcState((prev) => ({
+                                  ...prev,
+                                  monthlyBillIls: quickBillIls,
+                                }));
+                                setSmartCenterTab('calculator');
+                                document.getElementById('ai-energy-consultant')?.scrollIntoView({
+                                  behavior: 'smooth',
+                                });
+                              }}
+                              className="px-4 py-2.5 rounded-lg bg-[#06294e] hover:bg-[#0b396b] dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
+                            >
+                              <Calculator className="w-3.5 h-3.5 text-[#f37021]" />
+                              <span>احسب المنظومة بالتفصيل</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => switchSection('contact')}
+                              className="px-4 py-2.5 rounded-lg bg-[#f37021] hover:bg-[#d95d14] text-white text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap"
+                            >
+                              <span>اطلب معاينة هندسية مجانية</span>
+                              <ArrowUpLeft className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                );
+              })()}
+
               {renderCustomSectionsForPlacement('home')}
 
               {/* 2. Services Grid (6 Modern Cards with Icons) */}
@@ -1169,6 +1303,143 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   </div>
                 </motion.section>
               )}
+
+              {/* 2B. Interactive Sector Solutions Tabs (Residential / Commercial / Agricultural) */}
+              {(() => {
+                const sectorData = {
+                  residential: {
+                    aud: 'سكني' as const,
+                    badge: 'القطاع السكني والفلل',
+                    title: 'استقلالية منزلية وتشغيل مستمر على مدار 24 ساعة',
+                    desc: 'نصمم منظومات هجينة (Hybrid LV/HV) بقدرات 5kW – 20kW تجمع بين الألواح الشمسية عالية الإنتاجية وبطاريات الليثيوم LiFePO4 لتشغيل المكيفات والأجهزة المنزلية بهدوء تام وتخفيض الفاتورة الشهرية.',
+                    specs: [
+                      'تبديل فوري خلال أقل من 4ms عند انقطاع الشبكة (UPS)',
+                      'عواكس Deye هجينة ذكية مع مراقبة كاملة عبر الهاتف (Wi-Fi)',
+                      'هياكل مجلفنة مقاومة للصدأ مع ضمان إنتاجية الألواح 25 سنة',
+                    ],
+                    image: sysResidentialImg,
+                  },
+                  commercial: {
+                    aud: 'تجاري' as const,
+                    badge: 'القطاع التجاري والمصانع',
+                    title: 'خفض ذروة الأحمال النهارية وتأمين خطوط الإنتاج والتبريد',
+                    desc: 'أنظمة ثلاثية الطور (3-Phase 20kW – 100kW+) للمولات، مخازن التبريد، والمصانع مع إمكانية التوسع إلى الجهد العالي (HV) لتخزين الطاقة وتقليص تكلفة التشغيل السنوية بأعلى عائد استثماري.',
+                    specs: [
+                      'موازنة أحمال ثلاثية الطور (Unbalanced 3-Phase Load Support)',
+                      'حماية صناعية متكاملة (SPD DC/AC + لوحات قواطع معتمدة)',
+                      'متابعة دورية وخطط صيانة وقائية مبرمجة للحفاظ على ذروة الكفاءة',
+                    ],
+                    image: sysCommercialImg,
+                  },
+                  agricultural: {
+                    aud: 'زراعي' as const,
+                    badge: 'القطاع الزراعي وضخ الآبار',
+                    title: 'تشغيل الآبار الارتوازية والمزارع بدون وقود أو تكلفة ديزل',
+                    desc: 'عواكس ضخ شمسية متطورة (VFD Solar Pumping) وحلول هجينة مع توربينات الرياح للمناطق المفتوحة والنائية، لضمان ضخ مياه منتظم ومستقر للمزارع والدفيئات الزراعية.',
+                    specs: [
+                      'تشغيل مباشر للمضخات الغاطسة (3-Phase) بتقنية تتبع نقطة الطاقة القصوى MPPT',
+                      'حماية ذكية ضد التشغيل الجاف وتقلبات الجهد والعواصف الرعدية',
+                      'قواعد تثبيت أرضية ومجلفنة مصممة لتحمل الرياح العالية',
+                    ],
+                    image: sysAgriculturalImg,
+                  },
+                }[activeSectorTab];
+
+                return (
+                  <section className="bg-white dark:bg-slate-950 py-14 lg:py-16 border-b border-slate-200 dark:border-slate-800">
+                    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-7">
+                      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                        <div className="space-y-1.5">
+                          <div className="text-xs font-bold text-[#f37021]">حلول مخصصة حسب طبيعة موقعك</div>
+                          <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
+                            اختر قطاعك وتعرّف على البنية الهندسية الأنسب
+                          </h2>
+                        </div>
+                        <div className="inline-flex bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 gap-1 self-start md:self-auto">
+                          {(
+                            [
+                              { id: 'residential', label: 'سكني وفلل', Icon: Sun },
+                              { id: 'commercial', label: 'تجاري ومصانع', Icon: Factory },
+                              { id: 'agricultural', label: 'زراعي وآبار', Icon: Sprout },
+                            ] as const
+                          ).map((tab) => {
+                            const TabIcon = tab.Icon;
+                            const isActive = activeSectorTab === tab.id;
+                            return (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => setActiveSectorTab(tab.id)}
+                                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap ${
+                                  isActive
+                                    ? 'bg-[#06294e] text-white dark:bg-[#f37021]'
+                                    : 'text-slate-600 dark:text-slate-300 hover:text-[#06294e] dark:hover:text-white'
+                                }`}
+                              >
+                                <TabIcon className="w-3.5 h-3.5 shrink-0" />
+                                <span>{tab.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
+                        <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-5">
+                          <div className="space-y-3">
+                            <div className="text-xs font-bold text-[#f37021]">{sectorData.badge}</div>
+                            <h3 className="text-xl sm:text-2xl font-black text-[#06294e] dark:text-white leading-snug">
+                              {sectorData.title}
+                            </h3>
+                            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                              {sectorData.desc}
+                            </p>
+                            <ul className="space-y-2 pt-2 text-xs sm:text-sm text-slate-700 dark:text-slate-200">
+                              {sectorData.specs.map((sp) => (
+                                <li key={sp} className="flex items-start gap-2">
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                  <span>{sp}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAudienceFilter(sectorData.aud);
+                                switchSection('systems');
+                              }}
+                              className="px-5 py-2.5 rounded-lg bg-[#f37021] hover:bg-[#d95d14] text-white text-xs sm:text-sm font-black inline-flex items-center gap-1.5 transition whitespace-nowrap"
+                            >
+                              <span>استعرض منظومات القطاع ({sectorData.aud})</span>
+                              <ArrowUpLeft className="w-4 h-4 shrink-0" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => switchSection('contact')}
+                              className="px-4 py-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-[#06294e] text-[#06294e] dark:text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
+                            >
+                              استشارة هندسية مجانية
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="lg:col-span-5 bg-[#06294e] min-h-[240px]">
+                          <img
+                            src={sectorData.image}
+                            alt={sectorData.badge}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                );
+              })()}
 
               {renderCustomSectionsForPlacement('after_services')}
 
@@ -1234,6 +1505,67 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                   </div>
                 </section>
               )}
+
+              {/* 4B. 4-Step Turnkey Engineering Process */}
+              <section className="bg-white dark:bg-slate-950 pt-14 pb-4">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+                  <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-bold text-[#f37021]">منهجية تنفيذ واضحة وموثقة</div>
+                      <h2 className="text-2xl sm:text-3xl font-black text-[#06294e] dark:text-white">
+                        كيف ننفذ مشروعك في 4 خطوات هندسية؟
+                      </h2>
+                    </div>
+                    <div className="inline-flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-3.5 py-2 self-start md:self-auto">
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      <span>معاينة هندسية مجانية دون أي التزام مسبق</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                    {[
+                      {
+                        step: '01',
+                        title: 'معاينة الموقع وقياس الأحمال',
+                        desc: 'زيارة ميدانية مجانية لدراسة السطح، اتجاه الشمس، والاحتياج الكهربائي الفعلي.',
+                      },
+                      {
+                        step: '02',
+                        title: 'التصميم الهندسي والعقد الرسمي',
+                        desc: 'تقديم مخطط فني وتفاصيل المكونات والكفالات ضمن عقد رسمي شفاف وموثق.',
+                      },
+                      {
+                        step: '03',
+                        title: 'التوريد والتركيب بمعايير IEC',
+                        desc: 'تركيب احترافي للهياكل المجلفنة، القواطع، التأريض، والبطاريات بأيدي مهندسين.',
+                      },
+                      {
+                        step: '04',
+                        title: 'التشغيل الذكي والصيانة',
+                        desc: 'تفعيل تطبيق المراقبة على هاتفك وتوثيق الضمان الرسمي مع متابعة وقائية دورية.',
+                      },
+                    ].map((st) => (
+                      <article
+                        key={st.step}
+                        className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-lg font-black font-mono tabular-nums text-[#f37021]">
+                            {st.step}
+                          </span>
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        </div>
+                        <h3 className="text-base font-black text-[#06294e] dark:text-white leading-snug">
+                          {st.title}
+                        </h3>
+                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {st.desc}
+                        </p>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              </section>
 
               {/* 5. About, Values, Certifications, Testimonials & FAQs */}
               {(!hiddenSections.has('about') ||

@@ -28,6 +28,7 @@ import {
   QuotationContractDraft,
   SavedContract,
   SavedQuotation,
+  SolarSystemPackage,
   Supplier,
   WaReminderLogEntry,
   WaScheduleConfig,
@@ -88,6 +89,8 @@ import {
   BatteryCharging,
   PlugZap,
   ShieldAlert,
+  Eye,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { buildWhatsAppUrl, normalizeWhatsAppPhone } from '../utils/whatsapp';
@@ -222,6 +225,7 @@ interface ContractsViewProps {
   onAddContractAttachment?: (attachment: ContractAttachment) => void;
   onDeleteContractAttachment?: (attachmentId: string) => void;
   energySettings?: EnergySettings;
+  solarSystems?: SolarSystemPackage[];
 }
 
 const EQUIPMENT_CATEGORIES = [
@@ -506,6 +510,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   onAddContractAttachment,
   onDeleteContractAttachment,
   energySettings,
+  solarSystems = [],
 }) => {
   const { settings, updateSettings } = useAppSettings();
   const [subTab, setSubTab] = useState<ContractsSubTab>(initialSubTab);
@@ -633,14 +638,70 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     mode?: 'image' | 'table';
   } | null>(null);
 
-  // Quick Add Bar state
+  // Quick Add Bar & Filter State
   const [quickEqId, setQuickEqId] = useState<string>(() => catalog[0]?.id || '');
   const [quickQty, setQuickQty] = useState<number>(1);
   const [quickSupId, setQuickSupId] = useState<string>(() => catalog[0]?.suppliers[0]?.supplierId || '');
+  const [quickEqSearch, setQuickEqSearch] = useState<string>('');
+  const [clientQuickSearch, setClientQuickSearch] = useState<string>('');
 
   // Warehouse Product Picker for Smart Pricing
   const [smartProdId, setSmartProdId] = useState<string>(() => products[0]?.id || '');
   const [smartProdQty, setSmartProdQty] = useState<number>(1);
+  const [smartProdSearch, setSmartProdSearch] = useState<string>('');
+
+  // Accordion Steps & Delete Confirmation State
+  const [confirmDeleteContractId, setConfirmDeleteContractId] = useState<string | null>(null);
+  const [editorMobilePane, setEditorMobilePane] = useState<'form' | 'preview'>('form');
+  const [sidebarSteps, setSidebarSteps] = useState<{
+    basics: boolean;
+    equipment: boolean;
+    pricing: boolean;
+    extras: boolean;
+  }>({
+    basics: true,
+    equipment: true,
+    pricing: false,
+    extras: false,
+  });
+
+  const toggleSidebarStep = (step: keyof typeof sidebarSteps) => {
+    setSidebarSteps((prev) => ({ ...prev, [step]: !prev[step] }));
+  };
+
+  const setAllSidebarSteps = (open: boolean) => {
+    setSidebarSteps({ basics: open, equipment: open, pricing: open, extras: open });
+  };
+
+  const filteredQuickCatalog = useMemo(() => {
+    const q = quickEqSearch.trim().toLowerCase();
+    if (!q) return catalog;
+    return catalog.filter(
+      (eq) => eq.name.toLowerCase().includes(q) || eq.category.toLowerCase().includes(q)
+    );
+  }, [catalog, quickEqSearch]);
+
+  const filteredSmartProducts = useMemo(() => {
+    const q = smartProdSearch.trim().toLowerCase();
+    if (!q) return products;
+    return products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.brand || '').toLowerCase().includes(q) ||
+        (p.model || '').toLowerCase().includes(q)
+    );
+  }, [products, smartProdSearch]);
+
+  const filteredClientsForContract = useMemo(() => {
+    const q = clientQuickSearch.trim().toLowerCase();
+    if (!q) return clients;
+    return clients.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.address.toLowerCase().includes(q)
+    );
+  }, [clients, clientQuickSearch]);
 
   // Catalog Modal & Preview state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -1981,22 +2042,36 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   };
 
   const handleDeleteSavedContract = (id: string) => {
-    if (savedContracts.length <= 1) {
-      showNotice('يجب بقاء عقد واحد على الأقل في السجل.');
-      return;
-    }
     const remaining = savedContracts.filter((c) => c.id !== id);
     if (onDeleteSavedContract) {
       onDeleteSavedContract(id);
     } else {
       setLocalFallbackContracts(remaining);
     }
+    setConfirmDeleteContractId(null);
     if (activeContractId === id) {
       const nextTarget = remaining.find((c) => !isContractArchived(c.state)) || remaining[0];
       if (nextTarget) {
         hasUserEditedRef.current = false;
         setActiveContractId(nextTarget.id);
         _setState(nextTarget.state);
+      } else {
+        const freshId = `sc-${Date.now()}`;
+        const freshNum = `RW-2026-0101`;
+        const freshState: ContractState = {
+          ...DEFAULT_CONTRACT_STATE,
+          contractNumber: freshNum,
+          contractDate: new Date().toISOString().split('T')[0],
+          clientName: 'عميل جديد',
+          clientId: '',
+          clientPhone: '',
+          contractTotal: 0,
+          downPayment: 0,
+          selectedItems: [],
+        };
+        hasUserEditedRef.current = false;
+        setActiveContractId(freshId);
+        _setState(freshState);
       }
     }
     showNotice('تم حذف العقد نهائياً من السجل.');
@@ -3921,7 +3996,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center justify-between gap-1.5 pt-1 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 text-[11px]">
                         <button
                           type="button"
                           onClick={() => handleSetContractStatus(sc.id, 'completed')}
@@ -3949,14 +4024,33 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           <Ban className="w-3.5 h-3.5" />
                           ملغي
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSavedContract(sc.id)}
-                          className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/20"
-                          title="حذف نهائي"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteContractId === sc.id ? (
+                          <div className="flex items-center gap-1 bg-rose-500/15 border border-rose-500/35 rounded-lg p-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSavedContract(sc.id)}
+                              className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px]"
+                            >
+                              تأكيد
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteContractId(null)}
+                              className="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px]"
+                            >
+                              إلغاء
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteContractId(sc.id)}
+                            className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/20"
+                            title="حذف نهائي"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -4176,7 +4270,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                         </button>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
                         <button
                           type="button"
                           onClick={() => handleReuseContractForNewClient(sc)}
@@ -4185,14 +4279,33 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           <Copy className="w-3.5 h-3.5" />
                           نسخ كعقد نشط جديد
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSavedContract(sc.id)}
-                          className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/20"
-                          title="حذف نهائي"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteContractId === sc.id ? (
+                          <div className="flex items-center gap-1 bg-rose-500/15 border border-rose-500/35 rounded-lg p-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSavedContract(sc.id)}
+                              className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px]"
+                            >
+                              تأكيد
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteContractId(null)}
+                              className="px-1.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px]"
+                            >
+                              إلغاء
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteContractId(sc.id)}
+                            className="p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/20"
+                            title="حذف نهائي"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -4207,6 +4320,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         <QuotationBuilderView
           products={products}
           clients={clients}
+          solarSystems={solarSystems}
           savedQuotations={savedQuotations}
           onSaveQuotation={(q) => {
             if (onSaveQuotation) {
@@ -4436,6 +4550,36 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 عقد جديد
               </button>
 
+              {confirmDeleteContractId === activeContractId ? (
+                <div className="flex items-center gap-1 bg-rose-500/15 border border-rose-500/40 rounded-xl px-2 py-1 text-xs">
+                  <span className="text-rose-200 font-bold text-[11px]">تأكيد الحذف؟</span>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSavedContract(activeContractId)}
+                    className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
+                  >
+                    حذف
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteContractId(null)}
+                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteContractId(activeContractId)}
+                  className="px-2.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/25 text-xs font-bold transition inline-flex items-center gap-1"
+                  title="حذف العقد المفتوح حالياً"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">حذف</span>
+                </button>
+              )}
+
               <select
                 value={state.currency}
                 onChange={(e) => updateField('currency', e.target.value as ContractCurrencyCode)}
@@ -4546,15 +4690,93 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             </div>
           </div>
 
+          {/* Mobile Form/Preview Toggle */}
+          <div className="no-print flex xl:hidden items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-2xl p-2">
+            <button
+              type="button"
+              onClick={() => setEditorMobilePane('form')}
+              className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                editorMobilePane === 'form'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              خطوات تعديل العقد
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditorMobilePane('preview')}
+              className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                editorMobilePane === 'preview'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              معاينة الورق الرسمي A4
+            </button>
+          </div>
+
           {/* Workspace Grid: Editor Controls + A4 Live Preview */}
-          <div className="grid grid-cols-1 xl:grid-cols-[400px_1fr] gap-5 items-start print:block">
-            {/* Editor Controls Panel (Theme-Safe Contrast) */}
-            <aside className="no-print bg-slate-900/95 text-white rounded-2xl border border-slate-800 shadow-xl p-4 space-y-3.5 xl:sticky xl:top-20 xl:max-h-[calc(100vh-100px)] xl:overflow-y-auto">
-              {/* 1. Contract Type & Basic Info */}
-              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60">
-                <h3 className="text-sm font-extrabold text-amber-400 border-b border-slate-800 pb-1.5 mb-2.5">
-                  1. نوع العقد والإعدادات الأساسية
-                </h3>
+          <div className="grid grid-cols-1 xl:grid-cols-[410px_1fr] gap-5 items-start print:block">
+            {/* Editor Controls Panel (Accordion Steps) */}
+            <aside
+              className={`no-print bg-slate-900/95 text-white rounded-2xl border border-slate-800 shadow-xl p-3.5 space-y-2.5 xl:sticky xl:top-20 xl:max-h-[calc(100vh-100px)] xl:overflow-y-auto ${
+                editorMobilePane === 'preview' ? 'hidden xl:block' : 'block'
+              }`}
+            >
+              {/* Accordion Header Controls */}
+              <div className="flex items-center justify-between gap-2 px-1 pb-2 border-b border-slate-800 text-xs">
+                <span className="font-black text-slate-200 flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400" />
+                  إعداد العقد خطوة بخطوة
+                </span>
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setAllSidebarSteps(true)}
+                    className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold transition"
+                  >
+                    توسيع الكل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAllSidebarSteps(false)}
+                    className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 font-bold transition"
+                  >
+                    طي الكل
+                  </button>
+                </div>
+              </div>
+
+              {/* STEP 1: Contract Type, Dates & Client */}
+              <div className="border border-slate-800 rounded-xl bg-slate-950/60 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => toggleSidebarStep('basics')}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right hover:bg-slate-900/70 transition"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-amber-400">
+                      1. نوع العقد وبيانات العميل
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                      {state.contractNumber} · {state.clientName || 'عميل جديد'}
+                    </div>
+                  </div>
+                  {sidebarSteps.basics ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                </button>
+                {sidebarSteps.basics && (
+                  <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-slate-800/80">
+                    <div>
+                      <h3 className="text-xs font-extrabold text-slate-300 mb-2">
+                        نوع العقد والإعدادات الأساسية
+                      </h3>
 
                 <div className="grid grid-cols-3 gap-1.5 mb-3">
                   {[
@@ -4679,24 +4901,35 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               </div>
 
               {/* 2. Client Details */}
-              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2.5 gap-2">
-                  <h3 className="text-sm font-extrabold text-amber-400">2. بيانات الطرف الثاني</h3>
+              <div className="border-t border-slate-800 pt-3">
+                <div className="flex flex-col gap-2 border-b border-slate-800 pb-2 mb-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-extrabold text-amber-400">بيانات الطرف الثاني (العميل)</h3>
+                  </div>
                   {clients.length > 0 && (
-                    <select
-                      defaultValue=""
-                      onChange={(e) => handleSelectExistingClient(e.target.value)}
-                      className="text-[11px] px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-amber-300 font-bold max-w-[155px]"
-                    >
-                      <option value="" disabled>
-                        استيراد زبون...
-                      </option>
-                      {clients.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        value={clientQuickSearch}
+                        onChange={(e) => setClientQuickSearch(e.target.value)}
+                        placeholder="بحث زبون..."
+                        className="text-[11px] px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-white focus:outline-none focus:border-amber-500"
+                      />
+                      <select
+                        defaultValue=""
+                        onChange={(e) => handleSelectExistingClient(e.target.value)}
+                        className="text-[11px] px-2 py-1 rounded-lg border border-slate-700 bg-slate-950 text-amber-300 font-bold"
+                      >
+                        <option value="" disabled>
+                          استيراد زبون ({filteredClientsForContract.length})...
                         </option>
-                      ))}
-                    </select>
+                        {filteredClientsForContract.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   )}
                 </div>
 
@@ -4739,15 +4972,44 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   </div>
                 </div>
               </div>
+                  </div>
+                )}
+              </div>
 
+              {/* STEP 2: Embedded or Standalone Maintenance */}
+              {(state.contractType === 'turnkey' || state.contractType === 'maintenance') && (
+                <div className="border border-emerald-500/30 rounded-xl bg-slate-950/60 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => toggleSidebarStep('extras')}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right hover:bg-slate-900/70 transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-emerald-400">
+                        2. الصيانة الرسمية والمتابعة الدورية
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                        {state.contractType === 'turnkey'
+                          ? `مدمجة ${Number(state.freeMaintMonths) === 12 ? '12 شهراً' : '6 أشهر'}`
+                          : `عقد صيانة (${state.visitsPerYear} زيارات/سنة)`}
+                      </div>
+                    </div>
+                    {sidebarSteps.extras ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-emerald-400 shrink-0" />
+                    )}
+                  </button>
+                  {sidebarSteps.extras && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-800/80 space-y-2.5">
               {/* Turnkey Unified Embedded Maintenance Duration (6 Months or 1 Year) */}
               {state.contractType === 'turnkey' && (() => {
                 const instDate = state.installationDate || state.contractDate;
                 const freeM = Number(state.freeMaintMonths) === 12 ? 12 : 6;
                 const embeddedEnd = addMonthsIso(instDate, freeM);
                 return (
-                  <div className="border border-emerald-500/35 rounded-xl p-3.5 bg-emerald-500/5 space-y-2.5">
-                    <h3 className="text-sm font-extrabold text-emerald-400 border-b border-emerald-500/20 pb-1.5">
+                  <div className="border border-emerald-500/35 rounded-xl p-3 bg-emerald-500/5 space-y-2.5">
+                    <h3 className="text-xs font-extrabold text-emerald-400 border-b border-emerald-500/20 pb-1.5">
                       الصيانة الرسمية المدمجة (6 أشهر أو سنة)
                     </h3>
                     <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
@@ -4963,12 +5225,34 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   </div>
                 );
               })()}
+                    </div>
+                  )}
+                </div>
+              )}
 
-              {/* 3. Capacities, Supplier-Based Pricing & Payment Split */}
-              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60 space-y-3">
-                <h3 className="text-sm font-extrabold text-amber-400 border-b border-slate-800 pb-1.5">
-                  3. القدرات والتسعير من الموردين وتوزيع الدفع
-                </h3>
+              {/* STEP 3: Capacities, Supplier Pricing, Warehouse Items & Payments */}
+              <div className="border border-slate-800 rounded-xl bg-slate-950/60 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => toggleSidebarStep('pricing')}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right hover:bg-slate-900/70 transition"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-amber-400">
+                      3. القدرات، التسعير، والدفعات
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate mt-0.5 font-mono tabular-nums">
+                      {metrics.inverterKw.toFixed(1)} kW · الإجمالي: {formatMoney(state.contractTotal)}
+                    </div>
+                  </div>
+                  {sidebarSteps.pricing ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                </button>
+                {sidebarSteps.pricing && (
+                  <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-800/80">
                 <div className="grid grid-cols-3 gap-2">
                   <div className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
                     <div className="text-sm font-extrabold text-amber-400 font-mono">{metrics.inverterKw.toFixed(1)} kW</div>
@@ -5088,18 +5372,34 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     </span>
                   </div>
 
-                  {/* Warehouse Products Selector */}
+                  {/* Warehouse Products Selector (Searchable) */}
                   <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 space-y-2">
                     <div className="text-[11px] font-bold text-sky-300">
                       ربط أصناف المستودع (يسحب سعر البيع تلقائياً)
                     </div>
+                    <input
+                      type="text"
+                      value={smartProdSearch}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSmartProdSearch(val);
+                        const match = products.find(
+                          (p) =>
+                            p.name.toLowerCase().includes(val.trim().toLowerCase()) ||
+                            (p.brand || '').toLowerCase().includes(val.trim().toLowerCase())
+                        );
+                        if (match) setSmartProdId(match.id);
+                      }}
+                      placeholder="ابحث عن صنف بالمستودع..."
+                      className="w-full px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 text-white text-[11px] focus:outline-none focus:border-sky-400"
+                    />
                     <div className="grid grid-cols-[1fr_56px_auto] gap-1.5 items-end">
                       <select
                         value={smartProdId}
                         onChange={(e) => setSmartProdId(e.target.value)}
                         className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-white text-[11px]"
                       >
-                        {products.map((p) => (
+                        {filteredSmartProducts.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name} — بيع {p.sellingPrice}₪ / شراء {p.costPrice}₪ ({p.unit}) [متوفر: {p.stockQty}]
                           </option>
@@ -5637,7 +5937,6 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     />
                   </div>
                 </div>
-              </div>
 
               {/* 3B. Steel & Accessories Calculator (Appendix 2) */}
               {state.contractType !== 'supply' && (
@@ -5834,44 +6133,82 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   </div>
                 )}
               </div>
+                  </div>
+                )}
+              </div>
 
-              {/* 4. Selected Goods & Suppliers */}
-              <div className="border border-slate-800 rounded-xl p-3.5 bg-slate-950/60">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2.5">
-                  <h3 className="text-sm font-extrabold text-amber-400">
-                    4. معدات الملحق ({state.selectedItems.length})
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setIsModalOpen(true)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-bold transition"
-                  >
-                    + من الكتالوج
-                  </button>
-                </div>
-
-                {/* Quick Add Bar */}
-                <div className="bg-slate-900 border border-dashed border-slate-700 rounded-xl p-2.5 mb-2.5 space-y-2 text-xs">
-                  <div className="text-[11px] font-bold text-slate-300">⚡ إضافة سريعة لبند إلى العقد</div>
-                  <div className="grid grid-cols-[1fr_62px_auto] gap-1.5 items-end">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-400 mb-0.5">البضاعة / المعدة</label>
-                      <select
-                        value={quickEqId}
-                        onChange={(e) => setQuickEqId(e.target.value)}
-                        className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px]"
-                      >
-                        {catalog.map((eq) => {
-                          const prod = findLinkedProduct(eq);
-                          return (
-                            <option key={eq.id} value={eq.id}>
-                              {eq.category}: {eq.name}
-                              {prod ? ` [${prod.stockQty}]` : ''}
-                            </option>
-                          );
-                        })}
-                      </select>
+              {/* STEP 4: Selected Goods & Suppliers */}
+              <div className="border border-slate-800 rounded-xl bg-slate-950/60 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => toggleSidebarStep('equipment')}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-right hover:bg-slate-900/70 transition"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-amber-400">
+                      4. معدات الملحق والكتالوج ({state.selectedItems.length})
                     </div>
+                    <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                      {systemCounts.panelCount} لوح · {metrics.batteryKwh.toFixed(1)} kWh بطاريات
+                    </div>
+                  </div>
+                  {sidebarSteps.equipment ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                </button>
+                {sidebarSteps.equipment && (
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-800/80">
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2.5">
+                      <span className="text-[11px] font-bold text-slate-300">إدارة البنود المختارة</span>
+                      <button
+                        type="button"
+                        onClick={() => setIsModalOpen(true)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-bold transition"
+                      >
+                        + تصفح الكتالوج
+                      </button>
+                    </div>
+
+                    {/* Quick Add Bar (with Search) */}
+                    <div className="bg-slate-900 border border-dashed border-slate-700 rounded-xl p-2.5 mb-2.5 space-y-2 text-xs">
+                      <div className="text-[11px] font-bold text-slate-300">إضافة سريعة لبند إلى العقد</div>
+                      <input
+                        type="text"
+                        value={quickEqSearch}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setQuickEqSearch(val);
+                          const match = catalog.find(
+                            (eq) =>
+                              eq.name.toLowerCase().includes(val.trim().toLowerCase()) ||
+                              eq.category.toLowerCase().includes(val.trim().toLowerCase())
+                          );
+                          if (match) setQuickEqId(match.id);
+                        }}
+                        placeholder="ابحث بالكتالوج (مثال: Deye، لوح، بطارية)..."
+                        className="w-full px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px] focus:outline-none focus:border-amber-500"
+                      />
+                      <div className="grid grid-cols-[1fr_62px_auto] gap-1.5 items-end">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-400 mb-0.5">البضاعة / المعدة</label>
+                          <select
+                            value={quickEqId}
+                            onChange={(e) => setQuickEqId(e.target.value)}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-950 text-white text-[11px]"
+                          >
+                            {filteredQuickCatalog.map((eq) => {
+                              const prod = findLinkedProduct(eq);
+                              return (
+                                <option key={eq.id} value={eq.id}>
+                                  {eq.category}: {eq.name}
+                                  {prod ? ` [${prod.stockQty}]` : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
                     <div>
                       <label className="block text-[10px] font-bold text-slate-400 mb-0.5">الكمية</label>
                       <input
@@ -5990,11 +6327,17 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                     })}
                   </div>
                 )}
+                  </div>
+                )}
               </div>
             </aside>
 
             {/* Right A4 Preview Container */}
-            <main className="print-only-container flex flex-col items-center gap-4 overflow-x-auto pb-8">
+            <main
+              className={`print-only-container flex-col items-center gap-4 overflow-x-auto pb-8 print:!flex ${
+                editorMobilePane === 'form' ? 'hidden xl:flex' : 'flex'
+              }`}
+            >
               <div
                 ref={contractPrintRef}
                 className="contract-preview-stage flex flex-col items-center gap-6"

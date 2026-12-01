@@ -2865,6 +2865,7 @@ function AppContent() {
                       <ContractsView
                         clients={clients}
                         products={products}
+                        solarSystems={solarSystems}
                         catalog={contractCatalog}
                         onCatalogChange={updateContractCatalog}
                         suppliersDirectory={suppliersDirectory}
@@ -2919,6 +2920,7 @@ function AppContent() {
                         onAddProject={handleAddProject}
                         onUpdateProjectStatus={handleUpdateProjectStatus}
                         onToggleMilestoneStatus={handleToggleMilestoneStatus}
+                        onDeleteProject={handleDeleteProject}
                       />
                     )}
                     {activeTab === 'inventory' && (
@@ -2996,6 +2998,7 @@ function AppContent() {
                         products={products}
                         onAddSystem={handleAddSolarSystem}
                         onUpdateSystem={handleUpdateSolarSystem}
+                        onDeleteSystem={handleDeleteSolarSystem}
                         onUpdateProduct={handleUpdateProduct}
                         onAddProject={handleAddProject}
                         initialSubTab={solarSubTab}
