@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { CURRENCY_META } from '../utils/settings';
 import { THEME_OPTIONS } from './Navbar';
 import { RawafidLogo, OFFICIAL_LOGO_PATH } from './RawafidLogo';
+import { DEFAULT_PUBLIC_OFFICES } from '../services/publicCatalogSync';
 import {
   Settings,
   Building2,
@@ -487,6 +488,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 placeholder="info@rawafid-energy.com"
                 className="w-full bg-slate-950 border border-sky-500/40 rounded-xl px-3 py-2 text-sky-300 font-mono focus:outline-none focus:border-sky-400"
               />
+            </div>
+            <div className="sm:col-span-2 pt-2 border-t border-slate-800/80 space-y-2">
+              <div className="text-[11px] font-bold text-amber-300">أرقام واتساب الفروع (دورا / السموع)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {(settings.publicSiteConfig?.offices && settings.publicSiteConfig.offices.length > 0
+                  ? settings.publicSiteConfig.offices
+                  : DEFAULT_PUBLIC_OFFICES
+                ).map((off, idx, list) => (
+                  <div key={off.id || idx} className="space-y-1">
+                    <label className="block text-[11px] text-slate-300 font-medium">
+                      واتساب {off.name || `فرع 0${idx + 1}`}
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={off.whatsappNumber ?? off.phone ?? ''}
+                      onChange={(e) => {
+                        const nextOffices = list.map((item, i) =>
+                          i === idx
+                            ? { ...item, whatsappNumber: e.target.value, phone: e.target.value }
+                            : item
+                        );
+                        updateSettings({
+                          publicSiteConfig: {
+                            ...(settings.publicSiteConfig || {}),
+                            offices: nextOffices,
+                          },
+                        });
+                      }}
+                      placeholder="059XXXXXXX"
+                      className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-2 text-emerald-300 font-mono focus:outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 

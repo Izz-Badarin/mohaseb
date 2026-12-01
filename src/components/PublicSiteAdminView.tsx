@@ -461,6 +461,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
           name: 'مكتب جديد',
           address: 'الخليل — فلسطين',
           phone: '059',
+          whatsappNumber: '059',
           hours: 'السبت – الخميس · 8:30 صباحاً – 5:00 مساءً',
         },
       ],
@@ -1889,6 +1890,37 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   </span>
                 </div>
               </div>
+
+              <div className="md:col-span-2 lg:col-span-3 pt-2 border-t border-slate-800/80 space-y-2.5">
+                <div className="text-xs font-black text-amber-300">
+                  أرقام واتساب الفروع في قسم «تواصل معنا» (فرع دورا وفرع السموع)
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {officesList.map((off, idx) => (
+                    <div
+                      key={off.id || idx}
+                      className="flex flex-col sm:flex-row sm:items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-xl p-3"
+                    >
+                      <span className="text-xs font-bold text-slate-200 sm:min-w-[140px]">
+                        {off.name || `فرع 0${idx + 1}`}
+                      </span>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={off.whatsappNumber ?? off.phone ?? ''}
+                        onChange={(e) =>
+                          updateOffice(idx, {
+                            whatsappNumber: e.target.value,
+                            phone: e.target.value,
+                          })
+                        }
+                        placeholder="059XXXXXXX"
+                        className="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-emerald-500/40 text-xs text-emerald-300 font-mono tabular-nums focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </section>
 
@@ -2384,7 +2416,7 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                   <span>مكاتب الشركة ومراكز الخدمة (تظهر في قسم تواصل معنا فقط)</span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  تظهر المكاتب المعتمدة حصراً في خانة «تواصل معنا» عبر أزرار واتساب دون إظهار أرقام الهاتف أو أي أسماء شخصية.
+                  يمكنك تعديل اسم كل فرع ورقم الواتساب الخاص به (دورا / السموع أو أي فرع إضافي) ليظهر مباشرة في خانة «تواصل معنا».
                 </p>
               </div>
               <button
@@ -2428,21 +2460,32 @@ export const PublicSiteAdminView: React.FC<PublicSiteAdminViewProps> = ({
                     )}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={off.name}
-                      onChange={(e) => updateOffice(idx, { name: e.target.value })}
-                      placeholder="اسم المكتب (مثال: مكتب السموع)"
-                      className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
-                    />
-                    <input
-                      type="text"
-                      value={off.phone || ''}
-                      onChange={(e) => updateOffice(idx, { phone: e.target.value })}
-                      placeholder="رقم الهاتف / الواتساب"
-                      dir="ltr"
-                      className="px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-amber-300 font-mono tabular-nums focus:outline-none focus:border-amber-500"
-                    />
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-400 mb-1">اسم المكتب / الفرع</label>
+                      <input
+                        type="text"
+                        value={off.name}
+                        onChange={(e) => updateOffice(idx, { name: e.target.value })}
+                        placeholder="اسم المكتب (مثال: مكتب السموع)"
+                        className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white font-bold focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-emerald-300 mb-1">رقم الواتساب للفرع</label>
+                      <input
+                        type="text"
+                        value={off.whatsappNumber ?? off.phone ?? ''}
+                        onChange={(e) =>
+                          updateOffice(idx, {
+                            whatsappNumber: e.target.value,
+                            phone: e.target.value,
+                          })
+                        }
+                        placeholder="رقم الواتساب"
+                        dir="ltr"
+                        className="w-full px-2.5 py-2 rounded-lg bg-slate-900 border border-emerald-500/40 text-xs text-emerald-300 font-mono tabular-nums focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
                   </div>
                   <input
                     type="text"

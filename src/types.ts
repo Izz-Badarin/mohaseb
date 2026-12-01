@@ -761,6 +761,7 @@ export interface PublicOfficeConfig {
   name: string;
   address: string;
   phone?: string;
+  whatsappNumber?: string;
   hours?: string;
 }
 

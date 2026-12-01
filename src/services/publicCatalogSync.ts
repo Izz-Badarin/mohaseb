@@ -1011,13 +1011,25 @@ export function sanitizePublicSiteConfig(
         ? (preserveEmpty ? cfg.contactEmail : cfg.contactEmail.trim()).slice(0, 160)
         : '',
     officesTitle: str(cfg.officesTitle, DEFAULT_PUBLIC_SITE_CONFIG.officesTitle || 'مكاتبنا ومراكز الخدمة', 120),
-    offices: rawOffices.map((off, idx) => ({
-      id: String(off?.id || `off-${idx + 1}`).slice(0, 40),
-      name: str(off?.name, DEFAULT_PUBLIC_OFFICES[idx]?.name || `مكتب ${idx + 1}`, 80),
-      address: str(off?.address, DEFAULT_PUBLIC_OFFICES[idx]?.address || 'الخليل - فلسطين', 180),
-      phone: typeof off?.phone === 'string' ? (preserveEmpty ? off.phone : off.phone.trim()).slice(0, 32) : DEFAULT_PUBLIC_OFFICES[idx]?.phone || '',
-      hours: typeof off?.hours === 'string' ? (preserveEmpty ? off.hours : off.hours.trim()).slice(0, 120) : DEFAULT_PUBLIC_OFFICES[idx]?.hours || '',
-    })),
+    offices: rawOffices.map((off, idx) => {
+      const fallbackPhone = DEFAULT_PUBLIC_OFFICES[idx]?.phone || '';
+      const rawPhone =
+        typeof off?.phone === 'string'
+          ? (preserveEmpty ? off.phone : off.phone.trim()).slice(0, 32)
+          : fallbackPhone;
+      const rawWa =
+        typeof off?.whatsappNumber === 'string'
+          ? (preserveEmpty ? off.whatsappNumber : off.whatsappNumber.trim()).slice(0, 32)
+          : rawPhone;
+      return {
+        id: String(off?.id || `off-${idx + 1}`).slice(0, 40),
+        name: str(off?.name, DEFAULT_PUBLIC_OFFICES[idx]?.name || `مكتب ${idx + 1}`, 80),
+        address: str(off?.address, DEFAULT_PUBLIC_OFFICES[idx]?.address || 'الخليل - فلسطين', 180),
+        phone: rawPhone,
+        whatsappNumber: rawWa,
+        hours: typeof off?.hours === 'string' ? (preserveEmpty ? off.hours : off.hours.trim()).slice(0, 120) : DEFAULT_PUBLIC_OFFICES[idx]?.hours || '',
+      };
+    }),
     footerNote: cleanCopyStr(
       cfg.footerNote,
       DEFAULT_PUBLIC_SITE_CONFIG.footerNote || '',

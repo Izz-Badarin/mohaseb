@@ -1980,55 +1980,26 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3">
+                  {siteConfig.contactEmail && siteConfig.contactEmail.trim() && (
+                    <a
+                      href={`mailto:${siteConfig.contactEmail.trim()}`}
+                      className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#f37021]/60 rounded-2xl p-4 flex items-center justify-between gap-3 transition"
+                    >
                       <div className="space-y-1 min-w-0">
-                        <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                          <span>الواتساب المباشر</span>
+                        <div className="text-[11px] font-bold text-[#f37021] flex items-center gap-1.5">
+                          <Mail className="w-3.5 h-3.5 shrink-0" />
+                          <span>البريد الإلكتروني الرسمي</span>
                         </div>
-                        <a
-                          href={`tel:${primaryPhone.replace(/[^\d+]/g, '')}`}
+                        <div
                           dir="ltr"
-                          className="inline-block font-mono text-sm font-black text-[#06294e] dark:text-white hover:text-[#f37021] transition"
+                          className="font-mono text-xs sm:text-sm font-black text-[#06294e] dark:text-white truncate"
                         >
-                          {primaryPhone}
-                        </a>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openWhatsAppInquiry(
-                            `السلام عليكم ${company.companyNameAr}، أود الاستفسار عن أنظمة الطاقة الشمسية.`
-                          )
-                        }
-                        className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shrink-0 transition"
-                      >
-                        مراسلة
-                      </button>
-                    </div>
-
-                    {siteConfig.contactEmail && siteConfig.contactEmail.trim() && (
-                      <a
-                        href={`mailto:${siteConfig.contactEmail.trim()}`}
-                        className="bg-[#f8fafc] dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-[#f37021]/60 rounded-2xl p-4 flex items-center justify-between gap-3 transition"
-                      >
-                        <div className="space-y-1 min-w-0">
-                          <div className="text-[11px] font-bold text-[#f37021] flex items-center gap-1.5">
-                            <Mail className="w-3.5 h-3.5 shrink-0" />
-                            <span>البريد الإلكتروني الرسمي</span>
-                          </div>
-                          <div
-                            dir="ltr"
-                            className="font-mono text-xs sm:text-sm font-black text-[#06294e] dark:text-white truncate"
-                          >
-                            {siteConfig.contactEmail.trim()}
-                          </div>
+                          {siteConfig.contactEmail.trim()}
                         </div>
-                        <ArrowUpLeft className="w-4 h-4 text-slate-400 shrink-0" />
-                      </a>
-                    )}
-                  </div>
+                      </div>
+                      <ArrowUpLeft className="w-4 h-4 text-slate-400 shrink-0" />
+                    </a>
+                  )}
 
                   <div className="space-y-3">
                     <div className="text-xs font-black text-[#06294e] dark:text-slate-300">
@@ -2036,7 +2007,7 @@ export const PublicShowcaseLanding: React.FC<PublicShowcaseLandingProps> = ({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {officesList.map((office) => {
-                        const officePhone = (office.phone || '').trim() || primaryPhone;
+                        const officePhone = (office.whatsappNumber || office.phone || '').trim() || primaryPhone;
                         return (
                           <div
                             key={office.id}
