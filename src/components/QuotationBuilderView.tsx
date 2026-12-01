@@ -97,7 +97,7 @@ interface QuotationBuilderViewProps {
   onClearFocusQuoteId?: () => void;
   onSaveQuotation: (quotation: SavedQuotation) => void;
   onDeleteQuotation: (id: string) => void;
-  onConvertToContract?: (draft: QuotationContractDraft) => void;
+  onConvertToContract?: (draft: QuotationContractDraft) => { contractId: string; contractNumber: string } | void;
 }
 
 type QuoteSubView = 'kanban' | 'cards' | 'builder' | 'archive';
@@ -751,13 +751,20 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     }
     const targetVer = versionNo || q.currentVersion || 1;
     const draft = buildContractDraftFromQuotation(q, vatRate, targetVer);
+    const conversionResult = onConvertToContract(draft);
 
     const updated: SavedQuotation = {
       ...q,
       status: 'converted',
+      ...(conversionResult?.contractId ? { convertedContractId: conversionResult.contractId } : {}),
+      ...(conversionResult?.contractNumber
+        ? { convertedContractNumber: conversionResult.contractNumber }
+        : {}),
       activityLogs: appendQuotationLog(q.activityLogs, {
         action: 'تحويل إلى عقد رسمي',
-        details: `تم تحويل الإصدار V${targetVer} إلى عقد رسمي بقيمة ${formatMoney(draft.totalAmountIls)}`,
+        details: `تم تحويل الإصدار V${targetVer} إلى عقد رسمي${
+          conversionResult?.contractNumber ? ` رقم ${conversionResult.contractNumber}` : ''
+        } بقيمة ${formatMoney(draft.totalAmountIls)}`,
         actor: actorName,
         oldStatus: normStatus,
         newStatus: 'converted',
@@ -771,7 +778,6 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setCompareQuoteId(null);
     setOpenMenuQuoteId(null);
     setPendingConvertQuote(null);
-    onConvertToContract(draft);
   };
 
   const handleNewBlankQuotation = () => {

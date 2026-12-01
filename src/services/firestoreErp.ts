@@ -21,6 +21,7 @@ import {
 } from '../firebase';
 import {
   AppSettings,
+  AuditLogRecord,
   ContractEquipmentItem,
   ContractWizardTemplate,
   Currency,
@@ -808,6 +809,54 @@ export async function savePublicSiteConfigDoc(
       handleFirestoreError(err, OperationType.WRITE, 'public_site_config/main');
     }
   });
+}
+
+export async function appendErpAuditLog(
+  entry: AuditLogRecord,
+  actorEmail?: string
+): Promise<void> {
+  const docId = normalizeDocId(entry.id);
+  const performedBySafe = String(entry.performedBy || actorEmail || 'system@rawafid.ps')
+    .trim()
+    .slice(0, 160);
+  const cleanEntry = stripUndefinedDeep({
+    id: docId,
+    workspaceId: WORKSPACE_ID,
+    entityType: entry.entityType,
+    entityId: String(entry.entityId || docId).trim().slice(0, 160) || docId,
+    entityName: String(entry.entityName || 'سجل نظام').trim().slice(0, 260) || 'سجل نظام',
+    operationType: entry.operationType,
+    fieldChanged: entry.fieldChanged ? String(entry.fieldChanged).slice(0, 160) : undefined,
+    oldValue: entry.oldValue !== undefined ? String(entry.oldValue).slice(0, 500) : undefined,
+    newValue: entry.newValue !== undefined ? String(entry.newValue).slice(0, 500) : undefined,
+    oldPurchasePrice: entry.oldPurchasePrice,
+    newPurchasePrice: entry.newPurchasePrice,
+    oldSalePrice: entry.oldSalePrice,
+    newSalePrice: entry.newSalePrice,
+    oldProfitPercentage: entry.oldProfitPercentage,
+    newProfitPercentage: entry.newProfitPercentage,
+    quantityDelta: entry.quantityDelta,
+    supplierName: entry.supplierName ? String(entry.supplierName).slice(0, 200) : undefined,
+    reason: entry.reason ? String(entry.reason).slice(0, 500) : undefined,
+    performedBy: performedBySafe,
+    performedByName: entry.performedByName
+      ? String(entry.performedByName).slice(0, 180)
+      : undefined,
+    performedByRole: entry.performedByRole
+      ? String(entry.performedByRole).slice(0, 60)
+      : undefined,
+    timestampIso: String(entry.timestampIso || new Date().toISOString()).slice(0, 64),
+    status: entry.status || 'success',
+    ...(actorEmail ? { updatedBy: actorEmail.slice(0, 160) } : {}),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await setDoc(doc(db, ERP_COLLECTIONS.auditLogs, docId), cleanEntry);
+  } catch (err) {
+    console.warn(`Audit log persistence skipped for ${docId}:`, err);
+  }
 }
 
 export type ErpSyncedSnapshot = {

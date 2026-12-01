@@ -31,7 +31,9 @@ import {
   toggleManagedUserStatus,
   updateManagedUser,
 } from '../services/userDirectory';
-import { ManagedUserRecord, ManagedUserRole, UserStatus } from '../types';
+import { AuditLogRecord, ManagedUserRecord, ManagedUserRole, UserStatus } from '../types';
+import { buildSecurityOrUserAuditLog } from '../services/auditService';
+import { appendErpAuditLog } from '../services/firestoreErp';
 
 const ROLE_META: Record<
   ManagedUserRole,
@@ -71,8 +73,28 @@ function parseUserMgmtError(err: unknown): string {
   return raw || 'تعذر تنفيذ العملية المطلوبة.';
 }
 
-export const UserManagementView: React.FC = () => {
+interface UserManagementViewProps {
+  onAuditLog?: (entry: AuditLogRecord) => void;
+}
+
+export const UserManagementView: React.FC<UserManagementViewProps> = ({ onAuditLog }) => {
   const { profile, isSuperAdmin, isAdmin } = useAuth();
+  const auditActor = useMemo(
+    () => ({
+      email: profile?.email || 'system@rawafid.ps',
+      displayName: profile?.displayName || profile?.email || 'مدير النظام',
+      role: profile?.role || 'admin',
+    }),
+    [profile?.displayName, profile?.email, profile?.role]
+  );
+
+  const recordUserAudit = (entry: AuditLogRecord) => {
+    if (onAuditLog) {
+      onAuditLog(entry);
+    } else {
+      void appendErpAuditLog(entry, profile?.email);
+    }
+  };
   const [directoryUsers, setDirectoryUsers] = useState<ManagedUserRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -278,6 +300,18 @@ export const UserManagementView: React.FC = () => {
           role: formRole,
           actorEmail: profile?.email || '',
         });
+        recordUserAudit(
+          buildSecurityOrUserAuditLog({
+            entityType: 'user',
+            entityId: cleanEmail,
+            entityName: `${cleanName} (${cleanEmail})`,
+            operationType: 'create',
+            fieldChanged: 'role',
+            newValue: ROLE_META[formRole].shortLabel,
+            reason: `إضافة مستخدم جديد بصلاحية ${ROLE_META[formRole].shortLabel}`,
+            actor: auditActor,
+          })
+        );
         showToast('ok', `تمت إضافة المستخدم "${cleanName}" بصلاحية ${ROLE_META[formRole].shortLabel}.`);
       } else if (modalMode === 'edit' && editingUser) {
         const isPrimary = isPrimarySuperAdminEmail(editingUser.email);
@@ -303,11 +337,38 @@ export const UserManagementView: React.FC = () => {
             status: safeStatus,
           });
         }
+        const roleChanged = editingUser.role !== safeRole;
+        recordUserAudit(
+          buildSecurityOrUserAuditLog({
+            entityType: 'user',
+            entityId: editingUser.email,
+            entityName: `${cleanName} (${editingUser.email})`,
+            operationType: roleChanged ? 'role_change' : 'update',
+            fieldChanged: roleChanged ? 'role' : 'profile',
+            oldValue: `${ROLE_META[editingUser.role].shortLabel} | ${editingUser.status}`,
+            newValue: `${ROLE_META[safeRole].shortLabel} | ${safeStatus}`,
+            reason: roleChanged
+              ? `تغيير صلاحية المستخدم من ${ROLE_META[editingUser.role].shortLabel} إلى ${ROLE_META[safeRole].shortLabel}`
+              : 'تحديث بيانات المستخدم في دليل الصلاحيات',
+            actor: auditActor,
+          })
+        );
         showToast('ok', `تم تحديث بيانات وصلاحيات "${cleanName}" بنجاح.`);
       }
       setModalMode(null);
       setEditingUser(null);
     } catch (err) {
+      recordUserAudit(
+        buildSecurityOrUserAuditLog({
+          entityType: 'security',
+          entityId: cleanEmail || editingUser?.email || 'user-mgmt',
+          entityName: cleanName || editingUser?.fullName || 'إدارة المستخدمين',
+          operationType: 'permission_denied',
+          reason: parseUserMgmtError(err),
+          actor: auditActor,
+          status: 'failed',
+        })
+      );
       setModalError(parseUserMgmtError(err));
     } finally {
       setSubmitting(false);
@@ -330,6 +391,23 @@ export const UserManagementView: React.FC = () => {
         });
       }
       await toggleManagedUserStatus(target);
+      const nextStatus: UserStatus = target.status === 'active' ? 'disabled' : 'active';
+      recordUserAudit(
+        buildSecurityOrUserAuditLog({
+          entityType: 'user',
+          entityId: target.email,
+          entityName: `${target.fullName} (${target.email})`,
+          operationType: 'update',
+          fieldChanged: 'status',
+          oldValue: target.status,
+          newValue: nextStatus,
+          reason:
+            nextStatus === 'disabled'
+              ? `تعطيل حساب المستخدم ${target.fullName}`
+              : `إعادة تفعيل حساب المستخدم ${target.fullName}`,
+          actor: auditActor,
+        })
+      );
       showToast(
         'ok',
         target.status === 'active'
@@ -345,8 +423,20 @@ export const UserManagementView: React.FC = () => {
 
   const handleConfirmDelete = async (email: string) => {
     setBusyEmail(email);
+    const target = mergedUsers.find((u) => normalizeEmail(u.email) === normalizeEmail(email));
     try {
       await deleteManagedUser(email);
+      recordUserAudit(
+        buildSecurityOrUserAuditLog({
+          entityType: 'user',
+          entityId: email,
+          entityName: target ? `${target.fullName} (${email})` : email,
+          operationType: 'delete',
+          oldValue: target ? ROLE_META[target.role].shortLabel : undefined,
+          reason: `حذف المستخدم ${email} من دليل الصلاحيات`,
+          actor: auditActor,
+        })
+      );
       setConfirmDeleteEmail(null);
       showToast('ok', `تم حذف المستخدم (${email}) من دليل الصلاحيات.`);
     } catch (err) {

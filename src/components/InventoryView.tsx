@@ -1,5 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AuditLogRecord,
+  ContractSupplierDirectoryItem,
+  ExcelImportPreviewResult,
   MaintenanceTicket,
   Product,
   ProductConnectionType,
@@ -27,8 +30,14 @@ import {
   SlidersHorizontal,
   Star,
   Eye,
+  FileSpreadsheet,
+  Upload,
+  Download,
+  History,
+  RotateCcw,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { useAuth } from '../contexts/AuthContext';
 import { getCategoryFallbackImage } from '../utils/productThumbnails';
 import { isSvgFallbackImage } from '../utils/imageCompress';
 import { autoFetchBestProductImage, ProductImageManager } from './ProductImageManager';
@@ -36,6 +45,16 @@ import {
   computeReservedQtyByProductId,
   getProductAvailability,
 } from '../services/inventoryReservation';
+import {
+  downloadProductsExcelTemplate,
+  parseAndValidateExcelBuffer,
+} from '../utils/excelProductImport';
+import {
+  calculateProfitPercentageFromPrices,
+  calculateSellingPriceFromPurchase,
+  getDefaultProfitPercentageForCategory,
+} from '../utils/pricingPolicy';
+import { AUDIT_OPERATION_LABELS } from '../services/auditService';
 
 interface InventoryViewProps {
   products: Product[];
@@ -44,12 +63,17 @@ interface InventoryViewProps {
   tickets?: MaintenanceTicket[];
   savedContracts?: SavedContract[];
   reservedByProductId?: Record<string, number>;
-  onAddProduct: (product: Product) => void;
-  onUpdateProduct?: (product: Product) => void;
-  onDeleteProduct?: (productId: string) => void;
-  onUpdateStock: (productId: string, newQty: number) => void;
+  auditLogs?: AuditLogRecord[];
+  onAddProduct: (product: Product, meta?: { reason?: string; source?: 'manual' | 'excel_import' }) => void;
+  onUpdateProduct?: (product: Product, meta?: { reason?: string; source?: 'manual' | 'excel_import' }) => void;
+  onDeleteProduct?: (productId: string, reason?: string) => void;
+  onUpdateStock: (productId: string, newQty: number, reason?: string) => void;
   onUpdateSerials?: (productId: string, serialNumbers: string[]) => void;
+  onAddMissingSupplier?: (supplier: Supplier, dirItem: ContractSupplierDirectoryItem) => void;
   initialOnlyLowStock?: boolean;
+  initialSupplierFilter?: string;
+  initialAddSupplierName?: string | null;
+  onConsumeAddSupplierIntent?: () => void;
   navNonce?: number;
 }
 
@@ -115,22 +139,37 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   tickets = [],
   savedContracts = [],
   reservedByProductId,
+  auditLogs = [],
   onAddProduct,
   onUpdateProduct,
   onDeleteProduct,
   onUpdateStock,
   onUpdateSerials,
+  onAddMissingSupplier,
   initialOnlyLowStock = false,
+  initialSupplierFilter = 'all',
+  initialAddSupplierName = null,
+  onConsumeAddSupplierIntent,
   navNonce,
 }) => {
   const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
+  const {
+    canEditProducts,
+    canEditProductPrices,
+    canEditBaseProfitRules,
+    canDeleteProducts,
+    canImportExcel,
+    canResetStock,
+  } = useAuth();
+
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedSupplierFilter, setSelectedSupplierFilter] = useState<string>(initialSupplierFilter || 'all');
   const [selectedConnectionType, setSelectedConnectionType] = useState<'all' | ProductConnectionType>('all');
   const [onlyLowStock, setOnlyLowStock] = useState<boolean>(Boolean(initialOnlyLowStock));
   const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
   const [selectedBrand, setSelectedBrand] = useState<string>('all');
-  const [stockTierFilter, setStockTierFilter] = useState<'all' | 'high' | 'low' | 'zero'>('all');
+  const [stockTierFilter, setStockTierFilter] = useState<'all' | 'high' | 'low' | 'limited' | 'zero'>('all');
   const [priceMin, setPriceMin] = useState<string>('');
   const [priceMax, setPriceMax] = useState<string>('');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
@@ -142,14 +181,36 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     }
   }, [initialOnlyLowStock, navNonce]);
 
+  useEffect(() => {
+    if (initialSupplierFilter && initialSupplierFilter !== 'all') {
+      setSelectedSupplierFilter(initialSupplierFilter);
+      setFiltersOpen(true);
+    } else if (initialSupplierFilter === 'all') {
+      setSelectedSupplierFilter('all');
+    }
+  }, [initialSupplierFilter, navNonce]);
+
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [resetStockConfirmId, setResetStockConfirmId] = useState<string | null>(null);
   const [detailsModalProduct, setDetailsModalProduct] = useState<Product | null>(null);
 
   const [serialModalProduct, setSerialModalProduct] = useState<Product | null>(null);
   const [newSerialInput, setNewSerialInput] = useState('');
   const [serialError, setSerialError] = useState<string | null>(null);
+
+  // Excel Import Modal State
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
+  const [excelPreview, setExcelPreview] = useState<ExcelImportPreviewResult | null>(null);
+  const [updateDuplicatesOnImport, setUpdateDuplicatesOnImport] = useState(true);
+  const [autoCreateSuppliersOnImport, setAutoCreateSuppliersOnImport] = useState(true);
+  const [excelImporting, setExcelImporting] = useState(false);
+  const [excelFeedback, setExcelFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [editReason, setEditReason] = useState('');
+  const [formValidationError, setFormValidationError] = useState<string | null>(null);
 
   const [bulkFetchStatus, setBulkFetchStatus] = useState<{
     running: boolean;
@@ -158,6 +219,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     message?: string;
   }>({ running: false, done: 0, total: 0 });
 
+  const defaultSupplierName =
+    suppliers.find((s) => s.status !== 'archived')?.companyName ||
+    suppliers.find((s) => s.status !== 'archived')?.name ||
+    suppliers[0]?.name ||
+    'ما تحت الشمس (التلاحمة)';
+
   const [formState, setFormState] = useState({
     name: '',
     sku: '',
@@ -165,13 +232,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     brand: '',
     model: '',
     specs: '',
-    costPriceDisplay: 380,
-    sellingPriceDisplay: 460,
+    costPriceDisplay: 350,
+    profitPercentage: 10,
+    sellingPriceDisplay: 385,
     stockQty: 20,
     minLimit: 5,
     unit: 'قطعة',
-    supplierName: suppliers[0]?.name || 'وكيل Jinko المعتمد - الخليل',
-    supplierPriceDisplay: 380,
+    warranty: '12 سنة مصنعية + 25 سنة إنتاج',
+    active: true,
+    supplierName: defaultSupplierName,
+    supplierPriceDisplay: 350,
     connectionType: 'هجين' as ProductConnectionType,
     stockAvailability: 'متوفر' as ProductStockAvailability,
     isPopular: false,
@@ -185,8 +255,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     return computeReservedQtyByProductId(savedContracts, projects, [], products);
   }, [reservedByProductId, savedContracts, projects, products]);
 
+  const supplierFilterOptions = useMemo(() => {
+    const names = new Set<string>();
+    suppliers.forEach((s) => {
+      const n = (s.companyName || s.name || '').trim();
+      if (n) names.add(n);
+    });
+    products.forEach((p) => {
+      if (p.supplierName?.trim()) names.add(p.supplierName.trim());
+    });
+    return Array.from(names);
+  }, [suppliers, products]);
+
   const brandChips = useMemo(() => {
-    const preferred = ['Jinko', 'Deye', 'Dyness', 'Pylontech'];
+    const preferred = ['Deye', 'Jinko', 'JA Solar', 'LVTOPSUN', 'Dyness', 'Pylontech'];
     const found = new Set<string>();
     products.forEach((p) => {
       if (p.brand?.trim()) found.add(p.brand.trim());
@@ -228,6 +310,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       (selectedCategory === 'other'
         ? p.category === 'wind' || p.category === 'accessories'
         : p.category === selectedCategory);
+    const matchesSupplier =
+      selectedSupplierFilter === 'all' ||
+      p.supplierName.trim().toLowerCase().includes(selectedSupplierFilter.trim().toLowerCase()) ||
+      selectedSupplierFilter.trim().toLowerCase().includes(p.supplierName.trim().toLowerCase());
     const matchesConnection =
       selectedConnectionType === 'all' || resolveConnectionType(p) === selectedConnectionType;
     const matchesBrand =
@@ -237,7 +323,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const matchesTier =
       stockTierFilter === 'all' ||
       (stockTierFilter === 'high' && avail.availableQty > 20) ||
-      (stockTierFilter === 'low' && avail.availableQty >= 1 && avail.availableQty <= 20) ||
+      (stockTierFilter === 'low' && avail.availableQty >= 5 && avail.availableQty <= 20) ||
+      (stockTierFilter === 'limited' && avail.availableQty >= 1 && avail.availableQty <= 4) ||
       (stockTierFilter === 'zero' && avail.availableQty === 0);
     const displaySell = convertFromIls(p.sellingPrice);
     const minP = priceMin.trim() !== '' ? Number(priceMin) : null;
@@ -249,6 +336,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     return (
       matchesSearch &&
       matchesCat &&
+      matchesSupplier &&
       matchesConnection &&
       matchesBrand &&
       matchesLow &&
@@ -257,32 +345,72 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     );
   });
 
-  const totalInventoryCostValue = products.reduce(
-    (sum, p) => sum + (p.supplierPrice || p.costPrice) * Math.max(0, p.stockQty),
-    0
-  );
+  const inventoryDashboardMetrics = useMemo(() => {
+    let costValue = 0;
+    let saleValue = 0;
+    let availableCount = 0;
+    let lowCount = 0;
+    let limitedCount = 0;
+    let zeroCount = 0;
+    let reservedUnits = 0;
+
+    for (const p of products) {
+      const qty = Math.max(0, Number(p.stockQty) || 0);
+      const buy = Number(p.supplierPrice || p.costPrice || 0);
+      const sell = Number(p.sellingPrice || 0);
+      costValue += buy * qty;
+      saleValue += sell * qty;
+      const av = getProductAvailability(p, effectiveReserved);
+      reservedUnits += av.reservedQty;
+      if (av.tier === 'available') availableCount += 1;
+      else if (av.tier === 'low_stock') lowCount += 1;
+      else if (av.tier === 'critical') limitedCount += 1;
+      else zeroCount += 1;
+    }
+
+    return {
+      costValue,
+      saleValue,
+      expectedProfit: Math.max(0, saleValue - costValue),
+      availableCount,
+      lowCount,
+      limitedCount,
+      zeroCount,
+      reservedUnits,
+    };
+  }, [products, effectiveReserved]);
+
+  const totalInventoryCostValue = inventoryDashboardMetrics.costValue;
   const lowStockCount = products.filter((p) => p.stockQty <= p.minLimit).length;
 
   const missingImagesList = products.filter(
     (p) => !p.imageUrl || isSvgFallbackImage(p.imageUrl)
   );
 
-  const openAddModal = () => {
+  const openAddModal = (forcedSupplierName?: string) => {
     setEditingProduct(null);
+    setEditReason('');
+    setFormValidationError(null);
+    const initCat: Product['category'] = 'panels';
+    const initProfit = getDefaultProfitPercentageForCategory(initCat);
+    const initBuyDisplay = convertFromIls(350);
     setFormState({
       name: '',
       sku: '',
-      category: 'panels',
+      category: initCat,
       brand: '',
       model: '',
       specs: '',
-      costPriceDisplay: convertFromIls(380),
-      sellingPriceDisplay: convertFromIls(460),
+      costPriceDisplay: initBuyDisplay,
+      profitPercentage: initProfit,
+      sellingPriceDisplay: calculateSellingPriceFromPurchase(initBuyDisplay, initProfit),
       stockQty: 20,
       minLimit: 5,
       unit: 'قطعة',
-      supplierName: suppliers[0]?.name || 'وكيل Jinko المعتمد - الخليل',
-      supplierPriceDisplay: convertFromIls(380),
+      warranty: '12 سنة مصنعية + 25 سنة إنتاج',
+      active: true,
+      supplierName: forcedSupplierName || defaultSupplierName,
+      supplierPriceDisplay: initBuyDisplay,
       connectionType: 'هجين',
       stockAvailability: 'متوفر',
       isPopular: false,
@@ -293,8 +421,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setIsFormModalOpen(true);
   };
 
+  useEffect(() => {
+    if (initialAddSupplierName && canEditProducts) {
+      openAddModal(initialAddSupplierName);
+      onConsumeAddSupplierIntent?.();
+    }
+  }, [initialAddSupplierName, canEditProducts]);
+
   const openEditModal = (prod: Product) => {
     setEditingProduct(prod);
+    setEditReason('');
+    setFormValidationError(null);
+    const buyDisplay = convertFromIls(prod.supplierPrice || prod.costPrice);
+    const sellDisplay = convertFromIls(prod.sellingPrice);
+    const resolvedProfit =
+      typeof prod.profitPercentage === 'number'
+        ? prod.profitPercentage
+        : calculateProfitPercentageFromPrices(prod.supplierPrice || prod.costPrice, prod.sellingPrice);
     setFormState({
       name: prod.name,
       sku: prod.sku || '',
@@ -303,12 +446,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       model: prod.model,
       specs: prod.specs || '',
       costPriceDisplay: convertFromIls(prod.costPrice),
-      sellingPriceDisplay: convertFromIls(prod.sellingPrice),
+      profitPercentage: resolvedProfit,
+      sellingPriceDisplay: sellDisplay,
       stockQty: prod.stockQty,
       minLimit: prod.minLimit,
       unit: prod.unit,
+      warranty: prod.warranty || '5 سنوات',
+      active: prod.active !== false,
       supplierName: prod.supplierName,
-      supplierPriceDisplay: convertFromIls(prod.supplierPrice || prod.costPrice),
+      supplierPriceDisplay: buyDisplay,
       connectionType: resolveConnectionType(prod),
       stockAvailability: resolveStockAvailability(prod),
       isPopular: Boolean(prod.isPopular),
@@ -348,12 +494,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         const existingGallery = Array.isArray(prod.galleryImages)
           ? prod.galleryImages.filter((g) => !isSvgFallbackImage(g))
           : [];
-        onUpdateProduct({
-          ...prod,
-          imageUrl: fetched.imageUrl,
-          thumbnailUrl: fetched.thumbnailUrl,
-          galleryImages: Array.from(new Set([fetched.imageUrl, ...existingGallery])).slice(0, 6),
-        });
+        onUpdateProduct(
+          {
+            ...prod,
+            imageUrl: fetched.imageUrl,
+            thumbnailUrl: fetched.thumbnailUrl,
+            galleryImages: Array.from(new Set([fetched.imageUrl, ...existingGallery])).slice(0, 6),
+          },
+          { reason: 'تحديث صورة المنتج تلقائياً' }
+        );
       }
       setBulkFetchStatus({ running: true, done: i + 1, total: targets.length });
     }
@@ -369,11 +518,41 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     });
   };
 
+  const didEditPriceOrStock = useMemo(() => {
+    if (!editingProduct) return false;
+    const nextBuyIls = convertToIls(Number(formState.supplierPriceDisplay));
+    const nextSellIls = convertToIls(Number(formState.sellingPriceDisplay));
+    const prevBuyIls = Number(editingProduct.supplierPrice || editingProduct.costPrice || 0);
+    const prevSellIls = Number(editingProduct.sellingPrice || 0);
+    const prevProfit =
+      typeof editingProduct.profitPercentage === 'number'
+        ? editingProduct.profitPercentage
+        : calculateProfitPercentageFromPrices(prevBuyIls, prevSellIls);
+    return (
+      Math.abs(nextBuyIls - prevBuyIls) > 0.01 ||
+      Math.abs(nextSellIls - prevSellIls) > 0.01 ||
+      Math.abs(Number(formState.profitPercentage) - prevProfit) > 0.05 ||
+      Number(formState.stockQty) !== Number(editingProduct.stockQty)
+    );
+  }, [editingProduct, formState.supplierPriceDisplay, formState.sellingPriceDisplay, formState.profitPercentage, formState.stockQty, convertToIls]);
+
   const handleSaveProduct = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormValidationError(null);
+
+    if (editingProduct && didEditPriceOrStock && !editReason.trim()) {
+      setFormValidationError('يرجى إدخال سبب تعديل السعر أو الكمية في الحقل المخصص قبل الحفظ (إلزامي للتدقيق).');
+      return;
+    }
+
     const supplierPriceIls = convertToIls(Number(formState.supplierPriceDisplay));
     const costPriceIls = convertToIls(Number(formState.costPriceDisplay)) || supplierPriceIls;
     const sellingPriceIls = convertToIls(Number(formState.sellingPriceDisplay));
+    const matchedSup = suppliers.find(
+      (s) =>
+        s.name.trim().toLowerCase() === formState.supplierName.trim().toLowerCase() ||
+        (s.companyName && s.companyName.trim().toLowerCase() === formState.supplierName.trim().toLowerCase())
+    );
     const hasCustomPhoto = Boolean(formState.imageUrl.trim() && !isSvgFallbackImage(formState.imageUrl.trim()));
     const resolvedImg =
       formState.imageUrl.trim() ||
@@ -394,19 +573,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         specs: formState.specs || undefined,
         costPrice: costPriceIls,
         supplierPrice: supplierPriceIls,
+        profitPercentage: Number(formState.profitPercentage),
         sellingPrice: sellingPriceIls,
         stockQty: Number(formState.stockQty),
         minLimit: Number(formState.minLimit),
         unit: formState.unit,
+        warranty: formState.warranty.trim() || undefined,
+        active: formState.active,
+        supplierId: matchedSup?.id || editingProduct.supplierId,
         supplierName: formState.supplierName,
         connectionType: formState.connectionType,
-        stockAvailability: formState.stockAvailability,
+        stockAvailability: Number(formState.stockQty) <= 0 ? 'غير متوفر' : formState.stockAvailability,
         isPopular: formState.isPopular,
         imageUrl: resolvedImg,
         thumbnailUrl: formState.thumbnailUrl || undefined,
         galleryImages: cleanGallery,
       };
-      onUpdateProduct(savedProduct);
+      onUpdateProduct(savedProduct, { reason: editReason.trim() || 'تحديث بيانات المنتج' });
     } else {
       savedProduct = {
         id: `prod-${Date.now()}`,
@@ -418,20 +601,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         specs: formState.specs || undefined,
         costPrice: costPriceIls,
         supplierPrice: supplierPriceIls,
+        profitPercentage: Number(formState.profitPercentage),
         sellingPrice: sellingPriceIls,
         stockQty: Number(formState.stockQty),
         minLimit: Number(formState.minLimit),
         unit: formState.unit,
+        warranty: formState.warranty.trim() || '5 سنوات',
+        active: formState.active,
         serialNumbers: [`SN-${Math.floor(Math.random() * 89999 + 10000)}`],
+        supplierId: matchedSup?.id,
         supplierName: formState.supplierName,
         connectionType: formState.connectionType,
-        stockAvailability: formState.stockAvailability,
+        stockAvailability: Number(formState.stockQty) <= 0 ? 'غير متوفر' : formState.stockAvailability,
         isPopular: formState.isPopular,
         imageUrl: resolvedImg,
         thumbnailUrl: formState.thumbnailUrl || undefined,
         galleryImages: cleanGallery,
       };
-      onAddProduct(savedProduct);
+      onAddProduct(savedProduct, { reason: 'إضافة صنف جديد للمستودع' });
     }
     setIsFormModalOpen(false);
 
@@ -444,13 +631,158 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       }).then((fetched) => {
         if (!fetched.matchedOnline) return;
         const nextGallery = Array.from(new Set([fetched.imageUrl, ...cleanGallery])).slice(0, 6);
-        onUpdateProduct({
-          ...savedProduct,
-          imageUrl: fetched.imageUrl,
-          thumbnailUrl: fetched.thumbnailUrl,
-          galleryImages: nextGallery,
-        });
+        onUpdateProduct(
+          {
+            ...savedProduct,
+            imageUrl: fetched.imageUrl,
+            thumbnailUrl: fetched.thumbnailUrl,
+            galleryImages: nextGallery,
+          },
+          { reason: 'تحديث صورة المنتج تلقائياً' }
+        );
       });
+    }
+  };
+
+  const handleExcelFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setExcelFeedback(null);
+    const buffer = await file.arrayBuffer();
+    const preview = parseAndValidateExcelBuffer(buffer, file.name, products, suppliers);
+    setExcelPreview(preview);
+  };
+
+  const handleExecuteExcelImport = () => {
+    if (!excelPreview || !excelPreview.canExecute || excelImporting) return;
+    setExcelImporting(true);
+    setExcelFeedback(null);
+
+    try {
+      const supplierIdMap = new Map<string, string>();
+      suppliers.forEach((s) => {
+        if (s.name?.trim()) supplierIdMap.set(s.name.trim().toLowerCase(), s.id);
+        if (s.companyName?.trim()) supplierIdMap.set(s.companyName.trim().toLowerCase(), s.id);
+      });
+
+      if (autoCreateSuppliersOnImport && excelPreview.missingSupplierNames.length > 0 && onAddMissingSupplier) {
+        excelPreview.missingSupplierNames.forEach((supName, idx) => {
+          const clean = supName.trim();
+          if (!clean || supplierIdMap.has(clean.toLowerCase())) return;
+          const supId = `sup-xl-${Date.now()}-${idx}`;
+          const newSup: Supplier = {
+            id: supId,
+            name: clean,
+            companyName: clean,
+            contactPerson: 'الإدارة',
+            phone: '',
+            email: '',
+            country: 'فلسطين',
+            address: 'فلسطين',
+            status: 'active',
+            paymentTerm: 'credit',
+            paymentDays: 30,
+            balance: 0,
+            transactions: [],
+          };
+          const dirItem: ContractSupplierDirectoryItem = {
+            id: supId,
+            name: clean,
+            companyName: clean,
+            contactPerson: 'الإدارة',
+            phone: '',
+            term: 'credit',
+            days: 30,
+          };
+          onAddMissingSupplier(newSup, dirItem);
+          supplierIdMap.set(clean.toLowerCase(), supId);
+        });
+      }
+
+      let createdCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+
+      excelPreview.rows.forEach((row, idx) => {
+        if (row.errors.length > 0) {
+          skippedCount += 1;
+          return;
+        }
+        const resolvedSupId =
+          row.supplierId || supplierIdMap.get(row.supplierName.trim().toLowerCase());
+
+        if (row.isDuplicate && row.existingProductId) {
+          if (!updateDuplicatesOnImport || !onUpdateProduct) {
+            skippedCount += 1;
+            return;
+          }
+          const existing = products.find((p) => p.id === row.existingProductId);
+          if (!existing) {
+            skippedCount += 1;
+            return;
+          }
+          onUpdateProduct(
+            {
+              ...existing,
+              name: row.productName,
+              category: row.category,
+              brand: row.brand,
+              model: row.model,
+              supplierId: resolvedSupId || existing.supplierId,
+              supplierName: row.supplierName,
+              costPrice: row.purchasePrice,
+              supplierPrice: row.purchasePrice,
+              profitPercentage: row.profitPercentage,
+              sellingPrice: row.sellingPrice,
+              stockQty: row.quantity > 0 ? row.quantity : existing.stockQty,
+              warranty: row.warranty || existing.warranty,
+              active: true,
+            },
+            {
+              reason: `تحديث عبر استيراد Excel (${excelPreview.fileName})`,
+              source: 'excel_import',
+            }
+          );
+          updatedCount += 1;
+          return;
+        }
+
+        const newProd: Product = {
+          id: `prod-xl-${Date.now()}-${idx}`,
+          name: row.productName,
+          category: row.category,
+          brand: row.brand,
+          model: row.model,
+          supplierId: resolvedSupId,
+          supplierName: row.supplierName,
+          costPrice: row.purchasePrice,
+          supplierPrice: row.purchasePrice,
+          profitPercentage: row.profitPercentage,
+          sellingPrice: row.sellingPrice,
+          stockQty: row.quantity > 0 ? row.quantity : 20,
+          minLimit: 5,
+          unit: 'قطعة',
+          warranty: row.warranty || '5 سنوات',
+          active: true,
+          serialNumbers: [],
+          connectionType: row.category === 'panels' || row.category === 'inverters' || row.category === 'batteries' ? 'هجين' : undefined,
+          stockAvailability: (row.quantity > 0 ? row.quantity : 20) > 0 ? 'متوفر' : 'غير متوفر',
+          imageUrl: getCategoryFallbackImage(row.category, row.brand || row.productName),
+        };
+        onAddProduct(newProd, {
+          reason: `استيراد Excel (${excelPreview.fileName})`,
+          source: 'excel_import',
+        });
+        createdCount += 1;
+      });
+
+      setExcelFeedback({
+        type: 'ok',
+        text: `تمت معالجة ملف Excel بنجاح: إضافة ${createdCount} صنف، تحديث ${updatedCount} صنف، وتجاهل ${skippedCount}.`,
+      });
+    } finally {
+      setExcelImporting(false);
     }
   };
 
@@ -509,14 +841,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <div className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs">
             <span className="text-slate-400">قيمة المخزون (التكلفة): </span>
-            <span className="font-mono font-bold text-emerald-400">{formatMoney(totalInventoryCostValue)}</span>
+            <span className="font-mono font-bold text-emerald-400 tabular-nums">{formatMoney(totalInventoryCostValue)}</span>
           </div>
-          {onUpdateProduct && missingImagesList.length > 0 && (
+          {canEditProducts && onUpdateProduct && missingImagesList.length > 0 && (
             <button
               type="button"
               disabled={bulkFetchStatus.running}
               onClick={handleBulkAutoFetchImages}
-              className="px-3.5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-60"
+              className="px-3.5 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-bold text-xs transition flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
             >
               {bulkFetchStatus.running ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -528,13 +860,73 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 : `جلب صور تلقائية (${missingImagesList.length})`}
             </button>
           )}
-          <button
-            onClick={openAddModal}
-            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-2"
-          >
-            <Plus className="w-5 h-5" />
-            إضافة صنف جديد
-          </button>
+          {canImportExcel && (
+            <button
+              type="button"
+              onClick={() => {
+                setExcelFeedback(null);
+                setIsExcelModalOpen(true);
+              }}
+              className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold text-xs transition flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>استيراد Excel</span>
+            </button>
+          )}
+          {canEditProducts && (
+            <button
+              type="button"
+              onClick={() => openAddModal()}
+              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-amber-500 transition flex items-center gap-2 whitespace-nowrap"
+            >
+              <Plus className="w-5 h-5" />
+              إضافة صنف جديد
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Inventory Analytics Dashboard Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3">
+          <span className="text-[11px] text-slate-400 block">إجمالي الأصناف</span>
+          <strong className="text-lg font-black text-white font-mono tabular-nums">{products.length}</strong>
+        </div>
+        <div className="bg-slate-900/90 border border-emerald-500/25 rounded-2xl p-3">
+          <span className="text-[11px] text-emerald-300 block">متوفر (+20)</span>
+          <strong className="text-lg font-black text-emerald-400 font-mono tabular-nums">
+            {inventoryDashboardMetrics.availableCount}
+          </strong>
+        </div>
+        <div className="bg-slate-900/90 border border-amber-500/25 rounded-2xl p-3">
+          <span className="text-[11px] text-amber-300 block">منخفض / محدود</span>
+          <strong className="text-lg font-black text-amber-400 font-mono tabular-nums">
+            {inventoryDashboardMetrics.lowCount + inventoryDashboardMetrics.limitedCount}
+          </strong>
+        </div>
+        <div className="bg-slate-900/90 border border-rose-500/25 rounded-2xl p-3">
+          <span className="text-[11px] text-rose-300 block">غير متوفر (0)</span>
+          <strong className="text-lg font-black text-rose-400 font-mono tabular-nums">
+            {inventoryDashboardMetrics.zeroCount}
+          </strong>
+        </div>
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3">
+          <span className="text-[11px] text-slate-400 block">محجوز للعقود</span>
+          <strong className="text-lg font-black text-sky-400 font-mono tabular-nums">
+            {inventoryDashboardMetrics.reservedUnits} قطعة
+          </strong>
+        </div>
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3">
+          <span className="text-[11px] text-slate-400 block">قيمة البيع المتوقعة</span>
+          <strong className="text-base font-black text-emerald-400 font-mono tabular-nums">
+            {formatMoney(inventoryDashboardMetrics.saleValue)}
+          </strong>
+        </div>
+        <div className="bg-slate-900/90 border border-amber-500/25 rounded-2xl p-3">
+          <span className="text-[11px] text-amber-300 block">الربح المتوقع</span>
+          <strong className="text-base font-black text-amber-400 font-mono tabular-nums">
+            {formatMoney(inventoryDashboardMetrics.expectedProfit)}
+          </strong>
         </div>
       </div>
 
@@ -573,13 +965,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               type="button"
               onClick={() => setFiltersOpen((prev) => !prev)}
               className={`px-3 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
-                filtersOpen || selectedBrand !== 'all' || stockTierFilter !== 'all' || priceMin || priceMax || selectedConnectionType !== 'all'
+                filtersOpen || selectedBrand !== 'all' || selectedSupplierFilter !== 'all' || stockTierFilter !== 'all' || priceMin || priceMax || selectedConnectionType !== 'all'
                   ? 'bg-sky-500/20 border-sky-500/45 text-sky-300'
                   : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>⚙️ فلاتر</span>
+              <span>فلاتر متقدمة</span>
             </button>
 
             <button
@@ -641,33 +1033,51 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         {/* Expandable Filter Panel */}
         {filtersOpen && (
           <div className="pt-3 border-t border-slate-800 space-y-3 text-xs bg-slate-950/50 rounded-xl p-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-bold text-slate-400">الماركة (Brand):</span>
-              <button
-                type="button"
-                onClick={() => setSelectedBrand('all')}
-                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
-                  selectedBrand === 'all'
-                    ? 'bg-amber-500 text-slate-950 border-amber-400'
-                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
-                }`}
-              >
-                الكل
-              </button>
-              {brandChips.map((br) => (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold text-slate-400">الماركة (Brand):</span>
                 <button
-                  key={br}
                   type="button"
-                  onClick={() => setSelectedBrand(br)}
+                  onClick={() => setSelectedBrand('all')}
                   className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
-                    selectedBrand.toLowerCase() === br.toLowerCase()
+                    selectedBrand === 'all'
                       ? 'bg-amber-500 text-slate-950 border-amber-400'
                       : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
                   }`}
                 >
-                  {br}
+                  الكل
                 </button>
-              ))}
+                {brandChips.map((br) => (
+                  <button
+                    key={br}
+                    type="button"
+                    onClick={() => setSelectedBrand(br)}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                      selectedBrand.toLowerCase() === br.toLowerCase()
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {br}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold text-slate-400 shrink-0">المورد:</span>
+                <select
+                  value={selectedSupplierFilter}
+                  onChange={(e) => setSelectedSupplierFilter(e.target.value)}
+                  className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                >
+                  <option value="all">جميع الموردين</option>
+                  {supplierFilterOptions.map((sn) => (
+                    <option key={sn} value={sn}>
+                      {sn}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -677,7 +1087,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {[
                     { id: 'all' as const, label: 'الكل' },
                     { id: 'high' as const, label: 'متوفر (>20)' },
-                    { id: 'low' as const, label: 'منخفض (1-20)' },
+                    { id: 'low' as const, label: 'منخفض (5-20)' },
+                    { id: 'limited' as const, label: 'محدود (1-4)' },
                     { id: 'zero' as const, label: 'نفذ (0)' },
                   ].map((st) => (
                     <button
@@ -864,15 +1275,31 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       >
                         {resolveConnectionType(prod)}
                       </span>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${avail.badgeClass}`}>
-                        {avail.badgeText}
-                      </span>
+                      <div className="flex items-center gap-1">
+                        {prod.active === false && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md border bg-slate-800 border-slate-600 text-slate-400">
+                            غير نشط
+                          </span>
+                        )}
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${avail.badgeClass}`}>
+                          {avail.badgeText}
+                        </span>
+                      </div>
                     </div>
                     <h3 className="font-bold text-white text-sm leading-snug line-clamp-2">{prod.name}</h3>
                     <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
                       <span>
                         {prod.brand} • {prod.model}
                       </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                      <span className="truncate flex items-center gap-1" title={prod.supplierName}>
+                        <Truck className="w-3 h-3 text-amber-400 shrink-0" />
+                        {prod.supplierName}
+                      </span>
+                      {prod.warranty && (
+                        <span className="text-[10px] text-emerald-400 shrink-0">{prod.warranty}</span>
+                      )}
                     </div>
                     {prod.specs && <p className="text-[11px] text-slate-400 line-clamp-2">{prod.specs}</p>}
 
@@ -900,14 +1327,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                     <div className="bg-slate-950/70 rounded-xl p-2.5 border border-slate-800 space-y-1 text-xs">
                       <div className="flex justify-between">
-                        <span className="text-slate-400">التوريد:</span>
-                        <span className="font-mono font-bold text-amber-400">
+                        <span className="text-slate-400">شراء / التوريد:</span>
+                        <span className="font-mono font-bold text-amber-400 tabular-nums">
                           {formatMoney(prod.supplierPrice || prod.costPrice)}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-400">سعر البيع:</span>
-                        <span className="font-mono font-bold text-emerald-400">{formatMoney(prod.sellingPrice)}</span>
+                        <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                          {formatMoney(prod.sellingPrice)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-slate-400">هامش الربح:</span>
+                        <span className="font-mono font-bold text-sky-400 tabular-nums">
+                          {typeof prod.profitPercentage === 'number'
+                            ? prod.profitPercentage
+                            : calculateProfitPercentageFromPrices(
+                                prod.supplierPrice || prod.costPrice,
+                                prod.sellingPrice
+                              )}
+                          %
+                        </span>
                       </div>
                       {isBelowCost && (
                         <div className="text-[10px] text-amber-400 flex items-center gap-1 pt-0.5">
@@ -921,24 +1362,51 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <div className="px-4 pb-4 space-y-2">
                   <div className="flex items-center justify-between bg-slate-950/60 px-2.5 py-1.5 rounded-xl border border-slate-800">
                     <span className="text-[11px] text-slate-400">رصيد المستودع ({prod.unit}):</span>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onUpdateStock(prod.id, Math.max(0, prod.stockQty - 1))}
-                        className="w-6 h-6 rounded-lg bg-slate-800 text-slate-300 hover:bg-red-500 hover:text-white font-bold text-xs flex items-center justify-center"
-                      >
-                        -
-                      </button>
-                      <span className={`text-xs font-mono font-bold ${isLow ? 'text-red-400' : 'text-white'}`}>
+                    <div className="flex items-center gap-1.5">
+                      {canEditProducts && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateStock(prod.id, Math.max(0, prod.stockQty - 1), 'خصم يدوي سريع من المخزون')}
+                          className="w-6 h-6 rounded-lg bg-slate-800 text-slate-300 hover:bg-red-500 hover:text-white font-bold text-xs flex items-center justify-center"
+                        >
+                          -
+                        </button>
+                      )}
+                      <span className={`text-xs font-mono font-bold tabular-nums ${isLow ? 'text-red-400' : 'text-white'}`}>
                         {prod.stockQty}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateStock(prod.id, prod.stockQty + 1)}
-                        className="w-6 h-6 rounded-lg bg-slate-800 text-slate-300 hover:bg-emerald-500 hover:text-white font-bold text-xs flex items-center justify-center"
-                      >
-                        +
-                      </button>
+                      {canEditProducts && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateStock(prod.id, prod.stockQty + 1, 'إضافة يدوية سريعة للمخزون')}
+                          className="w-6 h-6 rounded-lg bg-slate-800 text-slate-300 hover:bg-emerald-500 hover:text-white font-bold text-xs flex items-center justify-center"
+                        >
+                          +
+                        </button>
+                      )}
+                      {canResetStock && prod.stockQty > 0 && (
+                        resetStockConfirmId === prod.id ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateStock(prod.id, 0, 'تصفير رصيد الصنف بالمستودع');
+                              setResetStockConfirmId(null);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold"
+                          >
+                            تصفير؟
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setResetStockConfirmId(prod.id)}
+                            title="تصفير المخزون (Super Admin فقط)"
+                            className="p-1 rounded-lg bg-slate-800 text-rose-400 hover:bg-rose-500/20"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </button>
+                        )
+                      )}
                     </div>
                   </div>
 
@@ -959,7 +1427,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <Barcode className="w-3.5 h-3.5" />
                       السيريال ({prod.serialNumbers?.length || 0})
                     </button>
-                    {onUpdateProduct && (
+                    {canEditProducts && onUpdateProduct && (
                       <button
                         type="button"
                         onClick={() => openEditModal(prod)}
@@ -969,12 +1437,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <Edit3 className="w-3.5 h-3.5 text-amber-400" />
                       </button>
                     )}
-                    {onDeleteProduct &&
+                    {canDeleteProducts && onDeleteProduct &&
                       (deleteConfirmId === prod.id ? (
                         <button
                           type="button"
                           onClick={() => {
-                            onDeleteProduct(prod.id);
+                            onDeleteProduct(prod.id, 'حذف الصنف من المستودع');
                             setDeleteConfirmId(null);
                           }}
                           className="px-2 py-1 rounded-lg bg-red-600 text-white text-[10px] font-bold"
@@ -1102,19 +1570,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                       <td className="px-4 py-3.5 text-center">
                         <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            onClick={() => onUpdateStock(prod.id, Math.max(0, prod.stockQty - 1))}
-                            className="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 hover:bg-red-500 hover:text-white font-bold transition flex items-center justify-center"
-                          >
-                            -
-                          </button>
-                          <button
-                            onClick={() => onUpdateStock(prod.id, prod.stockQty + 1)}
-                            className="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 hover:bg-emerald-500 hover:text-white font-bold transition flex items-center justify-center"
-                          >
-                            +
-                          </button>
-                          {onUpdateProduct && (
+                          {canEditProducts && (
+                            <>
+                              <button
+                                onClick={() => onUpdateStock(prod.id, Math.max(0, prod.stockQty - 1), 'خصم يدوي سريع من المخزون')}
+                                className="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 hover:bg-red-500 hover:text-white font-bold transition flex items-center justify-center"
+                              >
+                                -
+                              </button>
+                              <button
+                                onClick={() => onUpdateStock(prod.id, prod.stockQty + 1, 'إضافة يدوية سريعة للمخزون')}
+                                className="w-7 h-7 rounded-lg bg-slate-800 text-slate-300 hover:bg-emerald-500 hover:text-white font-bold transition flex items-center justify-center"
+                              >
+                                +
+                              </button>
+                            </>
+                          )}
+                          {canEditProducts && onUpdateProduct && (
                             <button
                               onClick={() => openEditModal(prod)}
                               className="p-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700"
@@ -1123,13 +1595,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {onDeleteProduct &&
+                          {canDeleteProducts && onDeleteProduct &&
                             (deleteConfirmId === prod.id ? (
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    onDeleteProduct(prod.id);
+                                    onDeleteProduct(prod.id, 'حذف الصنف من المستودع');
                                     setDeleteConfirmId(null);
                                   }}
                                   className="px-2 py-1 rounded bg-red-600 text-white text-[10px] font-bold"
@@ -1378,12 +1850,29 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <label className="block text-slate-300 font-medium mb-1">الفئة</label>
                   <select
                     value={formState.category}
-                    onChange={(e) => setFormState({ ...formState, category: e.target.value as Product['category'] })}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as Product['category'];
+                      if (!editingProduct) {
+                        const nextProfit = getDefaultProfitPercentageForCategory(nextCat);
+                        const nextSell = calculateSellingPriceFromPurchase(
+                          Number(formState.supplierPriceDisplay),
+                          nextProfit
+                        );
+                        setFormState({
+                          ...formState,
+                          category: nextCat,
+                          profitPercentage: nextProfit,
+                          sellingPriceDisplay: nextSell,
+                        });
+                      } else {
+                        setFormState({ ...formState, category: nextCat });
+                      }
+                    }}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none"
                   >
-                    <option value="panels">ألواح شمسية</option>
-                    <option value="inverters">عواكس (Inverters)</option>
-                    <option value="batteries">بطاريات تخزين</option>
+                    <option value="panels">ألواح شمسية (10%)</option>
+                    <option value="inverters">عواكس / انفيرترات (15%)</option>
+                    <option value="batteries">بطاريات وتخزين (20%)</option>
                     <option value="wind">طاقة الرياح</option>
                     <option value="breakers">قواطع وحماية</option>
                     <option value="cables">كابلات وموصلات</option>
@@ -1424,7 +1913,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-950/60 p-3 rounded-xl border border-slate-800">
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">تصنيف نوع النظام (Connection Type)</label>
                   <select
@@ -1443,7 +1932,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-300 font-medium mb-1">حالة التوفر في المخزون (Availability)</label>
+                  <label className="block text-slate-300 font-medium mb-1">الضمان (Warranty)</label>
+                  <input
+                    type="text"
+                    value={formState.warranty}
+                    onChange={(e) => setFormState({ ...formState, warranty: e.target.value })}
+                    placeholder="مثال: 5 سنوات أو 12/25 سنة"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">حالة التوفر في المخزون</label>
                   <select
                     value={formState.stockAvailability}
                     onChange={(e) =>
@@ -1474,8 +1973,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
 
-              {/* Supplier & Uncapped Pricing */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/60 p-3 rounded-xl border border-slate-800">
+              {/* Supplier & Auto-Pricing Engine */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-950/60 p-3 rounded-xl border border-slate-800">
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">المورد الرئيسي</label>
                   <input
@@ -1487,28 +1986,59 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none"
                   />
                   <datalist id="inventory-suppliers-list">
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.name} />
+                    {supplierFilterOptions.map((sn) => (
+                      <option key={sn} value={sn} />
                     ))}
                   </datalist>
                 </div>
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">
-                    سعر الشراء/التوريد ({currencySymbol}) — إدخال حر
+                    سعر الشراء ({currencySymbol})
                   </label>
                   <input
                     type="number"
                     step="any"
                     required
+                    disabled={Boolean(editingProduct && !canEditProductPrices)}
                     value={formState.supplierPriceDisplay}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextBuy = Number(e.target.value);
+                      const autoSell = calculateSellingPriceFromPurchase(
+                        nextBuy,
+                        formState.profitPercentage
+                      );
                       setFormState({
                         ...formState,
-                        supplierPriceDisplay: Number(e.target.value),
-                        costPriceDisplay: Number(e.target.value),
-                      })
-                    }
-                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none"
+                        supplierPriceDisplay: nextBuy,
+                        costPriceDisplay: nextBuy,
+                        sellingPriceDisplay: autoSell,
+                      });
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">
+                    نسبة الربح التلقائية (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    disabled={!canEditBaseProfitRules}
+                    value={formState.profitPercentage}
+                    onChange={(e) => {
+                      const nextProfit = Number(e.target.value);
+                      const autoSell = calculateSellingPriceFromPurchase(
+                        formState.supplierPriceDisplay,
+                        nextProfit
+                      );
+                      setFormState({
+                        ...formState,
+                        profitPercentage: nextProfit,
+                        sellingPriceDisplay: autoSell,
+                      });
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sky-300 font-mono focus:outline-none disabled:opacity-60"
                   />
                 </div>
               </div>
@@ -1516,15 +2046,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">
-                    سعر البيع ({currencySymbol}) — إدخال حر
+                    سعر البيع ({currencySymbol})
                   </label>
                   <input
                     type="number"
                     step="any"
                     required
+                    disabled={Boolean(editingProduct && !canEditProductPrices)}
                     value={formState.sellingPriceDisplay}
-                    onChange={(e) => setFormState({ ...formState, sellingPriceDisplay: Number(e.target.value) })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none"
+                    onChange={(e) => {
+                      const nextSell = Number(e.target.value);
+                      const nextProfit = calculateProfitPercentageFromPrices(
+                        formState.supplierPriceDisplay,
+                        nextSell
+                      );
+                      setFormState({
+                        ...formState,
+                        sellingPriceDisplay: nextSell,
+                        profitPercentage: nextProfit,
+                      });
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-emerald-300 font-mono focus:outline-none disabled:opacity-60"
                   />
                 </div>
                 <div>
@@ -1551,17 +2093,57 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               </div>
 
-              <label className="flex items-center gap-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3.5 py-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={formState.isPopular}
-                  onChange={(e) => setFormState({ ...formState, isPopular: e.target.checked })}
-                  className="accent-amber-500 w-4 h-4"
-                />
-                <span className="text-xs font-bold text-amber-200">
-                  ⭐ تمييز هذا الصنف ضمن «الأكثر استخداماً» للاختيار السريع في العروض والعقود
-                </span>
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex items-center gap-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3.5 py-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formState.isPopular}
+                    onChange={(e) => setFormState({ ...formState, isPopular: e.target.checked })}
+                    className="accent-amber-500 w-4 h-4"
+                  />
+                  <span className="text-xs font-bold text-amber-200">
+                    تمييز ضمن «الأكثر استخداماً» بالعروض
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-2.5 bg-slate-950/70 border border-slate-700 rounded-xl px-3.5 py-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formState.active}
+                    onChange={(e) => setFormState({ ...formState, active: e.target.checked })}
+                    className="accent-emerald-500 w-4 h-4"
+                  />
+                  <span className="text-xs font-bold text-slate-200">
+                    {formState.active ? 'حالة المنتج: نشط في النظام' : 'حالة المنتج: غير نشط (موقوف)'}
+                  </span>
+                </label>
+              </div>
+
+              {editingProduct && didEditPriceOrStock && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 space-y-1.5">
+                  <label className="block text-xs font-black text-amber-300">
+                    سبب تعديل السعر أو الكمية * (إلزامي للتدقيق ومنع التلاعب)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editReason}
+                    onChange={(e) => {
+                      setEditReason(e.target.value);
+                      setFormValidationError(null);
+                    }}
+                    placeholder="مثال: تحديث قائمة أسعار المورد / جرد واستلام دفعة جديدة"
+                    className="w-full bg-slate-950 border border-amber-500/50 rounded-xl px-3 py-2 text-white text-xs focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {formValidationError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{formValidationError}</span>
+                </div>
+              )}
 
               {formPriceWarnings.length > 0 && (
                 <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 space-y-1">
@@ -1594,7 +2176,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         </div>
       )}
 
-      {/* Product Details Modal */}
+      {/* Product Details & Price/Stock History Modal */}
       {detailsModalProduct && (() => {
         const dAvail = getProductAvailability(detailsModalProduct, effectiveReserved);
         const fallbackThumb = getCategoryFallbackImage(
@@ -1602,6 +2184,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           detailsModalProduct.brand || detailsModalProduct.name
         );
         const imgSrc = detailsModalProduct.thumbnailUrl || detailsModalProduct.imageUrl || fallbackThumb;
+        const productHistory = auditLogs
+          .filter((l) => l.entityId === detailsModalProduct.id)
+          .sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
+          .slice(0, 15);
+        const profitPct =
+          typeof detailsModalProduct.profitPercentage === 'number'
+            ? detailsModalProduct.profitPercentage
+            : calculateProfitPercentageFromPrices(
+                detailsModalProduct.supplierPrice || detailsModalProduct.costPrice,
+                detailsModalProduct.sellingPrice
+              );
 
         return (
           <div
@@ -1610,9 +2203,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="bg-slate-900 border border-amber-500/35 rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden"
+              className="bg-slate-900 border border-amber-500/35 rounded-2xl max-w-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl"
             >
-              <div className="relative h-52 bg-slate-950 border-b border-slate-800 flex items-center justify-center">
+              <div className="relative h-48 bg-slate-950 border-b border-slate-800 flex items-center justify-center">
                 <img
                   src={imgSrc}
                   alt={detailsModalProduct.name}
@@ -1639,10 +2232,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       {detailsModalProduct.brand} {detailsModalProduct.model ? `• ${detailsModalProduct.model}` : ''}
                       {detailsModalProduct.sku ? ` • SKU: ${detailsModalProduct.sku}` : ''}
                     </p>
+                    <p className="text-[11px] text-amber-300 mt-1">
+                      المورد: {detailsModalProduct.supplierName}
+                      {detailsModalProduct.warranty ? ` • الضمان: ${detailsModalProduct.warranty}` : ''}
+                    </p>
                   </div>
-                  <span className={`px-2.5 py-1 rounded-md border font-bold text-[11px] ${dAvail.badgeClass}`}>
-                    {dAvail.badgeText}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {detailsModalProduct.active === false && (
+                      <span className="px-2 py-1 rounded-md border bg-slate-800 border-slate-600 text-slate-300 font-bold text-[11px]">
+                        غير نشط
+                      </span>
+                    )}
+                    <span className={`px-2.5 py-1 rounded-md border font-bold text-[11px] ${dAvail.badgeClass}`}>
+                      {dAvail.badgeText}
+                    </span>
+                  </div>
                 </div>
 
                 {detailsModalProduct.specs && (
@@ -1666,19 +2270,65 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
+                <div className="grid grid-cols-3 gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-3">
                   <div>
-                    <span className="text-slate-400 block">سعر التوريد / الشراء</span>
-                    <strong className="font-mono text-amber-400 text-sm">
+                    <span className="text-slate-400 block">سعر الشراء</span>
+                    <strong className="font-mono text-amber-400 text-sm tabular-nums">
                       {formatMoney(detailsModalProduct.supplierPrice || detailsModalProduct.costPrice)}
                     </strong>
                   </div>
                   <div>
                     <span className="text-slate-400 block">سعر البيع المعتمد</span>
-                    <strong className="font-mono text-emerald-400 text-sm">
+                    <strong className="font-mono text-emerald-400 text-sm tabular-nums">
                       {formatMoney(detailsModalProduct.sellingPrice)}
                     </strong>
                   </div>
+                  <div>
+                    <span className="text-slate-400 block">هامش الربح</span>
+                    <strong className="font-mono text-sky-400 text-sm tabular-nums">{profitPct}%</strong>
+                  </div>
+                </div>
+
+                {/* Product Price & Stock History */}
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white flex items-center gap-1.5">
+                      <History className="w-4 h-4 text-amber-400" />
+                      سجل تغييرات الأسعار والمخزون ({productHistory.length})
+                    </span>
+                  </div>
+                  {productHistory.length === 0 ? (
+                    <p className="text-[11px] text-slate-400 py-2">
+                      لا توجد تعديلات مسجلة على أسعار أو مخزون هذا الصنف حتى الآن.
+                    </p>
+                  ) : (
+                    <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                      {productHistory.map((h) => (
+                        <div
+                          key={h.id}
+                          className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex flex-col gap-1 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-amber-300">
+                              {AUDIT_OPERATION_LABELS[h.operationType] || h.operationType}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                              {h.timestampIso.replace('T', ' ').slice(0, 16)}
+                            </span>
+                          </div>
+                          {(h.oldValue || h.newValue) && (
+                            <div className="text-slate-200 font-mono text-[10px]">
+                              {h.oldValue || '—'} ← {h.newValue || '—'}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between text-[10px] text-slate-400">
+                            <span>السبب: {h.reason || '—'}</span>
+                            <span>بواسطة: {h.performedByName || h.performedBy}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
@@ -1694,7 +2344,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <Barcode className="w-4 h-4" />
                     <span>سجل السيريال ({detailsModalProduct.serialNumbers?.length || 0})</span>
                   </button>
-                  {onUpdateProduct && (
+                  {canEditProducts && onUpdateProduct && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1714,6 +2364,233 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Excel Import & Preview Modal */}
+      {isExcelModalOpen && canImportExcel && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => !excelImporting && setIsExcelModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border border-emerald-500/35 rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-y-auto shadow-2xl p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-lg font-black text-white flex items-center gap-2">
+                  <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
+                  <span>استيراد المنتجات والتسعير التلقائي من ملف Excel</span>
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  يدعم ملفات .xlsx و .xls مع معاينة وفحص الأعمدة والأسعار وتطبيق نسب الربح تلقائياً (10% ألواح · 15% انفيرترات · 20% بطاريات).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={excelImporting}
+                onClick={() => setIsExcelModalOpen(false)}
+                className="p-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-950/70 border border-slate-800 rounded-xl p-4">
+              <div className="space-y-1">
+                <div className="font-bold text-white">1. تحميل قالب Excel المعتمد</div>
+                <div className="text-[11px] text-slate-400">
+                  الأعمدة المطلوبة: supplier_name, category, brand, product_name, model, purchase_price, quantity, warranty
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadProductsExcelTemplate()}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-bold flex items-center gap-1.5"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>تحميل نموذج Excel (.xlsx)</span>
+                </button>
+                <input
+                  ref={excelInputRef}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  onChange={handleExcelFileSelected}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => excelInputRef.current?.click()}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black flex items-center gap-1.5"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>اختيار ملف Excel للمعاينة</span>
+                </button>
+              </div>
+            </div>
+
+            {excelFeedback && (
+              <div
+                className={`p-3 rounded-xl border font-bold flex items-center gap-2 ${
+                  excelFeedback.type === 'ok'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{excelFeedback.text}</span>
+              </div>
+            )}
+
+            {excelPreview && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                    <span className="text-[11px] text-slate-400 block">الملف / الصفوف</span>
+                    <strong className="text-white font-mono tabular-nums">{excelPreview.totalRows} صف</strong>
+                  </div>
+                  <div className="bg-slate-950 border border-emerald-500/30 rounded-xl p-3">
+                    <span className="text-[11px] text-emerald-300 block">صفوف صالحة</span>
+                    <strong className="text-emerald-400 font-mono tabular-nums">{excelPreview.validCount}</strong>
+                  </div>
+                  <div className="bg-slate-950 border border-amber-500/30 rounded-xl p-3">
+                    <span className="text-[11px] text-amber-300 block">تحذيرات (تكرار / مورد)</span>
+                    <strong className="text-amber-400 font-mono tabular-nums">{excelPreview.warningCount}</strong>
+                  </div>
+                  <div className="bg-slate-950 border border-rose-500/30 rounded-xl p-3">
+                    <span className="text-[11px] text-rose-300 block">أخطاء حرجة</span>
+                    <strong className="text-rose-400 font-mono tabular-nums">{excelPreview.errorCount}</strong>
+                  </div>
+                </div>
+
+                {excelPreview.fileError && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{excelPreview.fileError}</span>
+                  </div>
+                )}
+
+                {excelPreview.rows.length > 0 && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-4 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+                      <label className="flex items-center gap-2 cursor-pointer text-slate-200 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={updateDuplicatesOnImport}
+                          onChange={(e) => setUpdateDuplicatesOnImport(e.target.checked)}
+                          className="accent-amber-500 w-4 h-4"
+                        />
+                        <span>تحديث المنتجات المكررة (نفس الشركة والموديل) بدلاً من تجاهلها</span>
+                      </label>
+                      {excelPreview.missingSupplierNames.length > 0 && (
+                        <label className="flex items-center gap-2 cursor-pointer text-amber-300 font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={autoCreateSuppliersOnImport}
+                            onChange={(e) => setAutoCreateSuppliersOnImport(e.target.checked)}
+                            className="accent-emerald-500 w-4 h-4"
+                          />
+                          <span>
+                            إنشاء الموردين الجدد تلقائياً ({excelPreview.missingSupplierNames.join('، ')})
+                          </span>
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
+                      <table className="w-full text-right text-[11px] text-slate-300">
+                        <thead className="bg-slate-900 text-slate-400 border-b border-slate-800 sticky top-0">
+                          <tr>
+                            <th className="p-2.5">#</th>
+                            <th className="p-2.5">الحالة</th>
+                            <th className="p-2.5">المورد</th>
+                            <th className="p-2.5">المنتج والموديل</th>
+                            <th className="p-2.5">الشراء</th>
+                            <th className="p-2.5">الربح</th>
+                            <th className="p-2.5">البيع التلقائي</th>
+                            <th className="p-2.5">الكمية</th>
+                            <th className="p-2.5">ملاحظات الفحص</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {excelPreview.rows.map((r) => (
+                            <tr key={r.rowNumber} className="hover:bg-slate-900/50">
+                              <td className="p-2.5 font-mono text-slate-400">{r.rowNumber}</td>
+                              <td className="p-2.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded font-bold border ${
+                                    r.status === 'error'
+                                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                                      : r.status === 'warning'
+                                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                  }`}
+                                >
+                                  {r.status === 'error' ? 'خطأ' : r.status === 'warning' ? 'تحذير' : 'صالح'}
+                                </span>
+                              </td>
+                              <td className="p-2.5 text-slate-200">{r.supplierName || '—'}</td>
+                              <td className="p-2.5">
+                                <div className="font-bold text-white">{r.productName || '—'}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  {r.brand} • {r.model}
+                                </div>
+                              </td>
+                              <td className="p-2.5 font-mono tabular-nums text-amber-300">
+                                {r.purchasePrice} ₪
+                              </td>
+                              <td className="p-2.5 font-mono tabular-nums text-sky-300">
+                                {r.profitPercentage}%
+                              </td>
+                              <td className="p-2.5 font-mono tabular-nums text-emerald-400 font-bold">
+                                {r.sellingPrice} ₪
+                              </td>
+                              <td className="p-2.5 font-mono tabular-nums">
+                                {r.quantity > 0 ? r.quantity : 20}
+                              </td>
+                              <td className="p-2.5 text-[10px]">
+                                {r.errors.length > 0 && (
+                                  <div className="text-rose-400 font-bold">{r.errors.join(' | ')}</div>
+                                )}
+                                {r.warnings.length > 0 && (
+                                  <div className="text-amber-300">{r.warnings.join(' | ')}</div>
+                                )}
+                                {r.errors.length === 0 && r.warnings.length === 0 && (
+                                  <span className="text-emerald-400">جاهز للاستيراد</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                  <button
+                    type="button"
+                    disabled={excelImporting}
+                    onClick={() => setIsExcelModalOpen(false)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  >
+                    إغلاق
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!excelPreview.canExecute || excelImporting}
+                    onClick={handleExecuteExcelImport}
+                    className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-black flex items-center gap-1.5"
+                  >
+                    {excelImporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    <span>تأكيد واستيراد المنتجات ({excelPreview.validCount + excelPreview.warningCount})</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

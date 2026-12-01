@@ -99,6 +99,7 @@ import {
 import { getCategoryFallbackImage } from './utils/productThumbnails';
 import { isSvgFallbackImage } from './utils/imageCompress';
 import {
+  appendErpAuditLog,
   clearErpCollection,
   ERP_COLLECTIONS,
   ErpCollectionName,
@@ -115,9 +116,21 @@ import {
   updateManagedUser,
 } from './services/userDirectory';
 import {
+  buildContractReservationsForState,
   computeReservedQtyByProductId,
   updateContractReservationStatus,
 } from './services/inventoryReservation';
+import {
+  AuditActorContext,
+  buildInventoryAuditLog,
+  buildPriceAuditLog,
+  buildProductLifecycleAuditLog,
+  buildSupplierAuditLog,
+} from './services/auditService';
+import {
+  calculateProfitPercentageFromPrices,
+  getDefaultProfitPercentageForCategory,
+} from './utils/pricingPolicy';
 import { WORKSPACE_ID } from './firebase';
 
 const TAB_TO_PATH: Record<ActiveTab, string> = {
@@ -381,6 +394,8 @@ function AppContent() {
   const [solarSubTab, setSolarSubTab] = useState<SolarSubTab>('systems');
   const [reportsSubTab, setReportsSubTab] = useState<ReportsSubTab>('reports');
   const [inventoryOnlyLowStock, setInventoryOnlyLowStock] = useState(false);
+  const [inventorySupplierFilter, setInventorySupplierFilter] = useState<string>('all');
+  const [inventoryPreselectSupplierForAdd, setInventoryPreselectSupplierForAdd] = useState<string | null>(null);
   const [navNonce, setNavNonce] = useState(0);
   const [erpSyncError, setErpSyncError] = useState<string | null>(null);
 
@@ -436,10 +451,12 @@ function AppContent() {
     setNavNonce((n) => n + 1);
     if (tab === 'inventory-low-stock') {
       setInventoryOnlyLowStock(true);
+      setInventorySupplierFilter('all');
       setActiveTab('inventory');
       pushPath('/admin/inventory');
     } else if (tab === 'inventory') {
       setInventoryOnlyLowStock(false);
+      setInventorySupplierFilter('all');
       setActiveTab('inventory');
       pushPath('/admin/inventory');
     } else if (tab === 'quote-builder') {
@@ -736,10 +753,37 @@ function AppContent() {
     }
     return subscribeErpCollection<AuditLogRecord>(
       ERP_COLLECTIONS.auditLogs,
-      (items) => setAuditLogs(items),
+      (items) =>
+        setAuditLogs(
+          [...items].sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
+        ),
       () => {}
     );
   }, [authReady, canAccessAuditCenter]);
+
+  const auditActor = useMemo<AuditActorContext>(
+    () => ({
+      email: profile?.email || 'system@rawafid.ps',
+      displayName: profile?.displayName || profile?.email || 'مدير النظام',
+      role: profile?.role || 'admin',
+    }),
+    [profile?.email, profile?.displayName, profile?.role]
+  );
+
+  const appendAuditLogs = useCallback(
+    (entries: AuditLogRecord[]) => {
+      if (!entries || entries.length === 0) return;
+      setAuditLogs((prev) =>
+        [...entries, ...prev]
+          .sort((a, b) => (b.timestampIso || '').localeCompare(a.timestampIso || ''))
+          .slice(0, 1000)
+      );
+      for (const entry of entries) {
+        void appendErpAuditLog(entry, profile?.email);
+      }
+    },
+    [profile?.email]
+  );
 
   // Subscribe & seed EnergySettings (fallback smoothly to localStorage if rules aren't deployed yet)
   const seededEnergyRef = useRef(false);
@@ -1064,10 +1108,64 @@ function AppContent() {
   };
 
   const handleSaveContract = (saved: SavedContract) => {
+    const prevContract = savedContractsRef.current.find((c) => c.id === saved.id);
+
+    const getActiveReservedByProduct = (sc: SavedContract | undefined): Map<string, number> => {
+      const map = new Map<string, number>();
+      if (!sc?.state) return map;
+      if ((sc.state.contractStatus || 'active') !== 'active') return map;
+      if (sc.state.executionStage === 'completed') return map;
+      const explicit = sc.state.inventoryReservations;
+      const records =
+        Array.isArray(explicit) && explicit.length > 0
+          ? explicit.filter((r) => r.status === 'reserved')
+          : buildContractReservationsForState(
+              sc.id,
+              sc.state,
+              productsRef.current,
+              contractCatalogRef.current,
+              'reserved'
+            );
+      for (const rec of records) {
+        if (!rec.productId || rec.quantity <= 0) continue;
+        map.set(rec.productId, (map.get(rec.productId) || 0) + rec.quantity);
+      }
+      return map;
+    };
+
+    const prevMap = getActiveReservedByProduct(prevContract);
+    const nextMap = getActiveReservedByProduct(saved);
+    const touchedIds = new Set([...prevMap.keys(), ...nextMap.keys()]);
+    const resAuditLogs: AuditLogRecord[] = [];
+    const contractNum = saved.state.contractNumber || saved.id;
+
+    touchedIds.forEach((productId) => {
+      const oldQty = prevMap.get(productId) || 0;
+      const newQty = nextMap.get(productId) || 0;
+      if (oldQty === newQty) return;
+      const prod = productsRef.current.find((p) => p.id === productId);
+      if (!prod) return;
+      resAuditLogs.push(
+        buildInventoryAuditLog({
+          product: prod,
+          operationType: newQty > oldQty ? 'stock_reserved' : 'reservation_released',
+          oldQty,
+          newQty,
+          reason:
+            newQty > oldQty
+              ? `حجز كمية لصالح العقد رقم ${contractNum} (${saved.state.clientName || 'عميل'})`
+              : `تحرير حجز كمية من العقد رقم ${contractNum} (${saved.state.clientName || 'عميل'})`,
+          actor: auditActor,
+        })
+      );
+    });
+
     updateSavedContracts((prev) => {
       const next = [saved, ...prev.filter((x) => x.id !== saved.id)];
       return next.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     });
+
+    appendAuditLogs(resAuditLogs);
   };
 
   const handleDeleteSavedContract = (id: string) => {
@@ -1232,7 +1330,22 @@ function AppContent() {
         newProj.startDate
       );
       if (changedProducts.length > 0) {
+        const deductionLogs = changedProducts
+          .map((updatedProd) => {
+            const oldProd = products.find((p) => p.id === updatedProd.id);
+            if (!oldProd || oldProd.stockQty === updatedProd.stockQty) return null;
+            return buildInventoryAuditLog({
+              product: updatedProd,
+              operationType: 'stock_deducted',
+              oldQty: oldProd.stockQty,
+              newQty: updatedProd.stockQty,
+              reason: `صرف مواد من المستودع لتنفيذ مشروع: ${newProj.projectName}`,
+              actor: auditActor,
+            });
+          })
+          .filter((x): x is AuditLogRecord => x !== null);
         updateProducts(nextProducts);
+        appendAuditLogs(deductionLogs);
       }
       if (cogsJournal) {
         updateJournalEntries((prev) => [cogsJournal, ...prev]);
@@ -1268,7 +1381,22 @@ function AppContent() {
         todayIso
       );
       if (changedProducts.length > 0) {
+        const deductionLogs = changedProducts
+          .map((updatedProd) => {
+            const oldProd = products.find((p) => p.id === updatedProd.id);
+            if (!oldProd || oldProd.stockQty === updatedProd.stockQty) return null;
+            return buildInventoryAuditLog({
+              product: updatedProd,
+              operationType: 'stock_deducted',
+              oldQty: oldProd.stockQty,
+              newQty: updatedProd.stockQty,
+              reason: `صرف مواد من المستودع عند بدء/اكتمال تنفيذ المشروع: ${proj.projectName}`,
+              actor: auditActor,
+            });
+          })
+          .filter((x): x is AuditLogRecord => x !== null);
         updateProducts(nextProducts);
+        appendAuditLogs(deductionLogs);
       }
       if (cogsJournal) {
         updateJournalEntries((prev) => [cogsJournal, ...prev]);
@@ -1353,27 +1481,156 @@ function AppContent() {
     updateJournalEntries((prev) => [je, ...prev]);
   };
 
-  const handleAddProduct = (newProd: Product) => {
+  const handleAddProduct = (
+    newProd: Product,
+    meta?: { reason?: string; source?: 'manual' | 'excel_import' }
+  ) => {
     const withImage: Product = {
       ...newProd,
       imageUrl: newProd.imageUrl || getCategoryFallbackImage(newProd.category, newProd.brand || newProd.name),
     };
     updateProducts((prev) => [withImage, ...prev]);
+    appendAuditLogs([
+      buildProductLifecycleAuditLog({
+        product: withImage,
+        operationType: meta?.source === 'excel_import' ? 'excel_import' : 'create',
+        reason:
+          meta?.reason ||
+          (meta?.source === 'excel_import' ? 'استيراد منتج عبر ملف Excel' : 'إضافة منتج جديد للمستودع'),
+        actor: auditActor,
+      }),
+    ]);
   };
 
-  const handleUpdateProduct = (updatedProd: Product) => {
-    updateProducts((prev) => prev.map((p) => (p.id === updatedProd.id ? updatedProd : p)));
+  const handleUpdateProduct = (
+    updatedProd: Product,
+    meta?: { reason?: string; source?: 'manual' | 'excel_import' }
+  ) => {
+    const prev = productsRef.current.find((p) => p.id === updatedProd.id);
+    updateProducts((list) => list.map((p) => (p.id === updatedProd.id ? updatedProd : p)));
+    if (!prev) return;
+
+    const logs: AuditLogRecord[] = [];
+    const oldPurchase = prev.supplierPrice ?? prev.costPrice ?? 0;
+    const newPurchase = updatedProd.supplierPrice ?? updatedProd.costPrice ?? 0;
+    const oldSale = prev.sellingPrice ?? 0;
+    const newSale = updatedProd.sellingPrice ?? 0;
+    const oldProfit =
+      prev.profitPercentage ??
+      (oldPurchase > 0
+        ? calculateProfitPercentageFromPrices(oldPurchase, oldSale)
+        : getDefaultProfitPercentageForCategory(prev.category));
+    const newProfit =
+      updatedProd.profitPercentage ??
+      (newPurchase > 0
+        ? calculateProfitPercentageFromPrices(newPurchase, newSale)
+        : getDefaultProfitPercentageForCategory(updatedProd.category));
+
+    if (
+      Math.abs(oldPurchase - newPurchase) > 0.009 ||
+      Math.abs(oldSale - newSale) > 0.009 ||
+      Math.abs(oldProfit - newProfit) > 0.009
+    ) {
+      logs.push(
+        buildPriceAuditLog({
+          product: updatedProd,
+          oldPurchasePrice: oldPurchase,
+          newPurchasePrice: newPurchase,
+          oldSalePrice: oldSale,
+          newSalePrice: newSale,
+          oldProfitPercentage: oldProfit,
+          newProfitPercentage: newProfit,
+          reason: meta?.reason || 'تعديل سعر الشراء أو البيع أو نسبة الربح',
+          actor: auditActor,
+        })
+      );
+    }
+
+    if (prev.stockQty !== updatedProd.stockQty) {
+      logs.push(
+        buildInventoryAuditLog({
+          product: updatedProd,
+          operationType:
+            updatedProd.stockQty === 0 && prev.stockQty > 0
+              ? 'stock_reset'
+              : updatedProd.stockQty > prev.stockQty
+                ? 'stock_added'
+                : 'stock_deducted',
+          oldQty: prev.stockQty,
+          newQty: updatedProd.stockQty,
+          reason: meta?.reason || 'تحديث كمية المخزون',
+          actor: auditActor,
+        })
+      );
+    }
+
+    const metadataChanged =
+      prev.name !== updatedProd.name ||
+      prev.model !== updatedProd.model ||
+      prev.brand !== updatedProd.brand ||
+      prev.sku !== updatedProd.sku ||
+      prev.warranty !== updatedProd.warranty ||
+      (prev.active !== false) !== (updatedProd.active !== false) ||
+      prev.supplierName !== updatedProd.supplierName ||
+      prev.category !== updatedProd.category;
+
+    if (logs.length === 0 || metadataChanged || meta?.source === 'excel_import') {
+      logs.push(
+        buildProductLifecycleAuditLog({
+          product: updatedProd,
+          operationType: meta?.source === 'excel_import' ? 'excel_import' : 'update',
+          reason:
+            meta?.reason ||
+            (meta?.source === 'excel_import'
+              ? 'تحديث منتج عبر استيراد Excel'
+              : 'تعديل بيانات ومواصفات المنتج'),
+          actor: auditActor,
+        })
+      );
+    }
+
+    appendAuditLogs(logs);
   };
 
-  const handleDeleteProduct = (productId: string) => {
+  const handleDeleteProduct = (productId: string, reason?: string) => {
+    const target = productsRef.current.find((p) => p.id === productId);
     updateProducts((prev) => prev.filter((p) => p.id !== productId));
+    if (target) {
+      appendAuditLogs([
+        buildProductLifecycleAuditLog({
+          product: target,
+          operationType: 'delete',
+          reason: reason?.trim() || 'حذف منتج من المستودع',
+          actor: auditActor,
+        }),
+      ]);
+    }
   };
 
-  const handleUpdateStock = (productId: string, newQty: number) => {
-    const target = products.find((p) => p.id === productId);
+  const handleUpdateStock = (productId: string, newQty: number, reason?: string) => {
+    const target = productsRef.current.find((p) => p.id === productId);
     if (!target) return;
     const updated = { ...target, stockQty: newQty };
     updateProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
+    if (target.stockQty !== newQty) {
+      appendAuditLogs([
+        buildInventoryAuditLog({
+          product: updated,
+          operationType:
+            newQty === 0 && target.stockQty > 0
+              ? 'stock_reset'
+              : newQty > target.stockQty
+                ? 'stock_added'
+                : 'stock_deducted',
+          oldQty: target.stockQty,
+          newQty,
+          reason:
+            reason?.trim() ||
+            (newQty === 0 ? 'تصفير كمية المخزون من بطاقة الصنف' : 'تحديث كمية المخزون يدوياً'),
+          actor: auditActor,
+        }),
+      ]);
+    }
   };
 
   const handleUpdateSerials = (productId: string, serialNumbers: string[]) => {
@@ -1703,13 +1960,47 @@ function AppContent() {
 
   const handleAddSupplier = (newSup: Supplier) => {
     updateSuppliers((prev) => [...prev, newSup]);
+    appendAuditLogs([
+      buildSupplierAuditLog({
+        supplier: newSup,
+        operationType: 'create',
+        reason: 'إضافة مورد جديد للنظام',
+        actor: auditActor,
+      }),
+    ]);
   };
 
   const handleUpdateSupplier = (updatedSup: Supplier) => {
-    updateSuppliers((prev) => prev.map((s) => (s.id === updatedSup.id ? updatedSup : s)));
+    const prev = suppliersRef.current.find((s) => s.id === updatedSup.id);
+    updateSuppliers((list) => list.map((s) => (s.id === updatedSup.id ? updatedSup : s)));
+    const prevStatus = prev?.status || 'active';
+    const nextStatus = updatedSup.status || 'active';
+    if (prev && prevStatus !== nextStatus) {
+      appendAuditLogs([
+        buildSupplierAuditLog({
+          supplier: updatedSup,
+          operationType: 'archive',
+          fieldChanged: 'status',
+          oldValue: prevStatus,
+          newValue: nextStatus,
+          reason: nextStatus === 'archived' ? 'أرشفة المورد' : 'استعادة المورد من الأرشيف',
+          actor: auditActor,
+        }),
+      ]);
+    } else {
+      appendAuditLogs([
+        buildSupplierAuditLog({
+          supplier: updatedSup,
+          operationType: 'update',
+          reason: 'تعديل بيانات المورد',
+          actor: auditActor,
+        }),
+      ]);
+    }
   };
 
   const handleDeleteSupplier = (supplierId: string) => {
+    const target = suppliersRef.current.find((s) => s.id === supplierId);
     updateSuppliers((prev) => prev.filter((s) => s.id !== supplierId));
     setSuppliersDirectory((prev) => prev.filter((d) => d.id !== supplierId));
     updateContractCatalog((prev) =>
@@ -1718,6 +2009,16 @@ function AppContent() {
         suppliers: eq.suppliers.filter((sp) => sp.supplierId !== supplierId),
       }))
     );
+    if (target) {
+      appendAuditLogs([
+        buildSupplierAuditLog({
+          supplier: target,
+          operationType: 'delete',
+          reason: 'حذف مورد من النظام',
+          actor: auditActor,
+        }),
+      ]);
+    }
   };
 
   const handleAddSupplierWithDirectory = (newSup: Supplier, dirItem: ContractSupplierDirectoryItem) => {
@@ -1911,7 +2212,25 @@ function AppContent() {
         return updatedProd;
       });
       if (changedProducts.length > 0) {
+        const opLogs = changedProducts
+          .map((updatedProd) => {
+            const oldProd = products.find((p) => p.id === updatedProd.id);
+            if (!oldProd || oldProd.stockQty === updatedProd.stockQty) return null;
+            return buildInventoryAuditLog({
+              product: updatedProd,
+              operationType: op.type === 'purchase' ? 'stock_added' : 'stock_deducted',
+              oldQty: oldProd.stockQty,
+              newQty: updatedProd.stockQty,
+              reason:
+                op.type === 'purchase'
+                  ? `استلام فاتورة مشتريات من ${supplierDisplayName} (${op.referenceNumber})`
+                  : `مرتجع مشتريات للمورد ${supplierDisplayName} (${op.referenceNumber})`,
+              actor: auditActor,
+            });
+          })
+          .filter((x): x is AuditLogRecord => x !== null);
         updateProducts(nextProducts);
+        appendAuditLogs(opLogs);
       }
     }
 
@@ -2368,7 +2687,22 @@ function AppContent() {
         finalProj.startDate
       );
       if (changedProducts.length > 0) {
+        const deductionLogs = changedProducts
+          .map((updatedProd) => {
+            const oldProd = products.find((p) => p.id === updatedProd.id);
+            if (!oldProd || oldProd.stockQty === updatedProd.stockQty) return null;
+            return buildInventoryAuditLog({
+              product: updatedProd,
+              operationType: 'stock_deducted',
+              oldQty: oldProd.stockQty,
+              newQty: updatedProd.stockQty,
+              reason: `صرف مواد تلقائي عند تحويل العقد إلى مشروع: ${finalProj.projectName}`,
+              actor: auditActor,
+            });
+          })
+          .filter((x): x is AuditLogRecord => x !== null);
         updateProducts(nextProducts);
+        appendAuditLogs(deductionLogs);
       }
       if (cogsJournal) {
         createdJournals.push(cogsJournal);
@@ -2444,6 +2778,23 @@ function AppContent() {
     };
     updateSavedContracts((prev) => prev.map((c) => (c.id === contractId ? updatedContract : c)));
 
+    const releasedLogs = (target.state.inventoryReservations || [])
+      .filter((r) => r.status === 'reserved' && r.quantity > 0)
+      .map((r) => {
+        const prod = productsRef.current.find((p) => p.id === r.productId);
+        if (!prod) return null;
+        return buildInventoryAuditLog({
+          product: prod,
+          operationType: 'reservation_released',
+          oldQty: r.quantity,
+          newQty: 0,
+          reason: `تحرير حجز المخزون بسبب إلغاء العقد ${contractNum || contractId}: ${cleanReason}`,
+          actor: auditActor,
+        });
+      })
+      .filter((x): x is AuditLogRecord => x !== null);
+    appendAuditLogs(releasedLogs);
+
     const newJournals: JournalEntry[] = [];
 
     const linkedProject = projects.find(
@@ -2468,7 +2819,22 @@ function AppContent() {
           return up;
         });
         if (changedProducts.length > 0) {
+          const returnLogs = changedProducts
+            .map((updatedProd) => {
+              const oldProd = products.find((p) => p.id === updatedProd.id);
+              if (!oldProd || oldProd.stockQty === updatedProd.stockQty) return null;
+              return buildInventoryAuditLog({
+                product: updatedProd,
+                operationType: 'stock_added',
+                oldQty: oldProd.stockQty,
+                newQty: updatedProd.stockQty,
+                reason: `إرجاع مواد مشروع ملغى للعقد ${contractNum}: ${cleanReason}`,
+                actor: auditActor,
+              });
+            })
+            .filter((x): x is AuditLogRecord => x !== null);
           updateProducts(nextProducts);
+          appendAuditLogs(returnLogs);
         }
         if (returnedCost > 0) {
           newJournals.push({
@@ -2979,6 +3345,14 @@ function AppContent() {
                         onAddOrLinkGoodToSupplier={handleAddOrLinkGoodToSupplier}
                         onUpdateGoodSupplierTerms={handleUpdateGoodSupplierTerms}
                         onRemoveGoodFromSupplier={handleRemoveGoodFromSupplier}
+                        onViewSupplierProducts={(sup) => {
+                          navigateToTab('inventory');
+                          setInventorySupplierFilter(sup.companyName || sup.name);
+                        }}
+                        onAddProductForSupplier={(sup) => {
+                          setInventoryPreselectSupplierForAdd(sup.companyName || sup.name);
+                          navigateToTab('inventory');
+                        }}
                       />
                     )}
                     {activeTab === 'projects' && (
@@ -3002,12 +3376,17 @@ function AppContent() {
                         tickets={tickets}
                         savedContracts={savedContracts}
                         reservedByProductId={reservedByProductId}
+                        auditLogs={auditLogs}
                         onAddProduct={handleAddProduct}
                         onUpdateProduct={handleUpdateProduct}
                         onDeleteProduct={handleDeleteProduct}
                         onUpdateStock={handleUpdateStock}
                         onUpdateSerials={handleUpdateSerials}
+                        onAddMissingSupplier={handleAddSupplierWithDirectory}
                         initialOnlyLowStock={inventoryOnlyLowStock}
+                        initialSupplierFilter={inventorySupplierFilter}
+                        initialAddSupplierName={inventoryPreselectSupplierForAdd}
+                        onConsumeAddSupplierIntent={() => setInventoryPreselectSupplierForAdd(null)}
                         navNonce={navNonce}
                       />
                     )}
@@ -3139,7 +3518,9 @@ function AppContent() {
                         canViewSecurityAuditLogs={canViewSecurityAuditLogs}
                       />
                     )}
-                    {activeTab === 'users' && <UserManagementView />}
+                    {activeTab === 'users' && (
+                      <UserManagementView onAuditLog={(entry) => appendAuditLogs([entry])} />
+                    )}
                     {activeTab === 'settings' && (
                       <SettingsView
                         currentTheme={currentTheme}

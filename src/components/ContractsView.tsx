@@ -4665,6 +4665,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             persistContractRecord({ id: newId, updatedAt: new Date().toISOString(), state: convertedState });
             setSubTab('editor');
             showNotice(`تم تحويل عرض السعر لـ "${draft.clientName}" إلى عقد رسمي رقم ${newContractNum}.`);
+            return { contractId: newId, contractNumber: newContractNum };
           }}
         />
       )}
