@@ -792,6 +792,361 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
     );
   };
 
+  // 0. MULTI-SYSTEM COMPARISON REPORT: Dedicated White A4 Side-by-Side Comparison + Final Prices
+  const comparisonOffers = quotation.comparisonOffers || [];
+  if (quotation.isComparisonOffer && comparisonOffers.length > 0) {
+    const offerChunks: typeof comparisonOffers[] = [];
+    for (let i = 0; i < comparisonOffers.length; i += 4) {
+      offerChunks.push(comparisonOffers.slice(i, i + 4));
+    }
+    const taxNote =
+      quotation.taxMode === 'none'
+        ? 'الأسعار نهائية شاملة التوريد والتركيب والفحص والتشغيل (بدون ضريبة مضافة).'
+        : quotation.taxMode === 'exclusive'
+          ? `تضاف ضريبة القيمة المضافة (${vatRate}%) على الأسعار النهائية الموضحة حسب الأصول.`
+          : `الأسعار النهائية شاملة التوريد والتركيب والفحص والتشغيل وضريبة القيمة المضافة (${vatRate}%).`;
+    const recommendedOffer =
+      comparisonOffers.find((o) => o.isRecommended) || comparisonOffers[0];
+
+    return (
+      <div
+        data-quotation-report="comparison"
+        style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
+      >
+        {offerChunks.map((chunk, chunkIdx) => {
+          const isLast = chunkIdx === offerChunks.length - 1;
+          const hasAnyDiscount = chunk.some(
+            (o) => (o.beforeDiscountPriceIls || 0) > o.finalPriceIls
+          );
+          const criteriaColWidth = chunk.length <= 2 ? '26%' : chunk.length === 3 ? '22%' : '20%';
+          const offerColWidth =
+            chunk.length === 1
+              ? '74%'
+              : chunk.length === 2
+                ? '37%'
+                : chunk.length === 3
+                  ? '26%'
+                  : '20%';
+
+          return (
+            <div key={chunkIdx} className="official-a4-page" dir="rtl">
+              <div>
+                {renderLetterhead(
+                  chunkIdx > 0,
+                  offerChunks.length > 1
+                    ? `مقارنة أنظمة وأسعار (${chunkIdx + 1} / ${offerChunks.length})`
+                    : 'عرض مقارنة أنظمة وأسعار نهائية'
+                )}
+                {chunkIdx === 0 && renderClientBar(false)}
+
+                <div
+                  style={{
+                    marginTop: '12px',
+                    backgroundColor: '#f8fafc',
+                    borderRight: '4px solid #06294e',
+                    borderTop: '1px solid #e2e8f0',
+                    borderLeft: '1px solid #e2e8f0',
+                    borderBottom: '1px solid #e2e8f0',
+                    borderRadius: '8px',
+                    padding: '9px 12px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ fontSize: '11px', color: '#334155', lineHeight: 1.5 }}>
+                    <strong style={{ color: '#06294e' }}>
+                      مقارنة فنية ومالية بين {comparisonOffers.length} خيارات مقترحة:
+                    </strong>{' '}
+                    تم إعداد هذا الجدول لمساعدتكم على اختيار النظام الأنسب من حيث القدرة الإنتاجية وسعة التخزين والسعر النهائي.
+                  </div>
+                  {recommendedOffer && (
+                    <div
+                      style={{
+                        backgroundColor: '#fef3c7',
+                        border: '1px solid #f59e0b',
+                        color: '#92400e',
+                        borderRadius: '8px',
+                        padding: '4px 9px',
+                        fontSize: '10px',
+                        fontWeight: 900,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      ★ الموصى به: {recommendedOffer.label}
+                    </div>
+                  )}
+                </div>
+
+                <table
+                  style={{
+                    width: '100%',
+                    borderCollapse: 'collapse',
+                    marginTop: '12px',
+                    fontSize: chunk.length >= 4 ? '10px' : '11px',
+                    border: '1px solid #cbd5e1',
+                  }}
+                >
+                  <thead>
+                    <tr>
+                      <th
+                        style={{
+                          width: criteriaColWidth,
+                          backgroundColor: '#06294e',
+                          color: '#ffffff',
+                          padding: '9px 8px',
+                          textAlign: 'right',
+                          border: '1px solid #06294e',
+                          fontWeight: 900,
+                        }}
+                      >
+                        وجه المقارنة
+                      </th>
+                      {chunk.map((offer, i) => (
+                        <th
+                          key={offer.id || i}
+                          style={{
+                            width: offerColWidth,
+                            backgroundColor: offer.isRecommended ? '#b45309' : '#0f172a',
+                            color: '#ffffff',
+                            padding: '9px 7px',
+                            textAlign: 'center',
+                            border: offer.isRecommended ? '2px solid #d97706' : '1px solid #1e293b',
+                            verticalAlign: 'top',
+                          }}
+                        >
+                          <div style={{ fontSize: '10px', opacity: 0.9, fontWeight: 700 }}>
+                            {offer.label || `الخيار ${i + 1}`}
+                            {offer.isRecommended ? ' ★ (موصى به)' : ''}
+                          </div>
+                          <div style={{ fontSize: chunk.length >= 4 ? '11px' : '12px', fontWeight: 900, marginTop: '3px' }}>
+                            {offer.title}
+                          </div>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[
+                      {
+                        label: 'نوع النظام والتوصيل',
+                        render: (o: (typeof chunk)[number]) => (
+                          <span>
+                            {o.systemType === 'On-Grid'
+                              ? 'أون-جريد (On-Grid)'
+                              : o.systemType === 'Off-Grid'
+                                ? 'أوف-جريد (Off-Grid)'
+                                : 'هجين (Hybrid)'}{' '}
+                            · {o.phaseType === '3-Phase' ? '3 فاز' : '1 فاز'}
+                          </span>
+                        ),
+                      },
+                      {
+                        label: 'القدرة الإجمالية للنظام',
+                        render: (o: (typeof chunk)[number]) => (
+                          <strong style={{ fontFamily: 'monospace', fontSize: '12px', color: '#06294e' }}>
+                            {o.capacityKw} kWp
+                          </strong>
+                        ),
+                      },
+                      {
+                        label: 'الألواح الشمسية',
+                        render: (o: (typeof chunk)[number]) => (
+                          <span>
+                            <strong>{o.panelCount} لوح</strong>
+                            <br />
+                            <span style={{ color: '#475569', fontSize: '9.5px' }}>
+                              {o.panelBrand} ({o.panelPowerW}W)
+                            </span>
+                          </span>
+                        ),
+                      },
+                      {
+                        label: 'الانفيرتر (العاكس)',
+                        render: (o: (typeof chunk)[number]) => <span>{o.inverterLabel || '—'}</span>,
+                      },
+                      {
+                        label: 'البطاريات والتخزين',
+                        render: (o: (typeof chunk)[number]) =>
+                          o.batteryKwh > 0 ? (
+                            <span>
+                              <strong style={{ color: '#047857', fontFamily: 'monospace' }}>
+                                {o.batteryKwh} kWh
+                              </strong>
+                              {o.batterySummary ? (
+                                <>
+                                  <br />
+                                  <span style={{ color: '#475569', fontSize: '9.5px' }}>
+                                    {o.batterySummary}
+                                  </span>
+                                </>
+                              ) : null}
+                            </span>
+                          ) : (
+                            <span style={{ color: '#64748b' }}>بدون بطاريات</span>
+                          ),
+                      },
+                      {
+                        label: 'الإنتاج الشهري المتوقع',
+                        render: (o: (typeof chunk)[number]) => (
+                          <strong style={{ fontFamily: 'monospace', color: '#047857' }}>
+                            ≈ {(o.expectedMonthlyKwh || Math.round(o.capacityKw * 161.3)).toLocaleString('en-US')} kWh
+                          </strong>
+                        ),
+                      },
+                      {
+                        label: 'التوفير الشهري التقديري',
+                        render: (o: (typeof chunk)[number]) => (
+                          <strong style={{ fontFamily: 'monospace', color: '#0369a1' }}>
+                            ≈ {formatMoney(o.expectedMonthlySavingsIls || Math.round((o.expectedMonthlyKwh || o.capacityKw * 161.3) * 0.58))}
+                          </strong>
+                        ),
+                      },
+                      {
+                        label: 'الكفالة المعتمدة',
+                        render: (o: (typeof chunk)[number]) => (
+                          <span style={{ color: '#047857', fontWeight: 700, fontSize: '10px' }}>
+                            {o.warrantySummary || '12/25 سنة للألواح · 5 سنوات للانفيرتر والبطاريات'}
+                          </span>
+                        ),
+                      },
+                      ...(hasAnyDiscount
+                        ? [
+                            {
+                              label: 'السعر قبل الخصم',
+                              render: (o: (typeof chunk)[number]) =>
+                                o.beforeDiscountPriceIls && o.beforeDiscountPriceIls > o.finalPriceIls ? (
+                                  <span style={{ textDecoration: 'line-through', color: '#64748b', fontFamily: 'monospace' }}>
+                                    {formatMoney(o.beforeDiscountPriceIls)}
+                                  </span>
+                                ) : (
+                                  <span>—</span>
+                                ),
+                            },
+                          ]
+                        : []),
+                    ].map((row, rIdx) => (
+                      <tr
+                        key={row.label}
+                        style={{
+                          backgroundColor: rIdx % 2 === 0 ? '#ffffff' : '#f8fafc',
+                          breakInside: 'avoid',
+                          pageBreakInside: 'avoid',
+                        }}
+                      >
+                        <td
+                          style={{
+                            padding: '8px',
+                            border: '1px solid #cbd5e1',
+                            fontWeight: 800,
+                            color: '#1e293b',
+                            backgroundColor: '#f1f5f9',
+                          }}
+                        >
+                          {row.label}
+                        </td>
+                        {chunk.map((o, cIdx) => (
+                          <td
+                            key={o.id || cIdx}
+                            style={{
+                              padding: '8px 6px',
+                              border: o.isRecommended ? '1px solid #f59e0b' : '1px solid #cbd5e1',
+                              backgroundColor: o.isRecommended ? '#fffbeb' : undefined,
+                              textAlign: 'center',
+                              color: '#0f172a',
+                              lineHeight: 1.45,
+                            }}
+                          >
+                            {row.render(o)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+
+                    {/* Final Price Row */}
+                    <tr style={{ breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+                      <td
+                        style={{
+                          padding: '11px 8px',
+                          border: '2px solid #06294e',
+                          backgroundColor: '#06294e',
+                          color: '#ffffff',
+                          fontWeight: 900,
+                          fontSize: '12px',
+                        }}
+                      >
+                        السعر النهائي المطلوب
+                      </td>
+                      {chunk.map((o, cIdx) => (
+                        <td
+                          key={o.id || cIdx}
+                          style={{
+                            padding: '11px 6px',
+                            border: o.isRecommended ? '2px solid #d97706' : '2px solid #06294e',
+                            backgroundColor: o.isRecommended ? '#fef3c7' : '#f8fafc',
+                            textAlign: 'center',
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontFamily: 'monospace',
+                              fontWeight: 900,
+                              fontSize: chunk.length >= 4 ? '14px' : '17px',
+                              color: '#b45309',
+                            }}
+                          >
+                            {formatMoney(o.finalPriceIls)}
+                          </div>
+                          {o.notes && (
+                            <div style={{ fontSize: '9px', color: '#475569', marginTop: '3px' }}>
+                              {o.notes}
+                            </div>
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div
+                  style={{
+                    marginTop: '10px',
+                    fontSize: '10.5px',
+                    color: '#334155',
+                    fontWeight: 700,
+                    backgroundColor: '#f1f5f9',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '8px',
+                    padding: '7px 10px',
+                  }}
+                >
+                  ملاحظة التسعير: {taxNote}
+                </div>
+              </div>
+
+              {isLast ? (
+                renderNotesAndApprovals(false)
+              ) : (
+                <div
+                  style={{
+                    fontSize: '9.5px',
+                    color: '#64748b',
+                    textAlign: 'left',
+                    borderTop: '1px solid #e2e8f0',
+                    paddingTop: '6px',
+                  }}
+                >
+                  يتبع في الصفحة التالية — {quotation.quotationNumber}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   // 1. COMPACT TEMPLATE: Strictly 1 A4 Page
   if (template === 'compact') {
     const compactItems = items.slice(0, 12);

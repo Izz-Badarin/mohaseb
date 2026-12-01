@@ -316,6 +316,31 @@ export interface QuotationPricingBreakdown {
   totalPrice: number;
 }
 
+export interface QuotationComparisonOffer {
+  id: string;
+  label: string;
+  title: string;
+  systemType: 'On-Grid' | 'Hybrid' | 'Off-Grid';
+  phaseType: '1-Phase' | '3-Phase';
+  capacityKw: number;
+  panelCount: number;
+  panelPowerW: number;
+  panelBrand: string;
+  inverterLabel: string;
+  batterySummary: string;
+  batteryKwh: number;
+  bmsCount?: number;
+  cabinetCount?: number;
+  warrantySummary: string;
+  expectedMonthlyKwh: number;
+  expectedMonthlySavingsIls: number;
+  finalPriceIls: number;
+  beforeDiscountPriceIls?: number;
+  discountIls?: number;
+  isRecommended?: boolean;
+  notes?: string;
+}
+
 export interface QuotationVersionRecord {
   version: number;
   status: QuotationStatus;
@@ -338,6 +363,8 @@ export interface QuotationVersionRecord {
   reviewedBy?: string;
   systemDescription?: string;
   showItemPrices?: boolean;
+  isComparisonOffer?: boolean;
+  comparisonOffers?: QuotationComparisonOffer[];
   createdAt: string;
   createdBy: string;
 }
@@ -392,6 +419,8 @@ export interface SavedQuotation {
   cabinetCountOverride?: number;
   phaseTypeOverride?: '1-Phase' | '3-Phase';
   showItemPrices?: boolean;
+  isComparisonOffer?: boolean;
+  comparisonOffers?: QuotationComparisonOffer[];
   createdBy?: string;
   createdAt?: string;
   updatedAt: string;

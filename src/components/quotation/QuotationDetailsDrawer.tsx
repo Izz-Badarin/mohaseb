@@ -102,6 +102,8 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
       reviewedBy: ver.reviewedBy || quotation.reviewedBy,
       systemDescription: ver.systemDescription || quotation.systemDescription,
       showItemPrices: ver.showItemPrices ?? quotation.showItemPrices,
+      isComparisonOffer: ver.isComparisonOffer ?? quotation.isComparisonOffer,
+      comparisonOffers: ver.comparisonOffers ?? quotation.comparisonOffers,
     };
   }, [quotation, selectedVersionNo]);
 

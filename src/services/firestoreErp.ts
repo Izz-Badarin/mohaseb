@@ -309,6 +309,12 @@ function serializeErpDocForFirestore(
     if (clean.showItemPrices === true) {
       meta.sip = 1;
     }
+    if (clean.isComparisonOffer === true) {
+      meta.cmp = 1;
+    }
+    if (Array.isArray(clean.comparisonOffers) && clean.comparisonOffers.length > 0) {
+      meta.offers = clean.comparisonOffers.slice(0, 12);
+    }
     clean.notes = packMetaIntoTextField(clean.notes, meta);
     delete clean.status;
     delete clean.assignedEngineer;
@@ -336,6 +342,8 @@ function serializeErpDocForFirestore(
     delete clean.cabinetCountOverride;
     delete clean.phaseTypeOverride;
     delete clean.showItemPrices;
+    delete clean.isComparisonOffer;
+    delete clean.comparisonOffers;
   }
 
   // Map domain string ISO fields away from Firestore server Timestamp fields
@@ -452,6 +460,8 @@ function deserializeErpDocFromFirestore<T>(
     if (typeof meta.cabOv === 'number') copy.cabinetCountOverride = meta.cabOv;
     if (typeof meta.phOv === 'string') copy.phaseTypeOverride = meta.phOv;
     if (meta.sip === 1) copy.showItemPrices = true;
+    if (meta.cmp === 1) copy.isComparisonOffer = true;
+    if (Array.isArray(meta.offers)) copy.comparisonOffers = meta.offers;
   }
 
   if (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) {

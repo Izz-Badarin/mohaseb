@@ -1,6 +1,7 @@
 import {
   Product,
   QuotationActivityLog,
+  QuotationComparisonOffer,
   QuotationContractDraft,
   QuotationItem,
   QuotationPricingBreakdown,
@@ -183,8 +184,57 @@ export function computeQuotationTotals(
   return { rawSubTotal, subTotal, taxAmount, totalAmount };
 }
 
+export function getPrimaryComparisonOffer(
+  offers?: QuotationComparisonOffer[]
+): QuotationComparisonOffer | undefined {
+  if (!offers || offers.length === 0) return undefined;
+  return offers.find((o) => o.isRecommended) || offers[0];
+}
+
+export function buildAutoProjectTitle(params: {
+  isComparisonOffer?: boolean;
+  comparisonOffers?: QuotationComparisonOffer[];
+  totalKwp?: number;
+  totalBatteryKwh?: number;
+  systemType?: 'On-Grid' | 'Hybrid' | 'Off-Grid' | string;
+  phaseType?: '1-Phase' | '3-Phase' | string;
+}): string {
+  if (params.isComparisonOffer && params.comparisonOffers && params.comparisonOffers.length > 0) {
+    const parts = params.comparisonOffers.slice(0, 4).map((o) => {
+      const cap = o.capacityKw > 0 ? `${o.capacityKw}kW` : '';
+      const stor = o.batteryKwh > 0 ? `${o.batteryKwh}kWh` : 'بدون تخزين';
+      return cap ? `${cap} (${stor})` : stor;
+    });
+    const extra = params.comparisonOffers.length > 4 ? ` +${params.comparisonOffers.length - 4}` : '';
+    return `مقارنة ${params.comparisonOffers.length} أنظمة شمسية: ${parts.join(' / ')}${extra}`;
+  }
+
+  const kwp = Number(params.totalKwp) || 0;
+  const batteryKwh = Number(params.totalBatteryKwh) || 0;
+  const phaseLabel =
+    params.phaseType === '3-Phase' ? '3 فاز' : params.phaseType === '1-Phase' ? '1 فاز' : '';
+  const typeLabel =
+    params.systemType === 'On-Grid'
+      ? 'أون-جريد'
+      : params.systemType === 'Off-Grid'
+        ? 'أوف-جريد'
+        : 'هجينة';
+
+  if (kwp <= 0 && batteryKwh <= 0) {
+    return 'منظومة طاقة شمسية متكاملة';
+  }
+  const capPart = kwp > 0 ? ` ${kwp} kWp` : '';
+  const storagePart =
+    batteryKwh > 0 ? ` مع تخزين ${batteryKwh} kWh` : ' بدون بطاريات تخزين';
+  const phasePart = phaseLabel ? ` (${phaseLabel})` : '';
+  return `منظومة طاقة شمسية ${typeLabel}${capPart}${storagePart}${phasePart}`.trim();
+}
+
 export function resolveQuotationFinancials(
-  quotation: Pick<SavedQuotation, 'items' | 'discount' | 'taxMode' | 'pricing'>,
+  quotation: Pick<
+    SavedQuotation,
+    'items' | 'discount' | 'taxMode' | 'pricing' | 'isComparisonOffer' | 'comparisonOffers'
+  >,
   vatRatePercent: number
 ) {
   const totals = computeQuotationTotals(
@@ -194,13 +244,22 @@ export function resolveQuotationFinancials(
     vatRatePercent
   );
   const hasItems = (quotation.items || []).length > 0;
+  const primaryOffer =
+    quotation.isComparisonOffer && quotation.comparisonOffers?.length
+      ? getPrimaryComparisonOffer(quotation.comparisonOffers)
+      : undefined;
+
   const finalTotal = hasItems
     ? totals.totalAmount
-    : quotation.pricing?.totalPrice || totals.totalAmount;
+    : quotation.pricing?.totalPrice && quotation.pricing.totalPrice > 0
+      ? quotation.pricing.totalPrice
+      : primaryOffer
+        ? Math.max(0, Number(primaryOffer.finalPriceIls) || 0)
+        : totals.totalAmount;
 
   return {
-    rawSubTotal: hasItems ? totals.rawSubTotal : finalTotal,
-    discount: Math.max(0, Number(quotation.discount) || 0),
+    rawSubTotal: hasItems ? totals.rawSubTotal : primaryOffer?.beforeDiscountPriceIls || finalTotal,
+    discount: Math.max(0, Number(quotation.discount) || (hasItems ? 0 : Number(primaryOffer?.discountIls) || 0)),
     subTotal: totals.subTotal,
     taxAmount: totals.taxAmount,
     finalTotal,
@@ -287,6 +346,8 @@ export function summarizeQuotationSystem(
     | 'bmsCountOverride'
     | 'cabinetCountOverride'
     | 'phaseTypeOverride'
+    | 'isComparisonOffer'
+    | 'comparisonOffers'
   >,
   products: Product[],
   vatRate = 16
@@ -296,6 +357,51 @@ export function summarizeQuotationSystem(
     typeof quotation.kwhTariffIls === 'number' && quotation.kwhTariffIls > 0
       ? quotation.kwhTariffIls
       : 0.58;
+
+  if (!quotation.systemSpec && quotation.items.length === 0 && quotation.isComparisonOffer && quotation.comparisonOffers?.length) {
+    const primary = getPrimaryComparisonOffer(quotation.comparisonOffers)!;
+    const finalPrice = Math.max(0, Number(primary.finalPriceIls) || 0);
+    const profit = quotation.pricing?.profit ?? Math.round(finalPrice * 0.18);
+    const totalCost = Math.max(0, finalPrice - profit);
+    const marginPercent = finalPrice > 0 ? Math.round((profit / finalPrice) * 100) : 0;
+    const expectedMonthlyKwh = primary.expectedMonthlyKwh || Math.round((primary.capacityKw || 0) * 161.3);
+    const expectedAnnualKwh = expectedMonthlyKwh * 12;
+    const expectedMonthlySavingsIls =
+      primary.expectedMonthlySavingsIls || Math.round(expectedMonthlyKwh * tariffIls);
+    const expectedAnnualSavingsIls = expectedMonthlySavingsIls * 12;
+    const paybackYears =
+      expectedAnnualSavingsIls > 0
+        ? Number((finalPrice / expectedAnnualSavingsIls).toFixed(1))
+        : 0;
+
+    return {
+      panelCount: Math.max(0, Number(primary.panelCount) || 0),
+      panelPower: Math.max(0, Number(primary.panelPowerW) || 620),
+      panelLabel: `${primary.panelBrand || 'Jinko'} ${primary.panelPowerW ? `${primary.panelPowerW}W` : ''}`.trim(),
+      totalKwp: Math.max(0, Number(primary.capacityKw) || 0),
+      inverterLabel: primary.inverterLabel || 'غير محدد',
+      inverterBrand: '',
+      inverterModel: primary.inverterLabel || '',
+      inverterPowerKw: Math.max(0, Number(primary.capacityKw) || 0),
+      batteryCount: primary.batteryKwh > 0 ? Math.max(1, Math.round(primary.batteryKwh / 5)) : 0,
+      batteryType: primary.batteryKwh > 0 ? 'High Voltage' : 'None',
+      batteryUnitKwh: 5,
+      totalBatteryKwh: Math.max(0, Number(primary.batteryKwh) || 0),
+      bmsCount: primary.bmsCount || 0,
+      cabinetCount: primary.cabinetCount || 0,
+      systemType: primary.systemType || 'Hybrid',
+      phaseType: quotation.phaseTypeOverride || primary.phaseType || '3-Phase',
+      finalPrice,
+      totalCost,
+      profit,
+      marginPercent,
+      expectedMonthlyKwh,
+      expectedAnnualKwh,
+      expectedMonthlySavingsIls,
+      expectedAnnualSavingsIls,
+      paybackYears,
+    };
+  }
 
   if (quotation.systemSpec) {
     const spec = quotation.systemSpec;
@@ -508,7 +614,17 @@ export interface QuotationInternalCostingBreakdown {
 export function computeQuotationInternalCosting(
   quotation: Pick<
     SavedQuotation,
-    'items' | 'systemSpec' | 'pricing' | 'discount' | 'taxMode' | 'kwhTariffIls' | 'bmsCountOverride' | 'cabinetCountOverride' | 'phaseTypeOverride'
+    | 'items'
+    | 'systemSpec'
+    | 'pricing'
+    | 'discount'
+    | 'taxMode'
+    | 'kwhTariffIls'
+    | 'bmsCountOverride'
+    | 'cabinetCountOverride'
+    | 'phaseTypeOverride'
+    | 'isComparisonOffer'
+    | 'comparisonOffers'
   >,
   products: Product[],
   vatRate = 16
@@ -719,6 +835,8 @@ export function buildQuotationVersionSnapshot(
     reviewedBy: q.reviewedBy,
     systemDescription: q.systemDescription,
     showItemPrices: q.showItemPrices,
+    isComparisonOffer: q.isComparisonOffer,
+    comparisonOffers: q.comparisonOffers ? q.comparisonOffers.map((o) => ({ ...o })) : undefined,
     createdAt: new Date().toISOString(),
     createdBy: actor || q.assignedEngineer || 'الإدارة',
   };

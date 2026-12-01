@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Client,
   Product,
+  QuotationComparisonOffer,
   QuotationContractDraft,
   QuotationItem,
   QuotationPricingBreakdown,
@@ -47,6 +48,7 @@ import {
   Share2,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Sun,
   Trash2,
   TrendingUp,
@@ -59,6 +61,7 @@ import { buildWhatsAppUrl } from '../utils/whatsapp';
 import { exportA4PagesToPdf } from '../utils/pdfExport';
 import {
   appendQuotationLog,
+  buildAutoProjectTitle,
   buildContractDraftFromQuotation,
   buildQuotationVersionSnapshot,
   calculateMaterialCost,
@@ -70,6 +73,7 @@ import {
   computeQuotationTotals,
   DEFAULT_QUOTATION_NOTES,
   ensureQuotationVersionsInitialized,
+  getPrimaryComparisonOffer,
   KANBAN_COLUMNS,
   NormalizedQuotationStatus,
   normalizeQuotationStatus,
@@ -160,6 +164,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const [cabinetCountOverride, setCabinetCountOverride] = useState<string>('');
   const [phaseTypeOverride, setPhaseTypeOverride] = useState<'' | '1-Phase' | '3-Phase'>('');
   const [showItemPrices, setShowItemPrices] = useState<boolean>(false);
+  const [isComparisonOffer, setIsComparisonOffer] = useState<boolean>(false);
+  const [comparisonOffers, setComparisonOffers] = useState<QuotationComparisonOffer[]>([]);
+  const [comparisonCatalogPickId, setComparisonCatalogPickId] = useState<string>('');
   const [items, setItems] = useState<QuotationItem[]>([]);
   const [currentVersion, setCurrentVersion] = useState<number>(1);
   const [systemSpec, setSystemSpec] = useState<QuotationSystemSpec | undefined>(undefined);
@@ -189,6 +196,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const [drawerQuoteId, setDrawerQuoteId] = useState<string | null>(null);
   const [compareQuoteId, setCompareQuoteId] = useState<string | null>(null);
   const [quickModalOpen, setQuickModalOpen] = useState(false);
+  const [newQuotePromptOpen, setNewQuotePromptOpen] = useState(false);
   const [previewModalQuote, setPreviewModalQuote] = useState<SavedQuotation | null>(null);
   const [printRenderQuote, setPrintRenderQuote] = useState<SavedQuotation | null>(null);
   const [pendingDeleteQuote, setPendingDeleteQuote] = useState<SavedQuotation | null>(null);
@@ -370,6 +378,18 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const currentPricingSnapshot: QuotationPricingBreakdown = useMemo(() => {
     const hasCustomBreakdown = steelCost > 0 || breakersCost > 0 || extraCosts > 0 || profitCost > 0;
     const itemBasedTotal = items.length > 0 ? Math.round(totalAmount) : 0;
+    if (isComparisonOffer && comparisonOffers.length > 0 && items.length === 0) {
+      const primaryOffer = getPrimaryComparisonOffer(comparisonOffers);
+      const cmpTotal = Math.max(0, Number(primaryOffer?.finalPriceIls) || 0);
+      return {
+        materials: Math.round(cmpTotal * 0.8),
+        steelAndInstallation: 0,
+        breakersAndAccessories: 0,
+        extraCosts: 0,
+        profit: Math.round(cmpTotal * 0.2),
+        totalPrice: cmpTotal,
+      };
+    }
     if (hasCustomBreakdown) {
       return computePricingFromBreakdown({
         materials: Math.max(0, Math.round(rawSubTotal)),
@@ -387,7 +407,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       profit: Math.max(0, Math.round(itemBasedTotal * 0.22)),
       totalPrice: itemBasedTotal,
     };
-  }, [items.length, rawSubTotal, totalAmount, steelCost, breakersCost, extraCosts, profitCost]);
+  }, [isComparisonOffer, comparisonOffers, items.length, rawSubTotal, totalAmount, steelCost, breakersCost, extraCosts, profitCost]);
 
   const parsedBmsOverride =
     bmsCountOverride.trim() !== '' && Number.isFinite(Number(bmsCountOverride))
@@ -397,6 +417,62 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     cabinetCountOverride.trim() !== '' && Number.isFinite(Number(cabinetCountOverride))
       ? Math.max(0, Number(cabinetCountOverride))
       : undefined;
+
+  const currentSystemSummary = useMemo(
+    () =>
+      summarizeQuotationSystem(
+        {
+          items,
+          systemSpec,
+          pricing: currentPricingSnapshot,
+          discount: discountIls,
+          taxMode,
+          kwhTariffIls,
+          bmsCountOverride: parsedBmsOverride,
+          cabinetCountOverride: parsedCabinetOverride,
+          phaseTypeOverride: phaseTypeOverride || undefined,
+          isComparisonOffer,
+          comparisonOffers,
+        },
+        products,
+        vatRate
+      ),
+    [
+      items,
+      systemSpec,
+      currentPricingSnapshot,
+      discountIls,
+      taxMode,
+      kwhTariffIls,
+      parsedBmsOverride,
+      parsedCabinetOverride,
+      phaseTypeOverride,
+      isComparisonOffer,
+      comparisonOffers,
+      products,
+      vatRate,
+    ]
+  );
+
+  const autoProjectTitleHint = useMemo(
+    () =>
+      buildAutoProjectTitle({
+        isComparisonOffer,
+        comparisonOffers,
+        totalKwp: currentSystemSummary.totalKwp,
+        totalBatteryKwh: currentSystemSummary.totalBatteryKwh,
+        systemType: currentSystemSummary.systemType,
+        phaseType: currentSystemSummary.phaseType,
+      }),
+    [
+      isComparisonOffer,
+      comparisonOffers,
+      currentSystemSummary.totalKwp,
+      currentSystemSummary.totalBatteryKwh,
+      currentSystemSummary.systemType,
+      currentSystemSummary.phaseType,
+    ]
+  );
 
   const buildCurrentQuoteSnapshot = (overrideId?: string, overrideVer?: number): SavedQuotation => {
     const existing = activeQuoteId
@@ -415,7 +491,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       clientPhone,
       clientAddress,
       clientEmail: clientEmail.trim() || undefined,
-      projectName,
+      projectName: projectName.trim() || autoProjectTitleHint,
       taxMode,
       discount: discountIls,
       notes: sanitizeQuotationNotes(notes),
@@ -434,6 +510,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       cabinetCountOverride: parsedCabinetOverride,
       phaseTypeOverride: phaseTypeOverride || undefined,
       showItemPrices,
+      isComparisonOffer,
+      comparisonOffers: isComparisonOffer ? comparisonOffers : undefined,
       currentVersion: targetVer,
       systemSpec,
       pricing: currentPricingSnapshot,
@@ -448,38 +526,6 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       updatedAt: nowIso,
     };
   };
-
-  const currentSystemSummary = useMemo(
-    () =>
-      summarizeQuotationSystem(
-        {
-          items,
-          systemSpec,
-          pricing: currentPricingSnapshot,
-          discount: discountIls,
-          taxMode,
-          kwhTariffIls,
-          bmsCountOverride: parsedBmsOverride,
-          cabinetCountOverride: parsedCabinetOverride,
-          phaseTypeOverride: phaseTypeOverride || undefined,
-        },
-        products,
-        vatRate
-      ),
-    [
-      items,
-      systemSpec,
-      currentPricingSnapshot,
-      discountIls,
-      taxMode,
-      kwhTariffIls,
-      parsedBmsOverride,
-      parsedCabinetOverride,
-      phaseTypeOverride,
-      products,
-      vatRate,
-    ]
-  );
 
   const handleSaveQuotationInPlace = (asNewVersion = false, customReason?: string) => {
     const id = activeQuoteId || `qt-${Date.now()}`;
@@ -572,6 +618,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       reviewedBy: foundVer.reviewedBy || q.reviewedBy,
       systemDescription: foundVer.systemDescription || q.systemDescription,
       showItemPrices: foundVer.showItemPrices ?? q.showItemPrices,
+      isComparisonOffer: foundVer.isComparisonOffer ?? q.isComparisonOffer,
+      comparisonOffers: foundVer.comparisonOffers ?? q.comparisonOffers,
       status: normalizeQuotationStatus(foundVer.status) === 'converted' ? 'negotiation' : normalizeQuotationStatus(foundVer.status),
       currentVersion: nextVer,
       updatedAt: nowIso,
@@ -625,6 +673,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     );
     setPhaseTypeOverride(q.phaseTypeOverride || '');
     setShowItemPrices(Boolean(q.showItemPrices));
+    setIsComparisonOffer(Boolean(q.isComparisonOffer));
+    setComparisonOffers(q.comparisonOffers ? q.comparisonOffers.map((o) => ({ ...o })) : []);
     setItems(q.items);
     setCurrentVersion(q.currentVersion || 1);
     setSystemSpec(q.systemSpec);
@@ -780,7 +830,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setPendingConvertQuote(null);
   };
 
-  const handleNewBlankQuotation = () => {
+  const handleNewBlankQuotation = (mode: 'single' | 'comparison' = 'single') => {
     setActiveQuoteId('');
     setQuotationNumber(nextQuotationNumber);
     setQuoteDate(new Date().toISOString().split('T')[0]);
@@ -808,6 +858,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setCabinetCountOverride('');
     setPhaseTypeOverride('');
     setShowItemPrices(false);
+    setIsComparisonOffer(mode === 'comparison');
+    setComparisonOffers([]);
     setItems([]);
     setCurrentVersion(1);
     setSystemSpec(undefined);
@@ -818,8 +870,130 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setBuilderProfitMode('cash');
     setPendingDeleteItemIndex(null);
     setSwapItemIndex(null);
+    setNewQuotePromptOpen(false);
     setQuoteSubView('builder');
-    showToast('تم فتح محرر عرض سعر جديد.');
+    showToast(
+      mode === 'comparison'
+        ? 'تم فتح محرر عرض مقارنة عدة أنظمة للعميل.'
+        : 'تم فتح محرر عرض سعر جديد.'
+    );
+  };
+
+  const handleAddCurrentBuilderSystemAsOffer = () => {
+    const capKw = currentSystemSummary.totalKwp || currentSystemSummary.inverterPowerKw || 10;
+    const batKwh = currentSystemSummary.totalBatteryKwh || 0;
+    const batLabel =
+      batKwh > 0
+        ? `${currentSystemSummary.batteryCount} بطارية (${batKwh} kWh)`
+        : 'بدون بطاريات';
+    const nextIdx = comparisonOffers.length + 1;
+    setIsComparisonOffer(true);
+    setComparisonOffers((prev) => [
+      ...prev,
+      {
+        id: `cmp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        label: `الخيار ${nextIdx}`,
+        title: `منظومة ${capKw}kW${batKwh > 0 ? ` · تخزين ${batKwh} kWh` : ''}`,
+        systemType: (currentSystemSummary.systemType as 'On-Grid' | 'Hybrid' | 'Off-Grid') || 'Hybrid',
+        phaseType: (currentSystemSummary.phaseType as '1-Phase' | '3-Phase') || '3-Phase',
+        capacityKw: capKw,
+        panelCount: currentSystemSummary.panelCount,
+        panelPowerW: currentSystemSummary.panelPower || 620,
+        panelBrand: currentSystemSummary.panelLabel || 'Jinko',
+        inverterLabel: currentSystemSummary.inverterLabel || `${capKw}kW`,
+        batterySummary: batLabel,
+        batteryKwh: batKwh,
+        bmsCount: currentSystemSummary.bmsCount,
+        cabinetCount: currentSystemSummary.cabinetCount,
+        warrantySummary: '12/25 سنة للألواح · 5 سنوات للانفيرتر والبطاريات',
+        expectedMonthlyKwh: currentSystemSummary.expectedMonthlyKwh || Math.round(capKw * 161.3),
+        expectedMonthlySavingsIls:
+          currentSystemSummary.expectedMonthlySavingsIls ||
+          Math.round((currentSystemSummary.expectedMonthlyKwh || capKw * 161.3) * 0.58),
+        finalPriceIls: Math.max(0, Math.round(activeBuilderFinancials.finalTotal)),
+        isRecommended: nextIdx === 1,
+      },
+    ]);
+    showToast(`تمت إضافة النظام الحالي كـ «الخيار ${nextIdx}» في المقارنة.`);
+  };
+
+  const handleAddBlankComparisonOffer = () => {
+    const nextIdx = comparisonOffers.length + 1;
+    setIsComparisonOffer(true);
+    setComparisonOffers((prev) => [
+      ...prev,
+      {
+        id: `cmp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        label: `الخيار ${nextIdx}`,
+        title: `منظومة شمسية 10kW`,
+        systemType: 'Hybrid',
+        phaseType: '1-Phase',
+        capacityKw: 10,
+        panelCount: 16,
+        panelPowerW: 620,
+        panelBrand: 'Jinko',
+        inverterLabel: 'Deye 10kW Hybrid',
+        batterySummary: '10 kWh ليثيوم',
+        batteryKwh: 10,
+        warrantySummary: '12/25 سنة للألواح · 5 سنوات للانفيرتر والبطاريات',
+        expectedMonthlyKwh: 1613,
+        expectedMonthlySavingsIls: 935,
+        finalPriceIls: 25000,
+        isRecommended: nextIdx === 1,
+      },
+    ]);
+  };
+
+  const handleAddSolarCatalogAsComparisonOffer = () => {
+    const sys = solarSystems.find((s) => s.id === comparisonCatalogPickId);
+    if (!sys) return;
+    const capKw = Number(sys.capacityKW) || 10;
+    const estPanels = Math.max(2, Math.round((capKw * 1000) / 620));
+    const batText = sys.components.find((c) => /بطاري|kwh|تخزين|battery/i.test(c)) || 'حسب الباقة';
+    const kwhMatch = batText.match(/(\d+(?:\.\d+)?)\s*kwh/i);
+    const batKwh = kwhMatch ? Number(kwhMatch[1]) : 10;
+    const monthlyKwh = Math.round(capKw * 161.3);
+    const nextIdx = comparisonOffers.length + 1;
+
+    setIsComparisonOffer(true);
+    setComparisonOffers((prev) => [
+      ...prev,
+      {
+        id: `cmp-${Date.now()}-${sys.id}`,
+        label: `الخيار ${nextIdx}`,
+        title: sys.name,
+        systemType: 'Hybrid',
+        phaseType: capKw >= 20 ? '3-Phase' : '1-Phase',
+        capacityKw: capKw,
+        panelCount: estPanels,
+        panelPowerW: 620,
+        panelBrand: 'Jinko',
+        inverterLabel: sys.components.find((c) => /انفيرتر|عاكس|deye|inverter/i.test(c)) || `Deye ${capKw}kW`,
+        batterySummary: batText,
+        batteryKwh: batKwh,
+        warrantySummary: '12/25 سنة للألواح · 5 سنوات للانفيرتر والبطاريات',
+        expectedMonthlyKwh: monthlyKwh,
+        expectedMonthlySavingsIls: Math.round(monthlyKwh * (kwhTariffIls || 0.58)),
+        finalPriceIls: Math.max(0, Number(sys.price) || 0),
+        isRecommended: nextIdx === 1,
+      },
+    ]);
+    setComparisonCatalogPickId('');
+    showToast(`تمت إضافة باقة «${sys.name}» إلى جدول المقارنة.`);
+  };
+
+  const handleUpdateBuilderComparisonOffer = (
+    idx: number,
+    patch: Partial<QuotationComparisonOffer>
+  ) => {
+    setComparisonOffers((prev) =>
+      prev.map((o, i) => {
+        if (patch.isRecommended) {
+          return i === idx ? { ...o, ...patch, isRecommended: true } : { ...o, isRecommended: false };
+        }
+        return i === idx ? { ...o, ...patch } : o;
+      })
+    );
   };
 
   const handleConfirmDeleteQuotation = () => {
@@ -1008,6 +1182,35 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   };
 
   const buildQuotationWaTextFor = (q: SavedQuotation) => {
+    if (q.isComparisonOffer && q.comparisonOffers && q.comparisonOffers.length > 0) {
+      const offerLines = q.comparisonOffers
+        .map((o, idx) => {
+          const rec = o.isRecommended ? ' ⭐ (الموصى به)' : '';
+          const storage = o.batteryKwh > 0 ? `تخزين ${o.batteryKwh} kWh` : 'بدون بطاريات';
+          return [
+            `${idx + 1}. *${o.label}: ${o.title}*${rec}`,
+            `   • القدرة: ${o.capacityKw} kWp (${o.panelCount} لوح) · ${storage}`,
+            `   • الانفيرتر: ${o.inverterLabel}`,
+            `   • *السعر النهائي: ${formatMoney(o.finalPriceIls)}*`,
+          ].join('\n');
+        })
+        .join('\n\n');
+
+      return [
+        `*${settings.companyNameAr}* — عرض مقارنة أنظمة (${q.quotationNumber} · V${q.currentVersion || 1})`,
+        `إلى السادة: ${q.clientName}`,
+        q.clientPhone ? `هاتف: ${q.clientPhone}` : '',
+        q.clientAddress ? `الموقع: ${q.clientAddress}` : '',
+        q.projectName ? `المشروع: ${q.projectName}` : '',
+        `---`,
+        offerLines,
+        `---`,
+        `صالح لمدة ${q.validityDays} يوماً من تاريخ ${q.date}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }
+
     const sum = summarizeQuotationSystem(q, products, vatRate);
     const showPrices = Boolean(q.showItemPrices);
     const beforeDiscountPrice = resolveQuotationFinancials(
@@ -1203,7 +1406,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
 
             <button
               type="button"
-              onClick={handleNewBlankQuotation}
+              onClick={() => setNewQuotePromptOpen(true)}
               className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 transition whitespace-nowrap"
             >
               <FilePlus2 className="w-4 h-4 text-amber-400" />
@@ -1547,11 +1750,16 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                             {/* Card Top Row */}
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className={`w-2 h-2 rounded-full shrink-0 ${meta.dotColorClass}`} />
                                   <span className="font-mono text-[11px] font-bold text-amber-400 tabular-nums">
                                     {sq.quotationNumber}
                                   </span>
+                                  {sq.isComparisonOffer && (sq.comparisonOffers?.length || 0) > 0 && (
+                                    <span className="text-[9.5px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                                      مقارنة ({sq.comparisonOffers?.length})
+                                    </span>
+                                  )}
                                 </div>
                                 <h4 className="font-black text-white text-sm truncate mt-1">
                                   {sq.clientName}
@@ -1825,13 +2033,18 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono text-[11px] font-bold text-amber-400">
                               {sq.quotationNumber}
                             </span>
                             <span className="font-mono text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-slate-200">
                               V{verNo}
                             </span>
+                            {sq.isComparisonOffer && (sq.comparisonOffers?.length || 0) > 0 && (
+                              <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                                مقارنة {sq.comparisonOffers?.length} أنظمة
+                              </span>
+                            )}
                           </div>
                           <h4 className="font-black text-white text-base mt-0.5 truncate">{sq.clientName}</h4>
                           <p className="text-[11px] text-slate-400 truncate mt-0.5">
@@ -2351,13 +2564,46 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-slate-300 font-medium mb-1">عنوان المشروع / النظام</label>
+                <label className="block text-slate-300 font-medium mb-1">
+                  عنوان المشروع / النظام{' '}
+                  <span className="text-[10px] text-amber-400">(تلقائي حسب القدرة والتخزين إذا تُرك فارغاً)</span>
+                </label>
                 <input
                   type="text"
                   value={projectName}
                   onChange={(e) => setProjectName(e.target.value)}
+                  placeholder={autoProjectTitleHint}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
                 />
+                {!projectName.trim() && (
+                  <div className="text-[10px] text-slate-400 mt-1 truncate">
+                    سيُكتب تلقائياً: <span className="text-slate-200">{autoProjectTitleHint}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Multi-System Comparison Mode Switch */}
+              <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-amber-300 font-bold flex items-center gap-1.5">
+                    <GitCompare className="w-3.5 h-3.5" />
+                    <span>مقارنة عدة أنظمة للعميل + PDF</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsComparisonOffer((prev) => !prev)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-black border transition ${
+                      isComparisonOffer
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-amber-500/40'
+                    }`}
+                  >
+                    {isComparisonOffer ? 'مفعّل ✓' : 'تفعيل المقارنة'}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-300 leading-relaxed">
+                  عند التفعيل، يمكنك إضافة أكثر من نظام مع أسعارهم النهائية ليتم تصديرها كجدول مقارنة رسمي في ملف PDF.
+                </p>
               </div>
 
               {/* Extra Costing Breakdown */}
@@ -2775,8 +3021,294 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
               )}
             </div>
 
+            {/* Interactive Multi-System Comparison Builder Panel */}
+            {isComparisonOffer && (
+              <div className="bg-slate-950/85 border border-amber-500/45 rounded-2xl p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                  <div>
+                    <h4 className="font-black text-amber-300 flex items-center gap-1.5 text-sm">
+                      <GitCompare className="w-4 h-4" />
+                      <span>عروض مقارنة الأنظمة للعميل ({comparisonOffers.length} خيارات)</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      أضف الأنظمة التي يطلب العميل المقارنة بينها وحدد السعر النهائي لكل نظام، ثم صدّر ملف PDF.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleAddCurrentBuilderSystemAsOffer}
+                        className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 font-bold flex items-center gap-1"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>إضافة النظام الحالي بالمحرر</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleAddBlankComparisonOffer}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ خيار جديد</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isExportingPdf || comparisonOffers.length === 0}
+                      onClick={() => void handleExportQuotationPdf(buildCurrentQuoteSnapshot())}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-black flex items-center gap-1"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      <span>تصدير PDF المقارنة</span>
+                    </button>
+                  </div>
+                </div>
+
+                {solarSystems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 bg-slate-900/70 border border-slate-800 rounded-xl p-2">
+                    <select
+                      value={comparisonCatalogPickId}
+                      onChange={(e) => setComparisonCatalogPickId(e.target.value)}
+                      className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-[11px]"
+                    >
+                      <option value="">-- أضف باقة جاهزة مباشرة للمقارنة --</option>
+                      {solarSystems.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.capacityKW} kW — {formatMoney(s.price)})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!comparisonCatalogPickId}
+                      onClick={handleAddSolarCatalogAsComparisonOffer}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold disabled:opacity-40"
+                    >
+                      + إضافة للمقارنة
+                    </button>
+                  </div>
+                )}
+
+                {comparisonOffers.length === 0 ? (
+                  <div className="py-6 px-3 text-center rounded-xl border border-dashed border-slate-700 text-slate-400">
+                    لا توجد خيارات مقارنة مضافة بعد. اضغط «+ خيار جديد» أو اختر باقة من القائمة أعلاه لبناء جدول المقارنة.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {comparisonOffers.map((offer, idx) => (
+                      <div
+                        key={offer.id}
+                        className={`rounded-xl border p-3 space-y-2.5 ${
+                          offer.isRecommended
+                            ? 'bg-amber-500/10 border-amber-500/50'
+                            : 'bg-slate-900/90 border-slate-800'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={offer.label}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, { label: e.target.value })
+                              }
+                              className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-amber-300 font-bold text-[11px]"
+                              placeholder="الخيار 1"
+                            />
+                            <input
+                              type="text"
+                              value={offer.title}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, { title: e.target.value })
+                              }
+                              className="min-w-[180px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-bold text-[11px]"
+                              placeholder="عنوان النظام"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateBuilderComparisonOffer(idx, { isRecommended: true })
+                              }
+                              className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 border ${
+                                offer.isRecommended
+                                  ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                  : 'bg-slate-950 text-slate-400 border-slate-700 hover:text-amber-300'
+                              }`}
+                            >
+                              <Star className="w-3 h-3" />
+                              <span>{offer.isRecommended ? 'موصى به' : 'توصية'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setComparisonOffers((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25"
+                              title="حذف الخيار"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                          <div>
+                            <label className="block text-[10px] text-slate-400">نوع النظام</label>
+                            <select
+                              value={offer.systemType}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  systemType: e.target.value as 'On-Grid' | 'Hybrid' | 'Off-Grid',
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white"
+                            >
+                              <option value="Hybrid">هجين (Hybrid)</option>
+                              <option value="On-Grid">أون-جريد (On-Grid)</option>
+                              <option value="Off-Grid">أوف-جريد (Off-Grid)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400">التوصيل</label>
+                            <select
+                              value={offer.phaseType}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  phaseType: e.target.value as '1-Phase' | '3-Phase',
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white"
+                            >
+                              <option value="1-Phase">1 فاز</option>
+                              <option value="3-Phase">3 فاز</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400">القدرة (kWp)</label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={offer.capacityKw}
+                              onChange={(e) => {
+                                const cap = Math.max(0, Number(e.target.value) || 0);
+                                const monthly = Math.round(cap * 161.3);
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  capacityKw: cap,
+                                  expectedMonthlyKwh: monthly,
+                                  expectedMonthlySavingsIls: Math.round(monthly * (kwhTariffIls || 0.58)),
+                                });
+                              }}
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400">عدد الألواح</label>
+                            <input
+                              type="number"
+                              value={offer.panelCount}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  panelCount: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono"
+                            />
+                          </div>
+                          <div className="col-span-2">
+                            <label className="block text-[10px] text-slate-400">الانفيرتر</label>
+                            <input
+                              type="text"
+                              value={offer.inverterLabel}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  inverterLabel: e.target.value,
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400">التخزين (kWh)</label>
+                            <input
+                              type="number"
+                              step="0.5"
+                              value={offer.batteryKwh}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  batteryKwh: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400">تفاصيل البطاريات</label>
+                            <input
+                              type="text"
+                              value={offer.batterySummary}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  batterySummary: e.target.value,
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white"
+                            />
+                          </div>
+                          <div className="col-span-2">
+                            <label className="block text-[10px] text-slate-400">الكفالة</label>
+                            <input
+                              type="text"
+                              value={offer.warrantySummary}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  warrantySummary: e.target.value,
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-emerald-300"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-slate-400">قبل الخصم (اختياري)</label>
+                            <input
+                              type="number"
+                              value={offer.beforeDiscountPriceIls || ''}
+                              placeholder="—"
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  beforeDiscountPriceIls: e.target.value
+                                    ? Math.max(0, Number(e.target.value) || 0)
+                                    : undefined,
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-300 font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-amber-400 font-bold">السعر النهائي ({currencySymbol})</label>
+                            <input
+                              type="number"
+                              value={Number(convertFromIls(offer.finalPriceIls).toFixed(2))}
+                              onChange={(e) =>
+                                handleUpdateBuilderComparisonOffer(idx, {
+                                  finalPriceIls: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-amber-500/60 rounded-lg px-2 py-1 text-amber-300 font-mono font-black"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Interactive Selected Items Zone (Drag & Drop + Cards + Stepper + Swap + Delete Modal) */}
-            {!showItemPrices && (
+            {!showItemPrices && !isComparisonOffer && (
               <div className="bg-sky-500/10 border border-sky-500/25 rounded-xl px-3.5 py-2 text-[11px] text-sky-200 flex items-center justify-between gap-2">
                 <span>
                   أسعار البنود الفردية أدناه مخصصة للحساب الداخلي فقط — التقرير الرسمي للعميل (PDF والطباعة والواتساب) يعرض{' '}
@@ -3295,6 +3827,68 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         }}
       />
 
+      {/* New Quotation Type Prompt (Single System vs Multi-System Comparison) */}
+      {newQuotePromptOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setNewQuotePromptOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-slate-900 border border-amber-500/40 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-white flex items-center gap-2">
+                  <GitCompare className="w-5 h-5 text-amber-400" />
+                  <span>هل يطلب العميل مقارنة بين عدة أنظمة مع الأسعار النهائية؟</span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                  إذا كان العميل يريد أكثر من خيار (مثلاً 8kW مقابل 10kW أو سعات بطاريات مختلفة)، اختر وضع المقارنة لإعداد جدول مقارنة رسمي وتصديره بملف PDF.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewQuotePromptOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <button
+                type="button"
+                onClick={() => handleNewBlankQuotation('single')}
+                className="p-4 rounded-xl border border-slate-700 hover:border-sky-500/60 bg-slate-950/80 text-right space-y-1.5 transition"
+              >
+                <div className="font-black text-white text-sm flex items-center gap-1.5">
+                  <FilePlus2 className="w-4 h-4 text-sky-400" />
+                  <span>نظام واحد (عرض قياسي)</span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  إنشاء عرض سعر تقليدي لنظام شمسي واحد بمكوناته وتسعيره.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleNewBlankQuotation('comparison')}
+                className="p-4 rounded-xl border border-amber-500/60 hover:bg-amber-500/15 bg-amber-500/10 text-right space-y-1.5 transition"
+              >
+                <div className="font-black text-amber-300 text-sm flex items-center gap-1.5">
+                  <GitCompare className="w-4 h-4 text-amber-400" />
+                  <span>مقارنة عدة أنظمة + PDF</span>
+                </div>
+                <p className="text-[11px] text-slate-300">
+                  إضافة أكثر من نظام للعميل مع الأسعار النهائية وتصدير جدول مقارنة PDF.
+                </p>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Quick < 30s Quotation Creation Modal */}
       <QuickQuotationModal
         open={quickModalOpen}
@@ -3305,13 +3899,20 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         actorName={actorName}
         formatMoney={formatMoney}
         onClose={() => setQuickModalOpen(false)}
-        onSaveFastQuotation={(quote, openInEditorAfterSave) => {
+        onSaveFastQuotation={(quote, options) => {
           onSaveQuotation(quote);
-          if (openInEditorAfterSave) {
+          if (options?.openInEditorAfterSave) {
             handleLoadQuotationIntoBuilder(quote);
           } else {
             setDrawerQuoteId(quote.id);
-            showToast(`تم حفظ عرض السعر ${quote.quotationNumber} (V1) بنجاح.`);
+            showToast(
+              quote.isComparisonOffer
+                ? `تم حفظ عرض المقارنة ${quote.quotationNumber} (${quote.comparisonOffers?.length || 0} أنظمة) بنجاح.`
+                : `تم حفظ عرض السعر ${quote.quotationNumber} (V1) بنجاح.`
+            );
+            if (options?.exportPdfAfterSave) {
+              void handleExportQuotationPdf(quote);
+            }
           }
         }}
       />
