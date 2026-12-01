@@ -237,6 +237,96 @@ export interface QuotationItem {
   price: number;
 }
 
+export type QuotationStatus =
+  | 'draft'
+  | 'sent'
+  | 'negotiation'
+  | 'accepted'
+  | 'converted'
+  | 'rejected'
+  | 'cancelled'
+  | 'approved';
+
+export interface QuotationSystemSpec {
+  mode: 'ready' | 'custom';
+  readySystemId?: string;
+  readySystemName?: string;
+  systemType: 'On-Grid' | 'Hybrid' | 'Off-Grid';
+  phaseType: '1-Phase' | '3-Phase';
+  panel: {
+    productId?: string;
+    brand: string;
+    power: number;
+    quantity: number;
+    unitPrice: number;
+  };
+  inverter: {
+    productId?: string;
+    brand: string;
+    model: string;
+    powerKw: number;
+    quantity: number;
+    unitPrice: number;
+  };
+  battery: {
+    productId?: string;
+    type: 'High Voltage' | 'Low Voltage' | 'None';
+    model: string;
+    quantity: number;
+    capacityPerBattery: number;
+    unitPrice: number;
+  };
+  bms: {
+    quantity: number;
+    unitPrice: number;
+  };
+  storageCabinet: {
+    quantity: number;
+    unitPrice: number;
+  };
+}
+
+export interface QuotationPricingBreakdown {
+  materials: number;
+  steelAndInstallation: number;
+  breakersAndAccessories: number;
+  extraCosts: number;
+  profit: number;
+  totalPrice: number;
+}
+
+export interface QuotationVersionRecord {
+  version: number;
+  status: QuotationStatus;
+  changeReason?: string;
+  customer: {
+    name: string;
+    phone: string;
+    location: string;
+    email?: string;
+  };
+  projectName: string;
+  system?: QuotationSystemSpec;
+  pricing?: QuotationPricingBreakdown;
+  items: QuotationItem[];
+  discount: number;
+  taxMode: 'exclusive' | 'inclusive' | 'none';
+  notes: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface QuotationActivityLog {
+  id: string;
+  action: string;
+  details: string;
+  actor: string;
+  oldStatus?: QuotationStatus;
+  newStatus?: QuotationStatus;
+  version?: number;
+  timestampIso: string;
+}
+
 export interface SavedQuotation {
   id: string;
   quotationNumber: string;
@@ -246,13 +336,25 @@ export interface SavedQuotation {
   clientName: string;
   clientPhone: string;
   clientAddress: string;
+  clientEmail?: string;
   projectName: string;
   taxMode: 'exclusive' | 'inclusive' | 'none';
   discount: number;
   notes: string;
   items: QuotationItem[];
-  status?: 'draft' | 'sent' | 'approved' | 'converted' | 'rejected';
+  status?: QuotationStatus;
   assignedEngineer?: string;
+  currentVersion?: number;
+  systemSpec?: QuotationSystemSpec;
+  pricing?: QuotationPricingBreakdown;
+  versions?: QuotationVersionRecord[];
+  activityLogs?: QuotationActivityLog[];
+  isArchived?: boolean;
+  archivedAt?: string;
+  convertedContractId?: string;
+  convertedContractNumber?: string;
+  createdBy?: string;
+  createdAt?: string;
   updatedAt: string;
 }
 
@@ -627,6 +729,10 @@ export interface ContractState {
   defaultProfitOverride?: number;
   selectedWarehouseProducts?: ContractWarehouseProductLine[];
   smartPricingSnapshot?: ContractSmartPricingResult;
+  quotationId?: string;
+  quotationNumber?: string;
+  quotationVersion?: number;
+  executionStatus?: 'pending' | 'in_progress' | 'completed';
 }
 
 export interface ContractWizardTemplate {
@@ -708,10 +814,14 @@ export interface UserProfile {
 }
 
 export interface QuotationContractDraft {
+  quotationId?: string;
+  quotationNumber?: string;
+  quotationVersion?: number;
   clientId?: string;
   clientName: string;
   clientPhone?: string;
   clientAddress?: string;
+  clientEmail?: string;
   projectName: string;
   totalAmountIls: number;
   items: QuotationItem[];
@@ -719,6 +829,8 @@ export interface QuotationContractDraft {
   systemType?: SmartSystemArchitecture;
   stringConfig?: string;
   accessoriesSummary?: string[];
+  systemSpec?: QuotationSystemSpec;
+  pricing?: QuotationPricingBreakdown;
   notes?: string;
   nonce: number;
 }

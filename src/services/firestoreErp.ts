@@ -165,9 +165,54 @@ function serializeErpDocForFirestore(
     if (typeof clean.assignedEngineer === 'string' && clean.assignedEngineer.trim()) {
       meta.e = clean.assignedEngineer.trim().slice(0, 120);
     }
+    if (typeof clean.clientEmail === 'string' && clean.clientEmail.trim()) {
+      meta.em = clean.clientEmail.trim().slice(0, 160);
+    }
+    if (typeof clean.currentVersion === 'number' && Number.isFinite(clean.currentVersion)) {
+      meta.v = Math.max(1, Math.round(clean.currentVersion));
+    }
+    if (clean.isArchived === true) meta.arch = 1;
+    if (typeof clean.archivedAt === 'string' && clean.archivedAt) {
+      meta.archAt = clean.archivedAt.slice(0, 64);
+    }
+    if (typeof clean.convertedContractId === 'string' && clean.convertedContractId) {
+      meta.cid = clean.convertedContractId.slice(0, 120);
+    }
+    if (typeof clean.convertedContractNumber === 'string' && clean.convertedContractNumber) {
+      meta.cnum = clean.convertedContractNumber.slice(0, 120);
+    }
+    if (typeof clean.createdBy === 'string' && clean.createdBy) {
+      meta.cb = clean.createdBy.slice(0, 140);
+    }
+    if (typeof clean.createdAt === 'string' && clean.createdAt) {
+      meta.ca = clean.createdAt.slice(0, 64);
+    }
+    if (clean.systemSpec && typeof clean.systemSpec === 'object') {
+      meta.sys = clean.systemSpec;
+    }
+    if (clean.pricing && typeof clean.pricing === 'object') {
+      meta.pr = clean.pricing;
+    }
+    if (Array.isArray(clean.versions) && clean.versions.length > 0) {
+      meta.ver = clean.versions.slice(-20);
+    }
+    if (Array.isArray(clean.activityLogs) && clean.activityLogs.length > 0) {
+      meta.log = clean.activityLogs.slice(0, 50);
+    }
     clean.notes = packMetaIntoTextField(clean.notes, meta);
     delete clean.status;
     delete clean.assignedEngineer;
+    delete clean.clientEmail;
+    delete clean.currentVersion;
+    delete clean.isArchived;
+    delete clean.archivedAt;
+    delete clean.convertedContractId;
+    delete clean.convertedContractNumber;
+    delete clean.createdBy;
+    delete clean.systemSpec;
+    delete clean.pricing;
+    delete clean.versions;
+    delete clean.activityLogs;
   }
 
   // Map domain string ISO fields away from Firestore server Timestamp fields
@@ -234,6 +279,21 @@ function deserializeErpDocFromFirestore<T>(
     copy.notes = text;
     if (typeof meta.s === 'string') copy.status = meta.s;
     if (typeof meta.e === 'string') copy.assignedEngineer = meta.e;
+    if (typeof meta.em === 'string') copy.clientEmail = meta.em;
+    if (typeof meta.v === 'number') copy.currentVersion = meta.v;
+    if (meta.arch === 1) copy.isArchived = true;
+    if (typeof meta.archAt === 'string') copy.archivedAt = meta.archAt;
+    if (typeof meta.cid === 'string') copy.convertedContractId = meta.cid;
+    if (typeof meta.cnum === 'string') copy.convertedContractNumber = meta.cnum;
+    if (typeof meta.cb === 'string') copy.createdBy = meta.cb;
+    if (typeof meta.ca === 'string') copy.createdAt = meta.ca;
+    else if (raw.createdAt instanceof Timestamp) {
+      copy.createdAt = raw.createdAt.toDate().toISOString();
+    }
+    if (meta.sys && typeof meta.sys === 'object') copy.systemSpec = meta.sys;
+    if (meta.pr && typeof meta.pr === 'object') copy.pricing = meta.pr;
+    if (Array.isArray(meta.ver)) copy.versions = meta.ver;
+    if (Array.isArray(meta.log)) copy.activityLogs = meta.log;
   }
 
   if (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) {
