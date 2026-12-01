@@ -808,13 +808,15 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
         const fallbackRes: EnergyConsultantResponse =
           data?.fallbackResponse && typeof data.fallbackResponse?.summary === 'string'
             ? (data.fallbackResponse as EnergyConsultantResponse)
-            : {
-                ...localRag.result,
-                aiNotice:
-                  localRag.result.language === 'ar'
-                    ? 'تم تجهيز التوصية الهندسية مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
-                    : 'Prepared directly via Al-Rawafid Engineering Knowledge Base.',
-              };
+            : localRag.smartKbHit && localRag.smartKbResponse
+              ? localRag.smartKbResponse
+              : {
+                  ...localRag.result,
+                  aiNotice:
+                    localRag.result.language === 'ar'
+                      ? 'تم تجهيز التوصية الهندسية مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
+                      : 'Prepared directly via Al-Rawafid Engineering Knowledge Base.',
+                };
         applyAssistantResult(fallbackRes);
         const meta = data?.usageMeta;
         const isRateLimit = resp.status === 429 || data?.status === 'rate_limited';
@@ -843,6 +845,21 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
         applyAssistantResult(resObj);
 
         const meta = resObj.usageMeta;
+        const logProvider = resObj.cacheHit
+          ? 'cache'
+          : resObj.providerId === 'gemini-free-tier'
+            ? 'gemini'
+            : resObj.providerId === 'groq'
+              ? 'groq'
+              : 'local';
+        const logStatus = resObj.cacheHit
+          ? 'cache_hit'
+          : resObj.fallbackUsed
+            ? 'fallback'
+            : resObj.providerId === 'local-knowledge-engine'
+              ? 'success'
+              : 'success';
+
         void recordAiUsageLog({
           requestCount: Number(meta?.requestCountInHour) || 1,
           charCount: Number(meta?.charCount) || q.length,
@@ -853,17 +870,28 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
           errorReason: resObj.fallbackErrorCode,
           userLabel: clientSessionId,
         });
+        void recordAiLog({
+          provider: logProvider,
+          status: logStatus,
+          error: resObj.fallbackErrorCode || '',
+          responseTime: elapsedMs,
+          userId: clientSessionId,
+          skipServerMirror: true,
+        });
         return;
       }
 
       const localRag = buildRagConsultation(requestPayload);
-      const fallbackRes: EnergyConsultantResponse = {
-        ...localRag.result,
-        aiNotice:
-          localRag.result.language === 'ar'
-            ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
-            : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
-      };
+      const fallbackRes: EnergyConsultantResponse =
+        localRag.smartKbHit && localRag.smartKbResponse
+          ? localRag.smartKbResponse
+          : {
+              ...localRag.result,
+              aiNotice:
+                localRag.result.language === 'ar'
+                  ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
+                  : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
+            };
       applyAssistantResult(fallbackRes);
       void recordAiUsageLog({
         requestCount: 1,
@@ -884,13 +912,16 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
     } catch {
       const elapsedMs = Date.now() - reqStartedAt;
       const localRag = buildRagConsultation(requestPayload);
-      const fallbackRes: EnergyConsultantResponse = {
-        ...localRag.result,
-        aiNotice:
-          localRag.result.language === 'ar'
-            ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
-            : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
-      };
+      const fallbackRes: EnergyConsultantResponse =
+        localRag.smartKbHit && localRag.smartKbResponse
+          ? localRag.smartKbResponse
+          : {
+              ...localRag.result,
+              aiNotice:
+                localRag.result.language === 'ar'
+                  ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
+                  : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
+            };
       applyAssistantResult(fallbackRes);
       void recordAiUsageLog({
         requestCount: 1,
@@ -2495,7 +2526,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                             {msg.result.aiNotice}
                           </div>
                         )}
-                        <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed">
+                        <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed whitespace-pre-line">
                           {msg.text}
                         </p>
                         {msg.result?.sections && msg.result.sections.length > 0 && (
@@ -2546,7 +2577,7 @@ export const SmartEnergyWorkspace: React.FC<SmartEnergyWorkspaceProps> = ({
                       {consultationResult.aiNotice}
                     </div>
                   )}
-                  <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed">
+                  <p className="text-xs sm:text-sm font-bold text-[#06294e] dark:text-slate-100 leading-relaxed whitespace-pre-line">
                     {consultationResult.summary}
                   </p>
                   <div className="space-y-2.5">

@@ -1,6 +1,9 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   buildRagConsultation,
+  DEFAULT_LOCAL_FALLBACK_AR,
+  DEFAULT_LOCAL_FALLBACK_EN,
+  parseEngineeringIntent,
   type CalculatorContextPayload,
   type CompanyKnowledgeBase,
   type ConsultantLanguage,
@@ -180,6 +183,7 @@ function buildCacheKey(ctx: {
           panelWatt: c.panelWatt,
           inverter: c.recommendedInverter,
           battery: c.batteryKwh,
+          voltageClass: c.voltageClass ?? '',
         }
       : { noCalc: true }
   );
@@ -237,7 +241,7 @@ const SOLAR_ENGINEER_SYSTEM_PROMPT = [
   'مهمتك الأساسية: اشرح للعميل سبب اختيار النظام المقترح بلغة بسيطة وودية وغير هندسية معقدة، وأجب عن سؤاله مباشرة بناءً على نتائج الحاسبة الجاهزة المرسلة إليك فقط.',
   'التزم بالتالي:',
   '- اعتمد حصراً على نتائج الحاسبة المرسلة (لا تعِد حساب الألواح أو البطاريات من الصفر).',
-  '- اشرح فوائد النظام المقترح، وإنفرترات Deye، وألواح Jinko Solar، وبطاريات الجهد العالي (5kWh HV LiFePO4) عند الحاجة بأسلوب مبسط يفهمه أي عميل.',
+  '- اشرح فوائد النظام المقترح، وإنفرترات Deye، وألواح Jinko Solar، وبطاريات الجهد المنخفض LV (48V/51.2V) أو الجهد العالي HV (وحدات 5kWh) حسب توصية الحاسبة بأسلوب مبسط يفهمه أي عميل.',
   '- قدّم نصائح عملية بسيطة لتحسين التشغيل (مثل تشغيل الأحمال الكبيرة نهاراً وقت الذروة الشمسية).',
   'ممنوع:',
   '- لا تعرض أو تقدّر أسعاراً أو تكاليف مالية أو عملات.',
@@ -947,22 +951,71 @@ export function localFallback(
   errorCode = ''
 ): EnergyConsultantResponse {
   const kbMatches = matchKbArticles(reqBody.question || '', reqBody.kbArticles);
-  const base =
-    deterministicBase ||
-    buildRagConsultation({
-      ...reqBody,
-      kbArticles: kbMatches,
-    }).result;
+  const ragEval = buildRagConsultation({
+    ...reqBody,
+    kbArticles: kbMatches,
+  });
+  const base = deterministicBase || ragEval.result;
 
   const hasCalc = Boolean(reqBody.calculatorContext);
   const c = reqBody.calculatorContext;
   const isEn = base.language === 'en';
+  const qText = String(reqBody.question || '').trim();
+  const qLower = qText.toLowerCase();
+  const intent = parseEngineeringIntent(qText, reqBody.electricityBillKwh);
+  const hasExplicitSizing = Boolean(intent.targetKw || intent.dailyKwh || intent.monthlyKwh);
 
-  const friendlySummary = hasCalc && c
-    ? isEn
-      ? `Based on your current consumption (~${c.monthlyKwh} kWh/month), the proposed ${c.estimatedKw} kW system (${c.panelsCount} panels with ${c.recommendedInverter || 'Deye inverter'}${c.batteryKwh > 0 ? ` and ${c.batteryKwh} kWh HV battery storage` : ''}) will cover most of your electricity needs and noticeably reduce your monthly bill. For a detailed engineering study, please contact the Al-Rawafid Renewable Energy team.`
-      : `استناداً إلى استهلاكك الحالي (${c.monthlyBillIls ? `فاتورة ${c.monthlyBillIls.toLocaleString()} ₪ · ` : ''}${c.monthlyKwh} kWh/شهر)، فإن النظام المقترح بقدرة ${c.estimatedKw} كيلوواط (${c.panelsCount} لوح شمسي مع ${c.recommendedInverter || 'انفرتر Deye'}${c.batteryKwh > 0 ? ` وبطارية تخزين ${c.batteryKwh} kWh` : ''}) سيغطي أغلب احتياجاتك الكهربائية ويقلل قيمة فاتورتك بشكل ملحوظ. للحصول على دراسة هندسية تفصيلية يرجى التواصل مع فريق الروافد للطاقة المتجددة.`
-    : base.summary;
+  if (reqBody.mode !== 'explain' && ragEval.smartKbHit && ragEval.smartKbResponse) {
+    return {
+      ...ragEval.smartKbResponse,
+      fallbackUsed: Boolean(errorCode),
+      fallbackErrorCode: errorCode ? errorCode.slice(0, 120) : undefined,
+    };
+  }
+
+  const asksOverallSystemSummary =
+    reqBody.mode === 'explain' ||
+    /summarize|overview|full system|explain my|اشرح منظومت|اشرح نظام|اشرح النتيج|ملخص النظام|ملخص منظومت|شرح كامل|تفاصيل المنظومه/i.test(
+      qLower
+    );
+
+  const isTopicSpecificChat =
+    reqBody.mode !== 'explain' &&
+    !asksOverallSystemSummary &&
+    Boolean(
+      base.summary &&
+        (intent.asksBattery ||
+          intent.asksDeye ||
+          intent.asksJinko ||
+          intent.asksSavings ||
+          base.sections.length <= 2)
+    );
+
+  let friendlySummary: string;
+  if (isTopicSpecificChat) {
+    friendlySummary = base.summary;
+  } else if (hasCalc && c && asksOverallSystemSummary) {
+    const batLabelAr =
+      c.batteryKwh <= 0
+        ? ''
+        : c.voltageClass === 'LV'
+          ? ` مع بطارية جهد منخفض LV (${c.selectedBatteryModel || `${c.batteryKwh} kWh`})`
+          : ` مع بطاريات High Voltage (${c.batteryKwh} kWh)`;
+    const batLabelEn =
+      c.batteryKwh <= 0
+        ? ''
+        : c.voltageClass === 'LV'
+          ? ` with ${c.batteryKwh} kWh LV battery storage`
+          : ` with ${c.batteryKwh} kWh HV battery storage`;
+
+    friendlySummary = isEn
+      ? `Based on your current consumption (~${c.monthlyKwh} kWh/month), the proposed ${c.estimatedKw} kW system (${c.panelsCount} panels with ${c.recommendedInverter || 'Deye inverter'}${batLabelEn}) will cover most of your electricity needs and noticeably reduce your monthly bill. For a detailed engineering study, please contact the Al-Rawafid Renewable Energy team.`
+      : `استناداً إلى استهلاكك الحالي (${c.monthlyBillIls ? `فاتورة ${c.monthlyBillIls.toLocaleString()} ₪${c.adjustedMonthlyBillIls && c.adjustedMonthlyBillIls > c.monthlyBillIls ? ` ← تصميم +25% على ${c.adjustedMonthlyBillIls.toLocaleString()} ₪` : ''} · ` : ''}${c.monthlyKwh} kWh/شهر)، فإن النظام المقترح بقدرة ${c.estimatedKw} كيلوواط (${c.panelsCount} لوح شمسي مع ${c.recommendedInverter || 'انفرتر Deye'}${batLabelAr}) سيغطي أغلب احتياجاتك الكهربائية ويقلل قيمة فاتورتك بشكل ملحوظ. للحصول على دراسة هندسية تفصيلية يرجى التواصل مع فريق الروافد للطاقة المتجددة.`;
+  } else if (base.summary && (hasCalc || hasExplicitSizing || reqBody.mode === 'explain')) {
+    friendlySummary = base.summary;
+  } else {
+    friendlySummary = isEn ? DEFAULT_LOCAL_FALLBACK_EN : DEFAULT_LOCAL_FALLBACK_AR;
+  }
 
   return {
     ...base,
@@ -1049,6 +1102,18 @@ export async function handleEnergyConsultantRequest(
           ? 'تم استرجاع الشرح الهندسي فوراً من الذاكرة المؤقتة (Cache - 24 ساعة).'
           : 'Served instantly from 24h engineering response cache.',
     };
+  }
+
+  // Priority 1/2: Smart Local Knowledge Base (135 Q&As + Billing Ranges) BEFORE external AI
+  if (reqBody.mode !== 'explain' && ragEval.smartKbHit && ragEval.smartKbResponse) {
+    const kbFinal: EnergyConsultantResponse = {
+      ...ragEval.smartKbResponse,
+      cacheHit: false,
+      fallbackUsed: false,
+      responseTimeMs: Date.now() - startedAt,
+    };
+    setCachedResponse(cacheKey, kbFinal);
+    return kbFinal;
   }
 
   const ctx: ConsultantContext = {

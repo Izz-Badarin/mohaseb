@@ -155,13 +155,15 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
         const fallbackRes: EnergyConsultantResponse =
           data?.fallbackResponse && typeof data.fallbackResponse?.summary === 'string'
             ? (data.fallbackResponse as EnergyConsultantResponse)
-            : {
-                ...localRag.result,
-                aiNotice:
-                  localRag.result.language === 'ar'
-                    ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
-                    : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
-              };
+            : localRag.smartKbHit && localRag.smartKbResponse
+              ? localRag.smartKbResponse
+              : {
+                  ...localRag.result,
+                  aiNotice:
+                    localRag.result.language === 'ar'
+                      ? 'تم التحليل مباشرة عبر قاعدة المعرفة الهندسية للروافد.'
+                      : 'Analyzed via Al-Rawafid Engineering Knowledge Base.',
+                };
         setResult(fallbackRes);
         const isRateLimit = resp.status === 429 || data?.status === 'rate_limited';
         void recordAiUsageLog({
@@ -187,6 +189,19 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
         const resObj = data as EnergyConsultantResponse;
         setResult(resObj);
 
+        const logProvider = resObj.cacheHit
+          ? 'cache'
+          : resObj.providerId === 'gemini-free-tier'
+            ? 'gemini'
+            : resObj.providerId === 'groq'
+              ? 'groq'
+              : 'local';
+        const logStatus = resObj.cacheHit
+          ? 'cache_hit'
+          : resObj.fallbackUsed
+            ? 'fallback'
+            : 'success';
+
         void recordAiUsageLog({
           requestCount: Number(resObj.usageMeta?.requestCountInHour) || 1,
           charCount: qText.length,
@@ -196,17 +211,29 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
           errorReason: resObj.fallbackErrorCode,
           userLabel: clientSessionId,
         });
+        void recordAiLog({
+          provider: logProvider,
+          status: logStatus,
+          error: resObj.fallbackErrorCode || '',
+          responseTime: elapsedMs,
+          userId: clientSessionId,
+          skipServerMirror: true,
+        });
         return;
       }
 
       const localRag = buildRagConsultation(requestPayload);
-      setResult({
-        ...localRag.result,
-        aiNotice:
-          localRag.result.language === 'ar'
-            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
-            : 'Analyzed directly via Al-Rawafid’s product catalog & engineering knowledge base.',
-      });
+      setResult(
+        localRag.smartKbHit && localRag.smartKbResponse
+          ? localRag.smartKbResponse
+          : {
+              ...localRag.result,
+              aiNotice:
+                localRag.result.language === 'ar'
+                  ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
+                  : 'Analyzed directly via Al-Rawafid’s product catalog & engineering knowledge base.',
+            }
+      );
       void recordAiLog({
         provider: 'local',
         status: 'fallback',
@@ -217,13 +244,17 @@ export const PublicEnergyConsultant: React.FC<PublicEnergyConsultantProps> = ({
     } catch {
       const elapsedMs = Date.now() - reqStartedAt;
       const localRag = buildRagConsultation(requestPayload);
-      setResult({
-        ...localRag.result,
-        aiNotice:
-          localRag.result.language === 'ar'
-            ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
-            : 'Analyzed directly via Al-Rawafid’s local product catalog & engineering knowledge base.',
-      });
+      setResult(
+        localRag.smartKbHit && localRag.smartKbResponse
+          ? localRag.smartKbResponse
+          : {
+              ...localRag.result,
+              aiNotice:
+                localRag.result.language === 'ar'
+                  ? 'تم التحليل مباشرة عبر قاعدة بيانات المنتجات والمعرفة الهندسية للروافد.'
+                  : 'Analyzed directly via Al-Rawafid’s local product catalog & engineering knowledge base.',
+            }
+      );
       void recordAiLog({
         provider: 'local',
         status: 'fallback',
