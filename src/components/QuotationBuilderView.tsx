@@ -2,13 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Client,
   Product,
+  ProductVariant,
   QuotationComparisonOffer,
   QuotationContractDraft,
   QuotationExtraCharges,
   QuotationItem,
   QuotationPricingBreakdown,
   QuotationPricingMode,
+  QuotationProductGroup,
   QuotationSystemSpec,
+  QuotationTemplateBundle,
   QuotationTemplateType,
   SavedContract,
   SavedQuotation,
@@ -24,6 +27,8 @@ import {
   BatteryCharging,
   BookmarkPlus,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
   Coins,
   Copy,
   Cpu,
@@ -36,25 +41,25 @@ import {
   FileText,
   GitBranch,
   GitCompare,
-  GripVertical,
+  Globe,
   Kanban,
+  Layers,
   LayoutGrid,
   Lock,
   Mail,
   MapPin,
-  Minus,
   MoreVertical,
   Package,
+  PanelLeft,
   Percent,
   Phone,
   Plus,
   PlusCircle,
   Printer,
-  RefreshCw,
+  RotateCcw,
   Search,
   Share2,
   SlidersHorizontal,
-  Sparkles,
   Star,
   Sun,
   Trash2,
@@ -66,6 +71,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
+import { useAuth } from '../contexts/AuthContext';
 import { buildWhatsAppUrl } from '../utils/whatsapp';
 import { exportA4PagesToPdf } from '../utils/pdfExport';
 import {
@@ -81,7 +87,8 @@ import {
   calculateProfit,
   calculateProfitMargin,
   canConvertQuotationToContract,
-  computeItemLineFinancials,
+  clearQuotationBuilderDraft,
+  computeGroupFinancials,
   computePricingFromBreakdown,
   computeQuotationInternalCosting,
   computeSolarArrayKwp,
@@ -93,16 +100,20 @@ import {
   getEffectiveQuotationStatus,
   getPrimaryComparisonOffer,
   getQuotationExpiryDate,
+  instantiateQuotationBundle,
   isQuotationLockedForDirectEdit,
   KANBAN_COLUMNS,
+  loadQuotationBuilderDraft,
   NormalizedQuotationStatus,
   normalizeQuotationStatus,
   QUOTATION_CURRENCY_META,
   QUOTATION_STATUS_META,
   READY_CAPACITY_PRESETS,
   ReadyCapacityPreset,
+  recordRecentProductId,
   resolveQuotationFinancials,
   sanitizeQuotationNotes,
+  saveQuotationBuilderDraft,
   splitLegacyServiceItems,
   sumQuotationExtraCharges,
   summarizeQuotationSystem,
@@ -115,6 +126,8 @@ import { VersionComparisonModal } from './quotation/VersionComparisonModal';
 import { QuickQuotationModal } from './quotation/QuickQuotationModal';
 import { QuotationOfficialReportSheet } from './quotation/QuotationOfficialReportSheet';
 import { ProductCardPicker } from './quotation/ProductCardPicker';
+import { QuotationItemsWorkspace } from './quotation/QuotationItemsWorkspace';
+import { QuotationTemplatesDrawer } from './quotation/QuotationTemplatesDrawer';
 
 interface QuotationBuilderViewProps {
   products: Product[];
@@ -133,15 +146,41 @@ interface QuotationBuilderViewProps {
 }
 
 type QuoteSubView = 'kanban' | 'cards' | 'builder' | 'archive';
-type BuilderStep = 'customer' | 'components' | 'pricing' | 'terms';
 
-const QUICK_WARRANTY_OPTIONS = [
-  '12 سنة مصنعية + 25 سنة إنتاج',
-  '5 سنوات على الانفيرتر',
-  '5 سنوات للبطارية',
-  '5 سنوات استبدال',
-  'كفالة تركيب وتشغيل',
-];
+interface QuotationDraftPayload {
+  savedAt: string;
+  selectedClientId: string;
+  clientName: string;
+  clientPhone: string;
+  clientAddress: string;
+  clientEmail: string;
+  projectName: string;
+  quoteDate: string;
+  validityDays: number;
+  quoteStatus: NormalizedQuotationStatus;
+  taxMode: 'exclusive' | 'inclusive' | 'none';
+  discountIls: number;
+  quoteCurrency: 'ILS' | 'USD' | 'JOD';
+  quoteExchangeRate: number;
+  extraCharges: QuotationExtraCharges;
+  steelCost: number;
+  breakersCost: number;
+  extraCosts: number;
+  profitCost: number;
+  pricingMode: QuotationPricingMode;
+  paymentTerms: string;
+  deliveryTerms: string;
+  warrantyTerms: string;
+  notes: string;
+  internalNotes: string;
+  documentLang: 'ar' | 'en';
+  templateType: QuotationTemplateType;
+  showItemPrices: boolean;
+  isComparisonOffer: boolean;
+  comparisonOffers: QuotationComparisonOffer[];
+  items: QuotationItem[];
+  groups: QuotationProductGroup[];
+}
 
 const QUICK_NOTE_CLAUSES = [
   'الأسعار تشمل التوريد والتركيب.',
@@ -167,6 +206,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   onConvertToContract,
 }) => {
   const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
+  const { profile } = useAuth();
+  const canViewFinancials = profile?.role !== 'viewer' && profile?.role !== 'user';
   const vatRate = settings.vatRate ?? 16;
 
   const normalizedQuotations = useMemo(
@@ -227,6 +268,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const [comparisonOffers, setComparisonOffers] = useState<QuotationComparisonOffer[]>([]);
   const [comparisonCatalogPickId, setComparisonCatalogPickId] = useState<string>('');
   const [items, setItems] = useState<QuotationItem[]>([]);
+  const [groups, setGroups] = useState<QuotationProductGroup[]>([]);
+  const [internalNotes, setInternalNotes] = useState<string>('');
+  const [documentLang, setDocumentLang] = useState<'ar' | 'en'>('ar');
   const [currentVersion, setCurrentVersion] = useState<number>(1);
   const [systemSpec, setSystemSpec] = useState<QuotationSystemSpec | undefined>(undefined);
 
@@ -248,11 +292,23 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const [profitCost, setProfitCost] = useState<number>(3000);
   const [versionReasonInput, setVersionReasonInput] = useState<string>('');
 
-  // Builder Navigation & Pickers
-  const [builderStep, setBuilderStep] = useState<BuilderStep>('components');
-  const [catalogPickerOpen, setCatalogPickerOpen] = useState<boolean>(false);
+  // Unified Workspace Panels & Drawers
+  const [catalogSideTab, setCatalogSideTab] = useState<'catalog' | 'templates'>('catalog');
+  const [catalogTargetGroupId, setCatalogTargetGroupId] = useState<string>('');
+  const [mobileCatalogOpen, setMobileCatalogOpen] = useState<boolean>(false);
+  const [livePreviewOpen, setLivePreviewOpen] = useState<boolean>(false);
+  const [customerBarOpen, setCustomerBarOpen] = useState<boolean>(true);
+  const [expandedPanels, setExpandedPanels] = useState<{
+    finance: boolean;
+    terms: boolean;
+    tech: boolean;
+  }>({ finance: false, terms: false, tech: false });
   const [customFormOpen, setCustomFormOpen] = useState<boolean>(false);
+  const [customTargetGroupId, setCustomTargetGroupId] = useState<string>('');
   const [builderMoreMenuOpen, setBuilderMoreMenuOpen] = useState<boolean>(false);
+  const [restorableDraft, setRestorableDraft] = useState<QuotationDraftPayload | null>(() =>
+    loadQuotationBuilderDraft<QuotationDraftPayload>()
+  );
 
   const [clientSearch, setClientSearch] = useState('');
   const [selectedSystemId, setSelectedSystemId] = useState('');
@@ -284,8 +340,6 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     quote: SavedQuotation;
     versionNo?: number;
   } | null>(null);
-  const [isDragOverItemsZone, setIsDragOverItemsZone] = useState(false);
-  const [swapItemIndex, setSwapItemIndex] = useState<number | null>(null);
   const [openMenuQuoteId, setOpenMenuQuoteId] = useState<string | null>(null);
   const [newVersionTargetQuote, setNewVersionTargetQuote] = useState<SavedQuotation | null>(null);
   const [newVersionReason, setNewVersionReason] = useState<string>('تعديل المواصفات والسعر بعد التفاوض');
@@ -464,14 +518,23 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     [items, products]
   );
 
-  const builderItemsSellTotal = useMemo(
-    () =>
-      items.reduce(
-        (sum, it) => sum + computeItemLineFinancials(it).netTotal,
-        0
-      ),
-    [items]
+  const builderGroupFinancials = useMemo(
+    () => computeGroupFinancials(items, groups),
+    [items, groups]
   );
+
+  const builderItemsSellTotal = builderGroupFinancials.rawSubTotal;
+  const builderNetItemsSellTotal = builderGroupFinancials.netSubTotalAfterGroupDiscounts;
+
+  const selectedClientQuoteCount = useMemo(() => {
+    const cleanName = clientName.trim().toLowerCase();
+    if (!selectedClientId && !cleanName) return 0;
+    return normalizedQuotations.filter(
+      (q) =>
+        (selectedClientId && q.clientId === selectedClientId) ||
+        (cleanName && q.clientName.trim().toLowerCase() === cleanName)
+    ).length;
+  }, [normalizedQuotations, selectedClientId, clientName]);
 
   const builderStructuredExtrasTotal = useMemo(
     () => sumQuotationExtraCharges(extraCharges),
@@ -526,7 +589,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     }
 
     // sell_prices mode
-    const grossSell = builderItemsSellTotal + builderOverheadCost;
+    const grossSell = builderNetItemsSellTotal + builderOverheadCost;
     const netBeforeExclusiveVat = Math.max(0, grossSell - Math.max(0, Number(discountIls) || 0));
     const estProfit = Math.round(netBeforeExclusiveVat - builderProjectCost);
     return {
@@ -548,7 +611,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     items.length,
     pricingMode,
     builderMaterialPurchaseCost,
-    builderItemsSellTotal,
+    builderNetItemsSellTotal,
     builderOverheadCost,
     builderProjectCost,
     steelCost,
@@ -566,6 +629,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       resolveQuotationFinancials(
         {
           items,
+          groups,
           discount: discountIls,
           taxMode,
           pricing: currentPricingSnapshot,
@@ -575,7 +639,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         },
         vatRate
       ),
-    [items, discountIls, taxMode, currentPricingSnapshot, extraCharges, isComparisonOffer, comparisonOffers, vatRate]
+    [items, groups, discountIls, taxMode, currentPricingSnapshot, extraCharges, isComparisonOffer, comparisonOffers, vatRate]
   );
 
   const revenueExclAddedVat =
@@ -610,10 +674,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       summarizeQuotationSystem(
         {
           items,
+          groups,
           systemSpec,
           pricing: currentPricingSnapshot,
           discount: discountIls,
           taxMode,
+          extraCharges,
           kwhTariffIls,
           bmsCountOverride: parsedBmsOverride,
           cabinetCountOverride: parsedCabinetOverride,
@@ -626,10 +692,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       ),
     [
       items,
+      groups,
       systemSpec,
       currentPricingSnapshot,
       discountIls,
       taxMode,
+      extraCharges,
       kwhTariffIls,
       parsedBmsOverride,
       parsedCabinetOverride,
@@ -646,10 +714,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       computeQuotationInternalCosting(
         {
           items,
+          groups,
           systemSpec,
           pricing: currentPricingSnapshot,
           discount: discountIls,
           taxMode,
+          extraCharges,
           kwhTariffIls,
           bmsCountOverride: parsedBmsOverride,
           cabinetCountOverride: parsedCabinetOverride,
@@ -662,10 +732,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       ),
     [
       items,
+      groups,
       systemSpec,
       currentPricingSnapshot,
       discountIls,
       taxMode,
+      extraCharges,
       kwhTariffIls,
       parsedBmsOverride,
       parsedCabinetOverride,
@@ -725,6 +797,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       deliveryTerms: deliveryTerms.trim() || undefined,
       warrantyTerms: warrantyTerms.trim() || undefined,
       notes: sanitizeQuotationNotes(notes),
+      internalNotes: internalNotes.trim() || undefined,
+      documentLang,
+      groups: groups.length > 0 ? groups : undefined,
       items,
       status: quoteStatus,
       assignedEngineer: assignedEngineer.trim() || actorName,
@@ -782,7 +857,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     }
 
     // sell_prices mode: if lower than gross sell + overhead, adjust discount; if higher, switch cleanly to cost_plus
-    const grossSell = builderItemsSellTotal + builderOverheadCost;
+    const grossSell = builderNetItemsSellTotal + builderOverheadCost;
     if (netNeededBeforeAddedVat <= grossSell) {
       setDiscountIls(Math.max(0, Math.round(grossSell - netNeededBeforeAddedVat)));
     } else {
@@ -900,6 +975,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setCurrentVersion(nextVer);
     setVersionReasonInput('');
     setBuilderMoreMenuOpen(false);
+    clearQuotationBuilderDraft();
+    setRestorableDraft(null);
     onSaveQuotation(finalRecord);
     showToast(
       asNewVersion
@@ -1026,6 +1103,10 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setIsComparisonOffer(Boolean(q.isComparisonOffer));
     setComparisonOffers(q.comparisonOffers ? q.comparisonOffers.map((o) => ({ ...o })) : []);
     setItems(initialItems);
+    setGroups(q.groups ? q.groups.map((g) => ({ ...g })) : []);
+    setInternalNotes(q.internalNotes || '');
+    setDocumentLang(q.documentLang === 'en' ? 'en' : 'ar');
+    setCatalogTargetGroupId(q.groups?.[0]?.id || '');
     setCurrentVersion(q.currentVersion || 1);
     setSystemSpec(q.systemSpec);
     setSteelCost(split.steelCost);
@@ -1033,11 +1114,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setExtraCosts(split.extraCosts);
     setProfitCost(split.profitCost);
     setPricingMode(split.detectedPricingMode);
-    setBuilderStep('components');
-    setCatalogPickerOpen(false);
     setCustomFormOpen(false);
     setPendingDeleteItemIndex(null);
-    setSwapItemIndex(null);
+    setRestorableDraft(null);
     setQuoteSubView('builder');
     setDrawerQuoteId(null);
     setOpenMenuQuoteId(null);
@@ -1218,6 +1297,10 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setIsComparisonOffer(mode === 'comparison');
     setComparisonOffers([]);
     setItems([]);
+    setGroups([]);
+    setInternalNotes('');
+    setDocumentLang('ar');
+    setCatalogTargetGroupId('');
     setCurrentVersion(1);
     setSystemSpec(undefined);
     setSteelCost(0);
@@ -1225,11 +1308,8 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setExtraCosts(0);
     setProfitCost(3000);
     setPricingMode('sell_prices');
-    setBuilderStep('customer');
-    setCatalogPickerOpen(false);
     setCustomFormOpen(false);
     setPendingDeleteItemIndex(null);
-    setSwapItemIndex(null);
     setNewQuotePromptOpen(false);
     setQuoteSubView('builder');
     showToast(
@@ -1238,6 +1318,139 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         : 'تم فتح محرر عرض سعر جديد.'
     );
   };
+
+  // Debounced Draft Autosave (Only for active builder drafts not locked)
+  useEffect(() => {
+    if (quoteSubView !== 'builder' || activeQuoteId || isEditingLockedRecord) return;
+    if (items.length === 0 && !clientName.trim() && comparisonOffers.length === 0 && groups.length === 0) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      saveQuotationBuilderDraft<QuotationDraftPayload>({
+        savedAt: new Date().toISOString(),
+        selectedClientId,
+        clientName,
+        clientPhone,
+        clientAddress,
+        clientEmail,
+        projectName,
+        quoteDate,
+        validityDays,
+        quoteStatus,
+        taxMode,
+        discountIls,
+        quoteCurrency,
+        quoteExchangeRate,
+        extraCharges,
+        steelCost,
+        breakersCost,
+        extraCosts,
+        profitCost,
+        pricingMode,
+        paymentTerms,
+        deliveryTerms,
+        warrantyTerms,
+        notes,
+        internalNotes,
+        documentLang,
+        templateType,
+        showItemPrices,
+        isComparisonOffer,
+        comparisonOffers,
+        items,
+        groups,
+      });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [
+    quoteSubView,
+    activeQuoteId,
+    isEditingLockedRecord,
+    selectedClientId,
+    clientName,
+    clientPhone,
+    clientAddress,
+    clientEmail,
+    projectName,
+    quoteDate,
+    validityDays,
+    quoteStatus,
+    taxMode,
+    discountIls,
+    quoteCurrency,
+    quoteExchangeRate,
+    extraCharges,
+    steelCost,
+    breakersCost,
+    extraCosts,
+    profitCost,
+    pricingMode,
+    paymentTerms,
+    deliveryTerms,
+    warrantyTerms,
+    notes,
+    internalNotes,
+    documentLang,
+    templateType,
+    showItemPrices,
+    isComparisonOffer,
+    comparisonOffers,
+    items,
+    groups,
+  ]);
+
+  const handleRestoreBuilderDraft = (draft: QuotationDraftPayload) => {
+    setActiveQuoteId('');
+    setSelectedClientId(draft.selectedClientId || '');
+    setClientName(draft.clientName || '');
+    setClientPhone(draft.clientPhone || '');
+    setClientAddress(draft.clientAddress || '');
+    setClientEmail(draft.clientEmail || '');
+    setProjectName(draft.projectName || '');
+    setQuoteDate(draft.quoteDate || new Date().toISOString().split('T')[0]);
+    setValidityDays(draft.validityDays || 15);
+    setQuoteStatus(draft.quoteStatus || 'draft');
+    setTaxMode(draft.taxMode || 'inclusive');
+    setDiscountIls(draft.discountIls || 0);
+    setQuoteCurrency(draft.quoteCurrency || 'ILS');
+    setQuoteExchangeRate(draft.quoteExchangeRate || 1);
+    setExtraCharges(draft.extraCharges || { installation: 0, transport: 0, labor: 0, other: 0 });
+    setSteelCost(draft.steelCost || 0);
+    setBreakersCost(draft.breakersCost || 0);
+    setExtraCosts(draft.extraCosts || 0);
+    setProfitCost(draft.profitCost || 3000);
+    setPricingMode(draft.pricingMode || 'sell_prices');
+    setPaymentTerms(draft.paymentTerms || '');
+    setDeliveryTerms(draft.deliveryTerms || '');
+    setWarrantyTerms(draft.warrantyTerms || '');
+    setNotes(draft.notes || DEFAULT_QUOTATION_NOTES);
+    setInternalNotes(draft.internalNotes || '');
+    setDocumentLang(draft.documentLang === 'en' ? 'en' : 'ar');
+    setTemplateType(draft.templateType || 'professional');
+    setShowItemPrices(Boolean(draft.showItemPrices));
+    setIsComparisonOffer(Boolean(draft.isComparisonOffer));
+    setComparisonOffers(draft.comparisonOffers || []);
+    setItems(draft.items || []);
+    setGroups(draft.groups || []);
+    setRestorableDraft(null);
+    showToast('تمت استعادة مسودة عرض السعر المحفوظة تلقائياً.');
+  };
+
+  // Keyboard shortcut: Ctrl+S / Cmd+S to save while inside Builder Studio
+  const saveActionRef = useRef<() => void>(() => {});
+  saveActionRef.current = () => handleSaveQuotationInPlace(isEditingLockedRecord);
+
+  useEffect(() => {
+    if (quoteSubView !== 'builder') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveActionRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [quoteSubView]);
 
   // =========================================================================
   // COMPARISON MODE HANDLERS (100% live kWh / savings / discount syncing)
@@ -1498,7 +1711,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     return 'selected';
   };
 
-  const handleAddProductFromPicker = (prod: Product, qtyToAdd: number) => {
+  const handleAddProductFromPicker = (
+    prod: Product,
+    qtyToAdd: number,
+    variant?: ProductVariant,
+    overrideGroupId?: string
+  ) => {
     const avail = getProductAvailability(prod, reservedByProductId);
     const qtySafe = Math.max(1, Math.floor(Number(qtyToAdd) || 1));
     const existingQty = selectedQtyByProductId[prod.id] || 0;
@@ -1507,9 +1725,20 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       return;
     }
 
-    const costSnapshot = Number(prod.costPrice || prod.supplierPrice || 0);
-    const sellingSnapshot = Number(prod.sellingPrice || 0);
-    const existingIndex = items.findIndex((i) => i.productId === prod.id);
+    const resolvedGroupId =
+      overrideGroupId !== undefined ? overrideGroupId || undefined : catalogTargetGroupId || undefined;
+    const costSnapshot = Number(variant?.costPrice ?? prod.costPrice ?? prod.supplierPrice ?? 0);
+    const sellingSnapshot = Number(variant?.sellingPrice ?? prod.sellingPrice ?? 0);
+    const variantId = variant?.id;
+    const existingIndex = items.findIndex(
+      (i) =>
+        i.productId === prod.id &&
+        (i.variantId || '') === (variantId || '') &&
+        (i.groupId || '') === (resolvedGroupId || '')
+    );
+
+    recordRecentProductId(prod.id);
+
     if (existingIndex >= 0) {
       const updated = [...items];
       updated[existingIndex] = {
@@ -1525,7 +1754,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         ...prev,
         {
           productId: prod.id,
-          sku: prod.sku,
+          sku: variant?.sku || prod.sku,
           name: prod.brand ? `${prod.brand} - ${prod.name}` : prod.name,
           description: prod.specs || (prod.model ? `موديل ${prod.model}` : ''),
           specs: prod.specs,
@@ -1540,10 +1769,162 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
           category: prod.category,
           brand: prod.brand,
           model: prod.model,
+          variantId,
+          variantLabel: variant?.label,
+          groupId: resolvedGroupId,
         },
       ]);
     }
-    showToast(`تمت إضافة ${prod.name} (الكمية: ${qtySafe}) إلى عرض السعر.`);
+    showToast(
+      `تمت إضافة ${prod.name}${variant ? ` (${variant.label})` : ''} (${qtySafe}) إلى العرض.`
+    );
+  };
+
+  const handleAdjustProductQty = (productId: string, delta: number, variantId?: string) => {
+    const idx = items.findIndex(
+      (it) => it.productId === productId && (!variantId || it.variantId === variantId)
+    );
+    if (idx < 0) return;
+    const target = items[idx];
+    const nextQty = target.qty + delta;
+    if (nextQty <= 0) {
+      setItems((prev) => prev.filter((_, i) => i !== idx));
+      return;
+    }
+    const linkedProd = products.find((p) => p.id === productId);
+    if (linkedProd && delta > 0) {
+      const avail = getProductAvailability(linkedProd, reservedByProductId);
+      const otherQty = items.reduce(
+        (s, it, i) => (i !== idx && it.productId === linkedProd.id ? s + (Number(it.qty) || 0) : s),
+        0
+      );
+      if (otherQty + nextQty > avail.availableQty) {
+        showWarning('الكمية المطلوبة أكبر من الكمية المتوفرة بالمستودع.');
+        return;
+      }
+    }
+    setItems((prev) =>
+      prev.map((it, i) => (i === idx ? { ...it, qty: nextQty, status: 'modified' } : it))
+    );
+  };
+
+  const handleDropProductFromCatalog = (productId: string, targetGroupId?: string) => {
+    const droppedProd = products.find((p) => p.id === productId);
+    if (droppedProd) {
+      handleAddProductFromPicker(droppedProd, 1, undefined, targetGroupId ?? '');
+    }
+  };
+
+  const handleAddGroup = (title?: string): string => {
+    const id = `grp-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    setGroups((prev) => [
+      ...prev,
+      {
+        id,
+        title: title?.trim() || `مجموعة ${prev.length + 1}`,
+        order: prev.length,
+      },
+    ]);
+    setCatalogTargetGroupId(id);
+    return id;
+  };
+
+  const handleUpdateGroup = (groupId: string, patch: Partial<QuotationProductGroup>) => {
+    setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, ...patch } : g)));
+  };
+
+  const handleDeleteGroup = (groupId: string) => {
+    setGroups((prev) =>
+      prev
+        .filter((g) => g.id !== groupId)
+        .map((g, idx) => ({ ...g, order: idx }))
+    );
+    setItems((prev) =>
+      prev.map((it) => (it.groupId === groupId ? { ...it, groupId: undefined } : it))
+    );
+    if (catalogTargetGroupId === groupId) setCatalogTargetGroupId('');
+    showToast('تم حذف المجموعة ونقل بنودها إلى البنود العامة.');
+  };
+
+  const handleDuplicateGroup = (groupId: string) => {
+    const source = groups.find((g) => g.id === groupId);
+    if (!source) return;
+    const newGroupId = `grp-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    setGroups((prev) => [
+      ...prev,
+      {
+        ...source,
+        id: newGroupId,
+        title: `${source.title} (نسخة)`,
+        order: prev.length,
+      },
+    ]);
+    const clonedItems = items
+      .filter((it) => it.groupId === groupId)
+      .map((it) => ({ ...it, groupId: newGroupId }));
+    if (clonedItems.length > 0) {
+      setItems((prev) => [...prev, ...clonedItems]);
+    }
+    showToast(`تم تكرار المجموعة «${source.title}».`);
+  };
+
+  const handleMoveGroup = (groupId: string, dir: -1 | 1) => {
+    setGroups((prev) => {
+      const sorted = [...prev].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      const idx = sorted.findIndex((g) => g.id === groupId);
+      const target = idx + dir;
+      if (idx < 0 || target < 0 || target >= sorted.length) return prev;
+      const tmp = sorted[idx];
+      sorted[idx] = sorted[target];
+      sorted[target] = tmp;
+      return sorted.map((g, i) => ({ ...g, order: i }));
+    });
+  };
+
+  const handleDuplicateItem = (idx: number) => {
+    const src = items[idx];
+    if (!src) return;
+    setItems((prev) => {
+      const next = [...prev];
+      next.splice(idx + 1, 0, { ...src });
+      return next;
+    });
+    showToast(`تم تكرار البند «${src.name}».`);
+  };
+
+  const handleReorderItemTo = (fromIdx: number, toIdx: number, targetGroupId?: string) => {
+    setItems((prev) => {
+      if (fromIdx < 0 || fromIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      const updatedMoved =
+        targetGroupId !== undefined
+          ? { ...moved, groupId: targetGroupId || undefined }
+          : moved;
+      const clampedTo = Math.max(0, Math.min(next.length, toIdx > fromIdx ? toIdx - 1 : toIdx));
+      next.splice(clampedTo, 0, updatedMoved);
+      return next;
+    });
+  };
+
+  const handleApplyTemplateBundle = (bundle: QuotationTemplateBundle) => {
+    const inst = instantiateQuotationBundle(bundle);
+    setGroups(inst.groups);
+    setItems(inst.items);
+    if (inst.extraCharges) {
+      setExtraCharges(inst.extraCharges);
+    }
+    setTaxMode(inst.taxMode);
+    setDiscountIls(inst.discount);
+    if (inst.paymentTerms) setPaymentTerms(inst.paymentTerms);
+    if (inst.deliveryTerms) setDeliveryTerms(inst.deliveryTerms);
+    if (inst.warrantyTerms) setWarrantyTerms(inst.warrantyTerms);
+    if (inst.notes) setNotes(inst.notes);
+    setPricingMode('sell_prices');
+    setIsComparisonOffer(false);
+    setCatalogTargetGroupId(inst.groups[0]?.id || '');
+    setMobileCatalogOpen(false);
+    showToast(`تم تطبيق قالب «${bundle.name}» (${inst.groups.length} مجموعات، ${inst.items.length} بنود).`);
   };
 
   const handleSwapItemProduct = (idx: number, newProductId: string) => {
@@ -1588,7 +1969,6 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
           : it
       )
     );
-    setSwapItemIndex(null);
     showToast(`تم تبديل الصنف إلى ${prod.name}.`);
   };
 
@@ -1598,6 +1978,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     if (!trimmed) return;
     const priceIls = convertToIls(Math.max(0, Number(customPriceDisplay) || 0));
     const costIls = convertToIls(Math.max(0, Number(customCostDisplay) || 0));
+    const resolvedGroupId = customTargetGroupId || catalogTargetGroupId || undefined;
     setItems((prev) => [
       ...prev,
       {
@@ -1612,6 +1993,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         sellingPriceSnapshot: priceIls,
         status: 'selected',
         isCustom: true,
+        groupId: resolvedGroupId,
       },
     ]);
     setCustomName('');
@@ -1620,6 +2002,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setCustomWarranty('حسب مواصفات الوكيل');
     setCustomQty(1);
     setCustomFormOpen(false);
+    setCustomTargetGroupId('');
     showToast(`تمت إضافة البند «${trimmed}».`);
   };
 
@@ -1654,7 +2037,6 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const handleRemoveItem = (index: number) => {
     setItems((prev) => prev.filter((_, i) => i !== index));
     setPendingDeleteItemIndex(null);
-    if (swapItemIndex === index) setSwapItemIndex(null);
   };
 
   const handleMoveItem = (idx: number, dir: -1 | 1) => {
@@ -2260,10 +2642,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 <div className="font-mono font-black text-amber-400 tabular-nums text-sm">
                                   {formatMoney(sys.finalPrice)}
                                 </div>
-                                <div className="text-[11px] text-emerald-400 font-mono tabular-nums flex items-center gap-1">
-                                  <TrendingUp className="w-3 h-3" />
-                                  ربح: {formatMoney(sys.profit)}
-                                </div>
+                                {canViewFinancials && (
+                                  <div className="text-[11px] text-emerald-400 font-mono tabular-nums flex items-center gap-1">
+                                    <TrendingUp className="w-3 h-3" />
+                                    ربح: {formatMoney(sys.profit)}
+                                  </div>
+                                )}
                               </div>
                               <span className="text-[10px] font-mono text-slate-500 tabular-nums">
                                 {(sq.updatedAt || sq.date).split('T')[0]}
@@ -2369,19 +2753,21 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2 bg-slate-900/90 border border-slate-800 rounded-xl p-2.5">
+                      <div className={`grid ${canViewFinancials ? 'grid-cols-2' : 'grid-cols-1'} gap-2 bg-slate-900/90 border border-slate-800 rounded-xl p-2.5`}>
                         <div>
                           <span className="text-[10px] text-slate-400 block">السعر النهائي</span>
                           <span className="font-mono font-black text-amber-400 text-sm tabular-nums">
                             {formatMoney(sys.finalPrice)}
                           </span>
                         </div>
-                        <div>
-                          <span className="text-[10px] text-slate-400 block">الربح التقديري</span>
-                          <span className="font-mono font-bold text-emerald-400 tabular-nums">
-                            {formatMoney(sys.profit)}
-                          </span>
-                        </div>
+                        {canViewFinancials && (
+                          <div>
+                            <span className="text-[10px] text-slate-400 block">الربح التقديري</span>
+                            <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                              {formatMoney(sys.profit)}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div
@@ -2513,26 +2899,59 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         </div>
       )}
 
-      {/* VIEW 3: INTUITIVE LIVE QUOTATION STUDIO */}
+      {/* VIEW 3: UNIFIED LIVE ERP QUOTATION STUDIO */}
       {quoteSubView === 'builder' && (
-        <div className="no-print space-y-4">
-          {/* Focused Studio Action Bar */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+        <div className="no-print space-y-3 pb-24 md:pb-4">
+          {/* Autosaved Draft Restore Banner */}
+          {restorableDraft && !activeQuoteId && (
+            <div className="bg-sky-950/50 border border-sky-500/40 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-sky-100">
+                <RotateCcw className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>
+                  توجد مسودة غير محفوظة من جلسة سابقة
+                  {restorableDraft.clientName ? ` (${restorableDraft.clientName})` : ''} —{' '}
+                  <strong className="font-mono text-sky-300">
+                    {restorableDraft.items?.length || 0} بنود
+                  </strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleRestoreBuilderDraft(restorableDraft)}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-black"
+                >
+                  استعادة المسودة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearQuotationBuilderDraft();
+                    setRestorableDraft(null);
+                  }}
+                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                >
+                  تجاهل
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Focused Studio Header Bar */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <button
                 type="button"
                 onClick={() => setQuoteSubView('kanban')}
                 className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center gap-1.5 whitespace-nowrap"
               >
                 <ArrowRight className="w-4 h-4" />
-                <span>العودة للوحة</span>
+                <span>اللوحة</span>
               </button>
 
-              <div className="h-6 w-px bg-slate-800 hidden sm:block" />
-
-              <div className="flex items-center gap-2 font-mono tabular-nums">
+              <div className="flex items-center gap-1.5 font-mono tabular-nums px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800">
                 <span className="font-black text-amber-400 text-sm">{quotationNumber}</span>
-                <span className="text-slate-500">·</span>
+                <span className="text-slate-600">·</span>
                 <span className="font-bold text-slate-200">V{currentVersion}</span>
               </div>
 
@@ -2540,7 +2959,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                 value={quoteStatus}
                 onChange={(e) => setQuoteStatus(e.target.value as NormalizedQuotationStatus)}
                 aria-label="حالة العرض"
-                className="min-h-[36px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-bold text-white"
+                className="min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-xs font-bold text-white"
               >
                 {KANBAN_COLUMNS.map((st) => (
                   <option key={st} value={st}>
@@ -2550,12 +2969,56 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                 <option value="cancelled">ملغي</option>
               </select>
 
-              {/* Single System vs Comparison Mode Segmented Switch */}
+              {/* Inline Currency & FX Switcher */}
+              <div className="inline-flex items-center bg-slate-950 border border-slate-700 rounded-xl px-2 py-1 gap-1.5">
+                <select
+                  value={quoteCurrency}
+                  onChange={(e) => {
+                    const nextCur = e.target.value as 'ILS' | 'USD' | 'JOD';
+                    setQuoteCurrency(nextCur);
+                    setQuoteExchangeRate(QUOTATION_CURRENCY_META[nextCur].defaultRate);
+                  }}
+                  aria-label="عملة العرض"
+                  className="bg-transparent text-amber-300 font-mono font-bold text-xs focus:outline-none"
+                >
+                  <option value="ILS" className="bg-slate-900">ILS ₪</option>
+                  <option value="USD" className="bg-slate-900">USD $</option>
+                  <option value="JOD" className="bg-slate-900">JOD د.أ</option>
+                </select>
+                {quoteCurrency !== 'ILS' && (
+                  <input
+                    type="number"
+                    min={0.01}
+                    step="0.01"
+                    value={quoteExchangeRate}
+                    onChange={(e) => setQuoteExchangeRate(Math.max(0.01, Number(e.target.value) || 1))}
+                    title="سعر الصرف مقابل الشيكل"
+                    className="w-14 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[11px] font-mono text-white text-center"
+                  />
+                )}
+              </div>
+
+              {/* Document Language Toggle AR / EN */}
+              <button
+                type="button"
+                onClick={() => setDocumentLang((p) => (p === 'ar' ? 'en' : 'ar'))}
+                title="لغة التقرير المطبوع للعميل"
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 transition whitespace-nowrap ${
+                  documentLang === 'en'
+                    ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
+                    : 'bg-slate-950 border-slate-700 text-slate-200 hover:border-slate-500'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>{documentLang === 'en' ? 'EN' : 'AR'}</span>
+              </button>
+
+              {/* Single vs Comparison Mode Segmented Switch */}
               <div className="inline-flex bg-slate-950 border border-slate-800 rounded-xl p-0.5 gap-0.5">
                 <button
                   type="button"
                   onClick={() => setIsComparisonOffer(false)}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
                     !isComparisonOffer
                       ? 'bg-slate-800 text-white'
                       : 'text-slate-400 hover:text-white'
@@ -2565,63 +3028,84 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsComparisonOffer(true);
-                    setBuilderStep('components');
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-black transition flex items-center gap-1 whitespace-nowrap ${
+                  onClick={() => setIsComparisonOffer(true)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black transition flex items-center gap-1 whitespace-nowrap ${
                     isComparisonOffer
                       ? 'bg-amber-500 text-slate-950'
                       : 'text-amber-300 hover:bg-amber-500/10'
                   }`}
                 >
                   <GitCompare className="w-3.5 h-3.5" />
-                  <span>مقارنة أنظمة ({comparisonOffers.length})</span>
+                  <span>مقارنة ({comparisonOffers.length})</span>
                 </button>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              {!isComparisonOffer && (
+                <button
+                  type="button"
+                  onClick={() => setMobileCatalogOpen(true)}
+                  className="xl:hidden min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 font-bold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Package className="w-4 h-4" />
+                  <span>الكتالوج والقوالب</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setLivePreviewOpen((p) => !p)}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1.5 transition whitespace-nowrap ${
+                  livePreviewOpen
+                    ? 'bg-sky-500 text-slate-950 border-sky-400 font-black'
+                    : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
+                }`}
+              >
+                <PanelLeft className="w-4 h-4" />
+                <span>{livePreviewOpen ? 'إخفاء المعاينة الحية' : 'معاينة حية'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setPreviewModalQuote(buildCurrentQuoteSnapshot())}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-bold flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold flex items-center gap-1.5 whitespace-nowrap"
               >
-                <Eye className="w-4 h-4" />
-                <span>معاينة A4</span>
+                <Eye className="w-4 h-4 text-sky-400" />
+                <span>A4</span>
               </button>
 
               <button
                 type="button"
                 disabled={isExportingPdf}
                 onClick={() => void handleExportQuotationPdf(buildCurrentQuoteSnapshot())}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-bold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-bold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
               >
                 <FileDown className="w-4 h-4" />
-                <span>{isExportingPdf ? 'جاري التصدير...' : 'تحميل PDF'}</span>
+                <span>{isExportingPdf ? 'جاري التصدير...' : 'PDF'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleSaveQuotationInPlace(isEditingLockedRecord)}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1.5 whitespace-nowrap"
               >
                 <BookmarkPlus className="w-4 h-4" />
                 <span>
                   {isEditingLockedRecord
-                    ? `حفظ كنسخة جديدة (V${currentVersion + 1})`
-                    : `حفظ العرض (V${currentVersion})`}
+                    ? `حفظ نسخة V${currentVersion + 1}`
+                    : `حفظ (V${currentVersion})`}
                 </span>
               </button>
 
               <div className="relative" onClick={(e) => e.stopPropagation()}>
                 <button
                   type="button"
+                  aria-label="المزيد من الخيارات"
                   onClick={() => setBuilderMoreMenuOpen((p) => !p)}
-                  className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold flex items-center gap-1 whitespace-nowrap"
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold flex items-center gap-1 whitespace-nowrap"
                 >
                   <MoreVertical className="w-4 h-4" />
-                  <span>المزيد</span>
                 </button>
                 {builderMoreMenuOpen && (
                   <div className="absolute left-0 top-11 z-40 w-56 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-1.5 text-xs space-y-0.5">
@@ -2706,11 +3190,11 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
           </div>
 
           {isEditingLockedRecord && (
-            <div className="bg-emerald-950/40 border border-emerald-500/45 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="bg-emerald-950/40 border border-emerald-500/45 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 text-emerald-200 font-bold">
                 <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>
-                  سجل معتمد / محول لعقد — للحفاظ على الأرشيف التجاري المعتمد، يُمنع التعديل المباشر على النسخة الحالية. استخدم زر «حفظ كنسخة جديدة V{currentVersion + 1}» لتسجيل أي تعديلات.
+                  سجل معتمد / محول لعقد — للحفاظ على الأرشيف، استخدم «حفظ نسخة V{currentVersion + 1}» لتسجيل أي تعديلات.
                 </span>
               </div>
               {loadedQuoteRecord?.approvedAt && (
@@ -2755,192 +3239,153 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
             </div>
           )}
 
-          {/* 2-Column Clean Workspace: Main 8 cols + Sticky Financial Summary 4 cols */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* MAIN STUDIO WORKSPACE (8 cols) */}
-            <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-              {/* 4 Crisp Workflow Tabs */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 border-b border-slate-800 bg-slate-950/70 p-1.5 gap-1.5">
-                {[
-                  {
-                    id: 'customer' as const,
-                    num: '1',
-                    label: 'العميل والمشروع',
-                    meta: clientName.trim() || 'جديد',
-                    icon: User,
-                  },
-                  {
-                    id: 'components' as const,
-                    num: '2',
-                    label: isComparisonOffer ? 'أنظمة المقارنة' : 'النظام والمكونات',
-                    meta: isComparisonOffer
-                      ? `${comparisonOffers.length} خيارات`
-                      : `${items.length} بند`,
-                    icon: isComparisonOffer ? GitCompare : Package,
-                  },
-                  {
-                    id: 'pricing' as const,
-                    num: '3',
-                    label: 'التسعير والربحية',
-                    meta: formatMoney(activeBuilderFinancials.finalTotal),
-                    icon: Coins,
-                  },
-                  {
-                    id: 'terms' as const,
-                    num: '4',
-                    label: 'الفنيات والشروط',
-                    meta: templateType === 'executive' ? 'تنفيذي' : templateType === 'compact' ? 'مختصر' : 'احترافي',
-                    icon: Wrench,
-                  },
-                ].map((tab) => {
-                  const Icon = tab.icon;
-                  const active = builderStep === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setBuilderStep(tab.id)}
-                      className={`px-3 py-2.5 rounded-xl text-right transition flex items-center gap-2.5 border ${
-                        active
-                          ? 'bg-amber-500/15 border-amber-500/50 text-white'
-                          : 'bg-transparent border-transparent text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                      }`}
-                    >
-                      <span
-                        className={`w-6 h-6 rounded-lg font-mono text-xs font-black flex items-center justify-center shrink-0 ${
-                          active ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
-                        }`}
-                      >
-                        {tab.num}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-xs font-black flex items-center gap-1 truncate">
-                          <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-amber-400' : ''}`} />
-                          <span className="truncate">{tab.label}</span>
-                        </div>
-                        <div className="text-[10px] font-mono tabular-nums opacity-75 truncate mt-0.5">
-                          {tab.meta}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
+          {/* Collapsible Customer, Project & Report Metadata Strip */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden text-xs">
+            <div
+              onClick={() => setCustomerBarOpen((p) => !p)}
+              className="px-4 py-2.5 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 cursor-pointer hover:bg-slate-950/80 transition"
+            >
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <User className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="font-black text-white truncate">
+                  {clientName.trim() || 'اختر العميل أو أضف عميلاً جديداً'}
+                </span>
+                {selectedClientQuoteCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[10px] font-bold font-mono tabular-nums">
+                    {selectedClientQuoteCount} عروض سابقة
+                  </span>
+                )}
+                <span className="text-slate-500 hidden sm:inline">·</span>
+                <span className="text-slate-400 truncate max-w-[280px] hidden sm:inline">
+                  {projectName.trim() || autoProjectTitleHint}
+                </span>
+                <span className="text-slate-500 hidden md:inline">·</span>
+                <span className="text-[11px] font-mono text-slate-400 hidden md:inline tabular-nums">
+                  {quoteDate} (صالح حتى {getQuotationExpiryDate(quoteDate, validityDays)})
+                </span>
               </div>
 
-              {/* TAB 1: CUSTOMER, METADATA & TEMPLATE */}
-              {builderStep === 'customer' && (
-                <div className="p-5 space-y-5 text-xs">
-                  {/* Customer Picker + Fields */}
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-                      <div>
-                        <h3 className="text-sm font-black text-white">بيانات العميل</h3>
-                        <span className="text-[11px] text-slate-400">اختر عميلاً مسجلاً أو أضف عميلاً جديداً دون مغادرة الصفحة</span>
-                      </div>
+              <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerBarOpen(true);
+                    setInlineClientOpen((p) => !p);
+                  }}
+                  className="min-h-[34px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold text-[11px] flex items-center gap-1"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>+ عميل جديد</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomerBarOpen((p) => !p)}
+                  className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                  aria-label="توسيع بيانات العميل"
+                >
+                  {customerBarOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {customerBarOpen && (
+              <div className="p-4 border-t border-slate-800 space-y-3">
+                {inlineClientOpen && (
+                  <div className="bg-emerald-950/25 border border-emerald-500/35 rounded-xl p-3 space-y-2">
+                    <div className="font-bold text-emerald-300 text-xs">تسجيل عميل جديد وحفظه مباشرة بقاعدة العملاء:</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                      <input
+                        type="text"
+                        value={newClientForm.name}
+                        onChange={(e) => setNewClientForm((p) => ({ ...p, name: e.target.value }))}
+                        placeholder="اسم العميل *"
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                      />
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        value={newClientForm.phone}
+                        onChange={(e) => setNewClientForm((p) => ({ ...p, phone: e.target.value }))}
+                        placeholder="رقم الهاتف"
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={newClientForm.address}
+                        onChange={(e) => setNewClientForm((p) => ({ ...p, address: e.target.value }))}
+                        placeholder="العنوان"
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                      />
+                      <input
+                        type="email"
+                        dir="ltr"
+                        value={newClientForm.email}
+                        onChange={(e) => setNewClientForm((p) => ({ ...p, email: e.target.value }))}
+                        placeholder="البريد الإلكتروني"
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                      />
+                      <input
+                        type="text"
+                        value={newClientForm.taxNumber}
+                        onChange={(e) => setNewClientForm((p) => ({ ...p, taxNumber: e.target.value }))}
+                        placeholder="الرقم الضريبي"
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                      />
                       <button
                         type="button"
-                        onClick={() => setInlineClientOpen((p) => !p)}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold text-[11px] flex items-center gap-1.5 transition"
+                        onClick={() => {
+                          if (!newClientForm.name.trim()) {
+                            showWarning('يرجى إدخال اسم العميل أولاً.');
+                            return;
+                          }
+                          const newClientObj: Client = {
+                            id: `c-qt-${Date.now()}`,
+                            name: newClientForm.name.trim(),
+                            phone: newClientForm.phone.trim(),
+                            address: newClientForm.address.trim() || 'الخليل - فلسطين',
+                            email: newClientForm.email.trim(),
+                            balance: 0,
+                            clientType: 'residential',
+                            taxNumber: newClientForm.taxNumber.trim() || undefined,
+                          };
+                          onAddClient?.(newClientObj);
+                          setSelectedClientId(newClientObj.id);
+                          setClientName(newClientObj.name);
+                          setClientPhone(newClientObj.phone);
+                          setClientAddress(newClientObj.address);
+                          setClientEmail(newClientObj.email || '');
+                          setNewClientForm({
+                            name: '',
+                            phone: '',
+                            address: 'الخليل - فلسطين',
+                            email: '',
+                            taxNumber: '',
+                          });
+                          setInlineClientOpen(false);
+                          showToast(`تم حفظ العميل «${newClientObj.name}» وتحديده في عرض السعر.`);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black whitespace-nowrap"
                       >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>{inlineClientOpen ? 'إغلاق نموذج العميل' : '+ عميل جديد للنظام'}</span>
+                        حفظ وتحديد
                       </button>
                     </div>
+                  </div>
+                )}
 
-                    {inlineClientOpen && (
-                      <div className="bg-emerald-950/25 border border-emerald-500/35 rounded-xl p-3.5 space-y-2.5">
-                        <div className="font-bold text-emerald-300 text-xs">تسجيل عميل جديد وحفظه مباشرة بقاعدة العملاء:</div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          <input
-                            type="text"
-                            value={newClientForm.name}
-                            onChange={(e) => setNewClientForm((p) => ({ ...p, name: e.target.value }))}
-                            placeholder="اسم العميل الكامل *"
-                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
-                          />
-                          <input
-                            type="tel"
-                            dir="ltr"
-                            value={newClientForm.phone}
-                            onChange={(e) => setNewClientForm((p) => ({ ...p, phone: e.target.value }))}
-                            placeholder="رقم الهاتف *"
-                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
-                          />
-                          <input
-                            type="text"
-                            value={newClientForm.address}
-                            onChange={(e) => setNewClientForm((p) => ({ ...p, address: e.target.value }))}
-                            placeholder="العنوان / المدينة"
-                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
-                          />
-                          <input
-                            type="email"
-                            dir="ltr"
-                            value={newClientForm.email}
-                            onChange={(e) => setNewClientForm((p) => ({ ...p, email: e.target.value }))}
-                            placeholder="البريد الإلكتروني"
-                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
-                          />
-                          <input
-                            type="text"
-                            value={newClientForm.taxNumber}
-                            onChange={(e) => setNewClientForm((p) => ({ ...p, taxNumber: e.target.value }))}
-                            placeholder="الرقم الضريبي (اختياري)"
-                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!newClientForm.name.trim()) {
-                                showWarning('يرجى إدخال اسم العميل أولاً.');
-                                return;
-                              }
-                              const newClientObj: Client = {
-                                id: `c-qt-${Date.now()}`,
-                                name: newClientForm.name.trim(),
-                                phone: newClientForm.phone.trim(),
-                                address: newClientForm.address.trim() || 'الخليل - فلسطين',
-                                email: newClientForm.email.trim(),
-                                balance: 0,
-                                clientType: 'residential',
-                                taxNumber: newClientForm.taxNumber.trim() || undefined,
-                              };
-                              onAddClient?.(newClientObj);
-                              setSelectedClientId(newClientObj.id);
-                              setClientName(newClientObj.name);
-                              setClientPhone(newClientObj.phone);
-                              setClientAddress(newClientObj.address);
-                              setClientEmail(newClientObj.email || '');
-                              setNewClientForm({
-                                name: '',
-                                phone: '',
-                                address: 'الخليل - فلسطين',
-                                email: '',
-                                taxNumber: '',
-                              });
-                              setInlineClientOpen(false);
-                              showToast(`تم حفظ العميل «${newClientObj.name}» وتحديده في عرض السعر.`);
-                            }}
-                            className="px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black"
-                          >
-                            حفظ وتحديد العميل
-                          </button>
-                        </div>
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                  {clients.length > 0 && (
+                    <>
+                      <div className="md:col-span-3 relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={clientSearch}
+                          onChange={(e) => setClientSearch(e.target.value)}
+                          placeholder="فلترة العملاء..."
+                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl pr-8 pl-2.5 py-1.5 text-white"
+                        />
                       </div>
-                    )}
-
-                    {clients.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div className="relative">
-                          <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            value={clientSearch}
-                            onChange={(e) => setClientSearch(e.target.value)}
-                            placeholder="بحث سريع عن عميل بالاسم أو الهاتف..."
-                            className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl pr-9 pl-3 py-2 text-white"
-                          />
-                        </div>
+                      <div className="md:col-span-3">
                         <select
                           value={selectedClientId}
                           onChange={(e) => {
@@ -2953,9 +3398,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               setClientEmail(c.email || '');
                             }
                           }}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white"
                         >
-                          <option value="">-- عميل جديد ({filteredClients.length}) --</option>
+                          <option value="">-- عميل مسجل ({filteredClients.length}) --</option>
                           {filteredClients.map((c) => (
                             <option key={c.id} value={c.id}>
                               {c.name} {c.phone ? `(${c.phone})` : ''}
@@ -2963,419 +3408,389 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                           ))}
                         </select>
                       </div>
+                    </>
+                  )}
+                  <div className={clients.length > 0 ? 'md:col-span-3' : 'md:col-span-4'}>
+                    <input
+                      type="text"
+                      value={clientName}
+                      onChange={(e) => setClientName(e.target.value)}
+                      placeholder="اسم العميل *"
+                      className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-bold"
+                    />
+                  </div>
+                  <div className={clients.length > 0 ? 'md:col-span-3' : 'md:col-span-4'}>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      value={clientPhone}
+                      onChange={(e) => setClientPhone(e.target.value)}
+                      placeholder="الهاتف (059...)"
+                      className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                  <input
+                    type="text"
+                    value={clientAddress}
+                    onChange={(e) => setClientAddress(e.target.value)}
+                    placeholder="الموقع / العنوان"
+                    className="min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                  />
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={clientEmail}
+                    onChange={(e) => setClientEmail(e.target.value)}
+                    placeholder="البريد الإلكتروني"
+                    className="min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono"
+                  />
+                  <div className="lg:col-span-2 relative">
+                    <input
+                      type="text"
+                      value={projectName}
+                      onChange={(e) => setProjectName(e.target.value)}
+                      placeholder={autoProjectTitleHint}
+                      className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                    />
+                    {projectName.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setProjectName('')}
+                        className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-amber-400 hover:underline"
+                      >
+                        تلقائي
+                      </button>
                     )}
+                  </div>
+                  <input
+                    type="date"
+                    value={quoteDate}
+                    onChange={(e) => setQuoteDate(e.target.value)}
+                    className="min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400 shrink-0">الصلاحية:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={validityDays}
+                      onChange={(e) => setValidityDays(Math.max(1, Number(e.target.value) || 15))}
+                      className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2 py-1.5 text-white font-mono text-center"
+                    />
+                    <span className="text-[11px] text-slate-400 shrink-0">يوم</span>
+                  </div>
+                </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-slate-300 font-bold mb-1">اسم العميل *</label>
-                        <input
-                          type="text"
-                          value={clientName}
-                          onChange={(e) => setClientName(e.target.value)}
-                          placeholder="مثال: أحمد محمود أبو عيشة"
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-300 font-bold mb-1">رقم الهاتف</label>
-                        <input
-                          type="tel"
-                          dir="ltr"
-                          value={clientPhone}
-                          onChange={(e) => setClientPhone(e.target.value)}
-                          placeholder="059xxxxxxx"
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-300 font-bold mb-1">الموقع / العنوان</label>
-                        <input
-                          type="text"
-                          value={clientAddress}
-                          onChange={(e) => setClientAddress(e.target.value)}
-                          placeholder="الخليل - ..."
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-300 font-bold mb-1">البريد الإلكتروني (اختياري)</label>
-                        <input
-                          type="email"
-                          dir="ltr"
-                          value={clientEmail}
-                          onChange={(e) => setClientEmail(e.target.value)}
-                          placeholder="client@example.com"
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-slate-300 font-bold">
-                          عنوان المشروع / النظام{' '}
-                          <span className="text-[11px] font-normal text-amber-400">
-                            (تلقائي حسب القدرة والتخزين عند تركه فارغاً)
-                          </span>
-                        </label>
-                        {projectName.trim() && (
-                          <button
-                            type="button"
-                            onClick={() => setProjectName('')}
-                            className="text-[11px] text-amber-400 hover:underline font-bold"
-                          >
-                            العودة للعنوان التلقائي
-                          </button>
-                        )}
-                      </div>
-                      <input
-                        type="text"
-                        value={projectName}
-                        onChange={(e) => setProjectName(e.target.value)}
-                        placeholder={autoProjectTitleHint}
-                        className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                      />
-                      {!projectName.trim() && (
-                        <div className="text-[11px] text-slate-400 mt-1">
-                          سيظهر في التقرير: <span className="text-slate-200 font-semibold">{autoProjectTitleHint}</span>
-                        </div>
-                      )}
-                    </div>
+                {/* Metadata + PDF Template + Price Visibility strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={quotationNumber}
+                      onChange={(e) => setQuotationNumber(e.target.value)}
+                      placeholder="رقم العرض"
+                      className="w-32 min-h-[34px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-amber-300 font-mono text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      list="quote-engineers-list"
+                      value={assignedEngineer}
+                      onChange={(e) => setAssignedEngineer(e.target.value)}
+                      placeholder="المهندس المسؤول"
+                      className="w-36 min-h-[34px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-white text-[11px]"
+                    />
+                    <datalist id="quote-engineers-list">
+                      {availableEngineers.map((eng) => (
+                        <option key={eng} value={eng} />
+                      ))}
+                    </datalist>
+                    <input
+                      type="text"
+                      value={preparedBy}
+                      onChange={(e) => setPreparedBy(e.target.value)}
+                      placeholder="إعداد"
+                      className="w-32 min-h-[34px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-200 text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={reviewedBy}
+                      onChange={(e) => setReviewedBy(e.target.value)}
+                      placeholder="اعتماد"
+                      className="w-32 min-h-[34px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-200 text-[11px]"
+                    />
                   </div>
 
-                  {/* Quote Metadata */}
-                  <div className="pt-4 border-t border-slate-800 space-y-3">
-                    <h3 className="text-sm font-black text-white">تفاصيل العرض والمسؤولون</h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-slate-400 mb-1">رقم العرض</label>
-                        <input
-                          type="text"
-                          value={quotationNumber}
-                          onChange={(e) => setQuotationNumber(e.target.value)}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">تاريخ العرض</label>
-                        <input
-                          type="date"
-                          value={quoteDate}
-                          onChange={(e) => setQuoteDate(e.target.value)}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">صلاحية العرض (يوم)</label>
-                        <input
-                          type="number"
-                          min={1}
-                          value={validityDays}
-                          onChange={(e) => setValidityDays(Math.max(1, Number(e.target.value) || 15))}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-center"
-                        />
-                        <div className="text-[10px] text-amber-300 font-mono mt-1">
-                          تاريخ الانتهاء: {getQuotationExpiryDate(quoteDate, validityDays)}
-                        </div>
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">المهندس المسؤول</label>
-                        <input
-                          type="text"
-                          list="quote-engineers-list"
-                          value={assignedEngineer}
-                          onChange={(e) => setAssignedEngineer(e.target.value)}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                        />
-                        <datalist id="quote-engineers-list">
-                          {availableEngineers.map((eng) => (
-                            <option key={eng} value={eng} />
-                          ))}
-                        </datalist>
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">إعداد التقرير</label>
-                        <input
-                          type="text"
-                          value={preparedBy}
-                          onChange={(e) => setPreparedBy(e.target.value)}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">مراجعة واعتماد</label>
-                        <input
-                          type="text"
-                          value={reviewedBy}
-                          onChange={(e) => setReviewedBy(e.target.value)}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* PDF Template & Display */}
-                  <div className="pt-4 border-t border-slate-800 space-y-3">
-                    <h3 className="text-sm font-black text-white">شكل التقرير الرسمي للعميل (PDF والطباعة)</h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex bg-slate-950 border border-slate-800 rounded-lg p-0.5 gap-0.5">
                       {[
-                        { key: 'compact' as const, title: 'مختصر', desc: 'صفحة واحدة سريعة ومباشرة' },
-                        { key: 'professional' as const, title: 'احترافي', desc: 'تقرير رسمي متكامل المواصفات' },
-                        { key: 'executive' as const, title: 'تنفيذي', desc: 'يتضمن رسوم الإنتاج والعائد ROI' },
-                      ].map((tpl) => {
-                        const active = templateType === tpl.key;
-                        return (
-                          <button
-                            key={tpl.key}
-                            type="button"
-                            onClick={() => setTemplateType(tpl.key)}
-                            className={`p-3 rounded-xl border text-right transition ${
-                              active
-                                ? 'bg-amber-500/15 border-amber-500 text-amber-300'
-                                : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                            }`}
-                          >
-                            <div className="font-black text-xs">{tpl.title}</div>
-                            <div className="text-[11px] opacity-75 mt-0.5">{tpl.desc}</div>
-                          </button>
-                        );
-                      })}
+                        { key: 'compact' as const, title: 'مختصر' },
+                        { key: 'professional' as const, title: 'احترافي' },
+                        { key: 'executive' as const, title: 'تنفيذي' },
+                      ].map((tpl) => (
+                        <button
+                          key={tpl.key}
+                          type="button"
+                          onClick={() => setTemplateType(tpl.key)}
+                          className={`px-2.5 py-1 rounded text-[11px] font-bold transition ${
+                            templateType === tpl.key
+                              ? 'bg-amber-500 text-slate-950'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {tpl.title}
+                        </button>
+                      ))}
                     </div>
 
                     {!isComparisonOffer && (
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl p-3">
-                        <div>
-                          <div className="font-bold text-white">طريقة عرض الأسعار للعميل في ملف PDF</div>
-                          <div className="text-[11px] text-slate-400">
-                            اختر إخفاء أسعار البنود لإظهار الإجمالي النهائي فقط، أو إظهار سعر كل بند.
-                          </div>
-                        </div>
-                        <div className="inline-flex bg-slate-900 border border-slate-700 rounded-xl p-1 gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setShowItemPrices(false)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
-                              !showItemPrices
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            السعر النهائي فقط
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowItemPrices(true)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
-                              showItemPrices
-                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                                : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            تفصيل سعر كل بند
-                          </button>
-                        </div>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowItemPrices((p) => !p)}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${
+                          showItemPrices
+                            ? 'bg-amber-500/20 border-amber-500/45 text-amber-300'
+                            : 'bg-slate-950 border-slate-700 text-emerald-300'
+                        }`}
+                      >
+                        {showItemPrices ? 'PDF: تفصيل أسعار البنود' : 'PDF: السعر النهائي فقط'}
+                      </button>
                     )}
                   </div>
+                </div>
+              </div>
+            )}
+          </div>
 
-                  <div className="flex justify-end pt-2">
+          {/* MAIN STUDIO WORKSPACE GRID */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            {/* LEFT/SIDE CATALOG & TEMPLATES PANEL (Desktop xl:col-span-4, hidden in Comparison unless mobile drawer) */}
+            {!isComparisonOffer && (
+              <aside className="hidden xl:flex xl:col-span-4 flex-col bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden xl:sticky xl:top-20">
+                <div className="p-3 border-b border-slate-800 bg-slate-950/70 space-y-2.5">
+                  <div className="grid grid-cols-2 bg-slate-900 border border-slate-800 rounded-xl p-1 gap-1 text-xs">
                     <button
                       type="button"
-                      onClick={() => setBuilderStep('components')}
-                      className="min-h-[40px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black whitespace-nowrap"
+                      onClick={() => setCatalogSideTab('catalog')}
+                      className={`py-1.5 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
+                        catalogSideTab === 'catalog'
+                          ? 'bg-amber-500 text-slate-950 font-black'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
                     >
-                      التالي: {isComparisonOffer ? 'أنظمة المقارنة' : 'النظام والمكونات'}
+                      <Package className="w-3.5 h-3.5" />
+                      <span>الكتالوج ({products.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogSideTab('templates')}
+                      className={`py-1.5 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
+                        catalogSideTab === 'templates'
+                          ? 'bg-amber-500 text-slate-950 font-black'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>القوالب والباقات</span>
                     </button>
                   </div>
-                </div>
-              )}
 
-              {/* TAB 2A: SINGLE SYSTEM COMPONENTS */}
-              {builderStep === 'components' && !isComparisonOffer && (
-                <div className="p-5 space-y-5 text-xs">
-                  {/* 1-Click Ready Capacity Presets Bar */}
-                  <div className="bg-slate-950/75 border border-slate-800 rounded-2xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-black text-white flex items-center gap-1.5">
-                          <Zap className="w-4 h-4 text-amber-400" />
-                          <span>تعبئة سريعة حسب قدرة النظام (6kW — 60kW)</span>
-                        </h3>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          اختر أي قدرة لتحميل مكوناتها وأسعار الحديد والقواطع فوراً، ثم عدّل أي كمية أو سعر بحرية.
-                        </p>
+                  {catalogSideTab === 'catalog' && groups.length > 0 && (
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span className="text-slate-400 shrink-0">إضافة إلى:</span>
+                      <select
+                        value={catalogTargetGroupId}
+                        onChange={(e) => setCatalogTargetGroupId(e.target.value)}
+                        className="flex-1 min-h-[32px] bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-amber-300 font-bold"
+                      >
+                        <option value="">البنود العامة (بدون مجموعة)</option>
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3">
+                  {catalogSideTab === 'catalog' ? (
+                    <ProductCardPicker
+                      products={products}
+                      reservedByProductId={reservedByProductId}
+                      selectedQtyByProductId={selectedQtyByProductId}
+                      formatMoney={formatMoney}
+                      showCostPrice={canViewFinancials}
+                      enforceStockLimit={true}
+                      maxCardsHeightClass="max-h-[560px]"
+                      onAddProduct={handleAddProductFromPicker}
+                      onAdjustProductQty={handleAdjustProductQty}
+                    />
+                  ) : (
+                    <div className="space-y-4 max-h-[600px] overflow-y-auto pr-0.5">
+                      <QuotationTemplatesDrawer
+                        currentItems={items}
+                        currentGroups={groups}
+                        currentExtraCharges={extraCharges}
+                        currentTaxMode={taxMode}
+                        currentDiscount={discountIls}
+                        currentPaymentTerms={paymentTerms}
+                        currentDeliveryTerms={deliveryTerms}
+                        currentWarrantyTerms={warrantyTerms}
+                        currentNotes={notes}
+                        vatRate={vatRate}
+                        formatMoney={formatMoney}
+                        onApplyTemplate={handleApplyTemplateBundle}
+                        onNotify={showToast}
+                      />
+
+                      <div className="border-t border-slate-800 pt-3 space-y-2 text-xs">
+                        <div className="font-black text-amber-300 flex items-center gap-1.5">
+                          <Zap className="w-3.5 h-3.5" />
+                          <span>باقات القدرة الجاهزة (6kW — 60kW)</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {READY_CAPACITY_PRESETS.map((preset) => (
+                            <button
+                              key={preset.kw}
+                              type="button"
+                              onClick={() => handleApplyReadyPresetInBuilder(preset)}
+                              className={`p-2 rounded-xl border text-right transition ${
+                                systemSpec?.readySystemName === preset.label
+                                  ? 'bg-amber-500/15 border-amber-500 text-amber-300'
+                                  : 'bg-slate-950 border-slate-800 text-slate-200 hover:border-slate-600'
+                              }`}
+                            >
+                              <div className="font-mono font-black text-xs tabular-nums">
+                                {preset.kw}kW
+                              </div>
+                              <div className="text-[11px] font-mono text-emerald-400 font-bold tabular-nums">
+                                {formatMoney(preset.total)}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {preset.panels} لوح · {preset.phase === '3-Phase' ? '3 فاز' : '1 فاز'}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
                       </div>
+
                       {solarSystems.length > 0 && (
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            value={selectedSystemId}
-                            onChange={(e) => setSelectedSystemId(e.target.value)}
-                            className="min-h-[36px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-[11px] text-white"
-                          >
-                            <option value="">-- أو استورد باقة من الكتالوج --</option>
-                            {solarSystems.map((sys) => (
-                              <option key={sys.id} value={sys.id}>
-                                {sys.name} ({sys.capacityKW} kW — {formatMoney(sys.price)})
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={!selectedSystemId}
-                            onClick={handleImportSolarSystem}
-                            className="min-h-[36px] px-3 py-1 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black whitespace-nowrap"
-                          >
-                            إدراج
-                          </button>
+                        <div className="border-t border-slate-800 pt-3 space-y-2 text-xs">
+                          <div className="font-bold text-slate-300">منظومات الكتالوج</div>
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={selectedSystemId}
+                              onChange={(e) => setSelectedSystemId(e.target.value)}
+                              className="flex-1 min-h-[34px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white"
+                            >
+                              <option value="">-- اختر منظومة --</option>
+                              {solarSystems.map((sys) => (
+                                <option key={sys.id} value={sys.id}>
+                                  {sys.name} ({sys.capacityKW} kW — {formatMoney(sys.price)})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={!selectedSystemId}
+                              onClick={handleImportSolarSystem}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-black whitespace-nowrap"
+                            >
+                              إدراج
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                      {READY_CAPACITY_PRESETS.map((preset) => {
-                        const active = systemSpec?.readySystemName === preset.label;
-                        return (
-                          <button
-                            key={preset.kw}
-                            type="button"
-                            onClick={() => handleApplyReadyPresetInBuilder(preset)}
-                            className={`p-2.5 rounded-xl border text-center transition ${
-                              active
-                                ? 'bg-amber-500/15 border-amber-500 text-amber-300'
-                                : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-600'
-                            }`}
-                          >
-                            <div className="font-mono font-black text-sm tabular-nums">{preset.kw}kW</div>
-                            <div className="text-[11px] font-mono text-emerald-400 font-bold tabular-nums mt-0.5">
-                              {formatMoney(preset.total)}
-                            </div>
-                            <div className="text-[10px] text-slate-400 mt-0.5">
-                              {preset.panels} لوح · {preset.phase === '3-Phase' ? '3 فاز' : '1 فاز'}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Add from Inventory Cards or Custom Item Action Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCatalogPickerOpen((p) => !p)}
-                        className={`min-h-[40px] px-4 py-2 rounded-xl border font-black flex items-center gap-1.5 transition whitespace-nowrap ${
-                          catalogPickerOpen
-                            ? 'bg-amber-500 text-slate-950 border-amber-400'
-                            : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-slate-700'
-                        }`}
-                      >
-                        <Package className="w-4 h-4" />
-                        <span>
-                          {catalogPickerOpen
-                            ? 'إخفاء كتالوج المستودع'
-                            : `إضافة من المستودع (${products.length})`}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setCustomFormOpen((p) => !p)}
-                        className={`min-h-[40px] px-4 py-2 rounded-xl border font-bold flex items-center gap-1.5 transition whitespace-nowrap ${
-                          customFormOpen
-                            ? 'bg-sky-500/20 text-sky-200 border-sky-500/50'
-                            : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
-                        }`}
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>إضافة بند مخصص</span>
-                      </button>
-                    </div>
-
-                    <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                      وضع التسعير الحالي:{' '}
-                      <strong className="text-amber-300 font-sans">
-                        {pricingMode === 'cost_plus' ? 'التكلفة + الربح' : 'أسعار البيع + التكاليف'}
-                      </strong>
-                    </div>
-                  </div>
-
-                  {/* Expandable Spacious Product Catalog Picker */}
-                  {catalogPickerOpen && (
-                    <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="font-black text-amber-400 text-xs">
-                          منتجات المستودع (اضغط إضافة أو اسحب المنتج إلى قائمة البنود بالأسفل)
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setCatalogPickerOpen(false)}
-                          className="text-slate-400 hover:text-white"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                      <ProductCardPicker
-                        products={products}
-                        reservedByProductId={reservedByProductId}
-                        selectedQtyByProductId={selectedQtyByProductId}
-                        formatMoney={formatMoney}
-                        showCostPrice={true}
-                        enforceStockLimit={true}
-                        maxCardsHeightClass="max-h-[360px]"
-                        onAddProduct={handleAddProductFromPicker}
-                      />
-                    </div>
                   )}
+                </div>
+              </aside>
+            )}
 
-                  {/* Inline Add Custom Item Form */}
+            {/* CENTER ITEMS / COMPARISON + ACCORDION SETTINGS */}
+            <div
+              className={`space-y-4 ${
+                isComparisonOffer
+                  ? livePreviewOpen
+                    ? 'xl:col-span-7'
+                    : 'xl:col-span-8'
+                  : livePreviewOpen
+                    ? 'xl:col-span-4'
+                    : 'xl:col-span-5'
+              }`}
+            >
+              {/* Single System Items & Groups Workspace */}
+              {!isComparisonOffer ? (
+                <div className="space-y-3">
+                  {/* Inline Custom Item Form */}
                   {customFormOpen && (
                     <form
                       onSubmit={handleAddCustomItem}
-                      className="bg-slate-950 border border-sky-500/35 rounded-2xl p-4 space-y-3"
+                      className="bg-slate-900 border border-sky-500/40 rounded-2xl p-4 space-y-3 text-xs"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-black text-sky-300">إضافة بند مخصص جديد</span>
+                        <span className="font-black text-sky-300">إضافة بند أو خدمة مخصصة</span>
                         <button
                           type="button"
-                          onClick={() => setCustomFormOpen(false)}
+                          onClick={() => {
+                            setCustomFormOpen(false);
+                            setCustomTargetGroupId('');
+                          }}
                           className="text-slate-400 hover:text-white"
                         >
                           <X className="w-4 h-4" />
                         </button>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <input
                           type="text"
                           value={customName}
                           onChange={(e) => setCustomName(e.target.value)}
                           placeholder="اسم البند *"
                           required
-                          className="min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                          className="min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
                         />
                         <input
                           type="text"
                           value={customUnit}
                           onChange={(e) => setCustomUnit(e.target.value)}
                           placeholder="الوحدة (قطعة / خدمة / متر)"
-                          className="min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-200"
+                          className="min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-200"
                         />
                         <input
                           type="text"
                           value={customWarranty}
                           onChange={(e) => setCustomWarranty(e.target.value)}
-                          placeholder="الكفالة (مثال: 5 سنوات)"
-                          className="min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-emerald-300"
+                          placeholder="الكفالة"
+                          className="min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-emerald-300"
                         />
                         <input
                           type="text"
                           value={customDescription}
                           onChange={(e) => setCustomDescription(e.target.value)}
-                          placeholder="الوصف الفني (يظهر في PDF)"
-                          className="sm:col-span-3 min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                          placeholder="الوصف الفني (يظهر في التقرير)"
+                          className="sm:col-span-2 min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
                         />
+                        {groups.length > 0 && (
+                          <select
+                            value={customTargetGroupId}
+                            onChange={(e) => setCustomTargetGroupId(e.target.value)}
+                            className="min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-amber-300"
+                          >
+                            <option value="">البنود العامة</option>
+                            {groups.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-end">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
                         <div>
                           <label className="block text-[10px] text-slate-400 mb-1">الكمية</label>
                           <input
@@ -3383,22 +3798,24 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                             min={1}
                             value={customQty}
                             onChange={(e) => setCustomQty(Math.max(1, Number(e.target.value) || 1))}
-                            className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white text-center font-mono"
+                            className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white text-center font-mono"
                           />
                         </div>
-                        <div>
-                          <label className="block text-[10px] text-slate-400 mb-1">
-                            تكلفة الوحدة ({currencySymbol})
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="any"
-                            value={customCostDisplay}
-                            onChange={(e) => setCustomCostDisplay(Math.max(0, Number(e.target.value) || 0))}
-                            className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-center font-mono"
-                          />
-                        </div>
+                        {canViewFinancials && (
+                          <div>
+                            <label className="block text-[10px] text-slate-400 mb-1">
+                              التكلفة ({currencySymbol})
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={customCostDisplay}
+                              onChange={(e) => setCustomCostDisplay(Math.max(0, Number(e.target.value) || 0))}
+                              className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-center font-mono"
+                            />
+                          </div>
+                        )}
                         <div>
                           <label className="block text-[10px] text-amber-400 mb-1 font-bold">
                             سعر البيع ({currencySymbol})
@@ -3409,7 +3826,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                             step="any"
                             value={customPriceDisplay}
                             onChange={(e) => setCustomPriceDisplay(Math.max(0, Number(e.target.value) || 0))}
-                            className="w-full min-h-[38px] bg-slate-900 border border-amber-500/40 rounded-xl px-2.5 py-1.5 text-amber-300 text-center font-mono font-bold"
+                            className="w-full min-h-[38px] bg-slate-950 border border-amber-500/40 rounded-xl px-2.5 py-1.5 text-amber-300 text-center font-mono font-bold"
                           />
                         </div>
                         <button
@@ -3422,363 +3839,69 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                     </form>
                   )}
 
-                  {/* Selected Equipment Items Zone */}
-                  <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      if (!isDragOverItemsZone) setIsDragOverItemsZone(true);
-                    }}
-                    onDragLeave={() => {
-                      if (isDragOverItemsZone) setIsDragOverItemsZone(false);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDragOverItemsZone(false);
-                      const prodId =
-                        e.dataTransfer.getData('application/x-rawafid-product') ||
-                        e.dataTransfer.getData('text/plain');
-                      const droppedProd = products.find((p) => p.id === prodId);
-                      if (droppedProd) {
-                        handleAddProductFromPicker(droppedProd, 1);
-                      }
-                    }}
-                    className={`rounded-2xl border p-4 space-y-3 transition ${
-                      isDragOverItemsZone
-                        ? 'border-amber-400 bg-amber-500/10 ring-2 ring-amber-400/40'
-                        : 'border-slate-800 bg-slate-950/50'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-black text-white text-sm flex items-center gap-1.5">
-                        <GripVertical className="w-4 h-4 text-amber-400" />
-                        <span>مكونات النظام المختارة ({items.length})</span>
-                      </span>
-                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                        تكلفة المواد: <strong className="text-slate-200">{formatMoney(builderMaterialPurchaseCost)}</strong>
-                        {' · '}
-                        سعر بيع البنود: <strong className="text-amber-300">{formatMoney(builderItemsSellTotal)}</strong>
-                      </span>
+                  {/* Quick Ready Presets Bar when empty */}
+                  {items.length === 0 && (
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2 text-xs">
+                      <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                        <Zap className="w-4 h-4" />
+                        <span>ابدأ سريعاً بباقة جاهزة (6kW — 60kW) أو أضف من الكتالوج:</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {READY_CAPACITY_PRESETS.slice(0, 6).map((preset) => (
+                          <button
+                            key={`empty-${preset.kw}`}
+                            type="button"
+                            onClick={() => handleApplyReadyPresetInBuilder(preset)}
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-amber-500/50 text-slate-200 font-mono text-[11px] font-bold transition"
+                          >
+                            {preset.kw}kW · {formatMoney(preset.total)}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+                  )}
 
-                    {items.length === 0 ? (
-                      <div className="py-10 px-4 text-center rounded-xl border border-dashed border-slate-700 space-y-2">
-                        <p className="text-slate-300 font-bold">لم يتم اختيار مكونات بعد</p>
-                        <p className="text-[11px] text-slate-400">
-                          اختر إحدى الباقات الجاهزة بالأعلى (6kW–60kW) أو أضف منتجات من المستودع.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {items.map((item, idx) => {
-                          const linkedProd = products.find((p) => p.id === item.productId);
-                          const avail = linkedProd
-                            ? getProductAvailability(linkedProd, reservedByProductId)
-                            : null;
-                          const unitCostIls =
-                            typeof item.costPriceSnapshot === 'number' && item.costPriceSnapshot >= 0
-                              ? item.costPriceSnapshot
-                              : linkedProd
-                                ? Number(linkedProd.costPrice || linkedProd.supplierPrice || 0)
-                                : Math.round((Number(item.price) || 0) * 0.78);
-                          const lineFin = computeItemLineFinancials(item);
-                          const effectiveUnitPrice =
-                            lineFin.qty > 0 ? lineFin.netTotal / lineFin.qty : lineFin.unitPrice;
-                          const lineDisplayTotal =
-                            pricingMode === 'cost_plus'
-                              ? item.qty * unitCostIls
-                              : lineFin.netTotal;
-                          const belowMinPrice =
-                            linkedProd?.minSellingPrice &&
-                            linkedProd.minSellingPrice > 0 &&
-                            effectiveUnitPrice < linkedProd.minSellingPrice;
-
-                          return (
-                            <div
-                              key={`${item.productId}-${idx}`}
-                              className="rounded-xl border border-slate-800 hover:border-slate-700 bg-slate-900 p-3.5 space-y-2.5 transition"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 text-[11px]">
-                                  <span className="w-6 h-6 rounded-lg bg-slate-950 border border-slate-800 text-amber-400 font-mono font-black flex items-center justify-center">
-                                    {idx + 1}
-                                  </span>
-                                  {avail ? (
-                                    <span
-                                      className={`font-bold ${
-                                        avail.availableQty <= 0
-                                          ? 'text-rose-400'
-                                          : avail.availableQty <= 20
-                                            ? 'text-amber-300'
-                                            : 'text-emerald-400'
-                                      }`}
-                                    >
-                                      {avail.availableQty <= 0
-                                        ? 'نفذ بالمستودع'
-                                        : `متاح بالمستودع: ${avail.availableQty}`}
-                                    </span>
-                                  ) : (
-                                    <span className="text-slate-400">بند نظام</span>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={idx === 0}
-                                    onClick={() => handleMoveItem(idx, -1)}
-                                    className="p-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 disabled:opacity-35 text-slate-300"
-                                    title="نقل للأعلى"
-                                  >
-                                    <ArrowUp className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={idx === items.length - 1}
-                                    onClick={() => handleMoveItem(idx, 1)}
-                                    className="p-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 disabled:opacity-35 text-slate-300"
-                                    title="نقل للأسفل"
-                                  >
-                                    <ArrowDown className="w-3.5 h-3.5" />
-                                  </button>
-                                  {products.length > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setSwapItemIndex(swapItemIndex === idx ? null : idx)}
-                                      className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-sky-300 text-[11px] font-bold flex items-center gap-1"
-                                    >
-                                      <RefreshCw className="w-3 h-3" />
-                                      <span>تبديل</span>
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => setPendingDeleteItemIndex(idx)}
-                                    className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400"
-                                    title="حذف البند"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-
-                              {swapItemIndex === idx && (
-                                <div className="bg-slate-950 border border-sky-500/40 rounded-lg p-2 flex items-center gap-2">
-                                  <select
-                                    defaultValue=""
-                                    onChange={(e) => {
-                                      if (e.target.value) handleSwapItemProduct(idx, e.target.value);
-                                    }}
-                                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white"
-                                  >
-                                    <option value="">-- اختر منتجاً بديلاً من المستودع --</option>
-                                    {products.map((p) => {
-                                      const pAvail = getProductAvailability(p, reservedByProductId);
-                                      return (
-                                        <option key={p.id} value={p.id} disabled={pAvail.availableQty <= 0}>
-                                          {p.name} ({formatMoney(p.sellingPrice)}) — متاح: {pAvail.availableQty}
-                                        </option>
-                                      );
-                                    })}
-                                  </select>
-                                  <button
-                                    type="button"
-                                    onClick={() => setSwapItemIndex(null)}
-                                    className="px-2 py-1 text-[11px] text-slate-400 hover:text-white"
-                                  >
-                                    إلغاء
-                                  </button>
-                                </div>
-                              )}
-
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <input
-                                  type="text"
-                                  value={item.name}
-                                  onChange={(e) => handleUpdateItem(idx, { name: e.target.value })}
-                                  placeholder="اسم البند"
-                                  className="w-full min-h-[36px] bg-slate-950 border border-slate-800 focus:border-amber-500 rounded-lg px-2.5 py-1.5 text-white font-bold"
-                                />
-                                <input
-                                  type="text"
-                                  list="quick-warranty-suggestions"
-                                  value={item.warranty || ''}
-                                  onChange={(e) => handleUpdateItem(idx, { warranty: e.target.value })}
-                                  placeholder="الكفالة"
-                                  className="w-full min-h-[36px] bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-lg px-2.5 py-1.5 text-emerald-400 font-medium"
-                                />
-                              </div>
-
-                              <input
-                                type="text"
-                                value={item.description || ''}
-                                onChange={(e) => handleUpdateItem(idx, { description: e.target.value })}
-                                placeholder="الوصف الفني (يظهر أسفل اسم البند في التقرير)"
-                                className="w-full min-h-[32px] bg-slate-950/60 border border-slate-800 focus:border-sky-500 rounded-lg px-2.5 py-1 text-[11px] text-slate-300"
-                              />
-
-                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-center pt-2 border-t border-slate-800/80">
-                                {/* Qty Stepper */}
-                                <div>
-                                  <span className="block text-[10px] text-slate-400 mb-1">
-                                    الكمية ({item.unit || 'قطعة'})
-                                  </span>
-                                  <div className="inline-flex w-full items-center bg-slate-950 border border-slate-700 rounded-lg overflow-hidden">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleUpdateItem(idx, { qty: Math.max(1, item.qty - 1) })
-                                      }
-                                      className="px-2 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
-                                      aria-label="إنقاص الكمية"
-                                    >
-                                      <Minus className="w-3 h-3" />
-                                    </button>
-                                    <input
-                                      type="number"
-                                      min={1}
-                                      value={item.qty}
-                                      onChange={(e) =>
-                                        handleUpdateItem(idx, {
-                                          qty: Math.max(1, Number(e.target.value) || 1),
-                                        })
-                                      }
-                                      className="w-full bg-transparent text-white text-center font-mono font-bold text-xs py-1 focus:outline-none tabular-nums"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => handleUpdateItem(idx, { qty: item.qty + 1 })}
-                                      className="px-2 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
-                                      aria-label="زيادة الكمية"
-                                    >
-                                      <Plus className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Unit Cost */}
-                                <div>
-                                  <label className="block text-[10px] text-slate-400 mb-1">
-                                    التكلفة ({currencySymbol})
-                                    {pricingMode === 'cost_plus' ? ' ★' : ''}
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step="any"
-                                    value={Number(convertFromIls(unitCostIls).toFixed(2))}
-                                    onChange={(e) =>
-                                      handleUpdateItem(idx, {
-                                        costPriceSnapshot: convertToIls(
-                                          Math.max(0, Number(e.target.value) || 0)
-                                        ),
-                                      })
-                                    }
-                                    className={`w-full min-h-[34px] bg-slate-950 rounded-lg px-2 py-1 text-center font-mono tabular-nums border ${
-                                      pricingMode === 'cost_plus'
-                                        ? 'border-sky-500/60 text-sky-200 font-bold'
-                                        : 'border-slate-700 text-slate-300'
-                                    }`}
-                                  />
-                                </div>
-
-                                {/* Unit Sell Price */}
-                                <div>
-                                  <label className="block text-[10px] text-slate-400 mb-1">
-                                    سعر البيع ({currencySymbol})
-                                    {pricingMode === 'sell_prices' ? ' ★' : ''}
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step="any"
-                                    value={Number(convertFromIls(item.price).toFixed(2))}
-                                    onChange={(e) => {
-                                      const nextSell = convertToIls(
-                                        Math.max(0, Number(e.target.value) || 0)
-                                      );
-                                      if (pricingMode === 'cost_plus') {
-                                        setPricingMode('sell_prices');
-                                        showToast('تم التحويل إلى «أسعار بيع البنود» لينعكس تعديل سعر البيع فوراً على السعر النهائي.');
-                                      }
-                                      handleUpdateItem(idx, { price: nextSell });
-                                    }}
-                                    className={`w-full min-h-[34px] bg-slate-950 rounded-lg px-2 py-1 text-center font-mono tabular-nums border ${
-                                      belowMinPrice
-                                        ? 'border-rose-500 text-rose-300 font-bold'
-                                        : pricingMode === 'sell_prices'
-                                          ? 'border-amber-500/60 text-amber-300 font-bold'
-                                          : 'border-slate-700 text-slate-300'
-                                    }`}
-                                  />
-                                </div>
-
-                                {/* Per-Item Discount % & Unit */}
-                                <div>
-                                  <label className="block text-[10px] text-rose-300 mb-1">خصم البند (%)</label>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    max={100}
-                                    step="0.5"
-                                    value={item.discountPercent || 0}
-                                    onChange={(e) =>
-                                      handleUpdateItem(idx, {
-                                        discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                                      })
-                                    }
-                                    className="w-full min-h-[34px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-center font-mono text-rose-300 tabular-nums"
-                                  />
-                                </div>
-
-                                {/* Line Subtotal */}
-                                <div className="text-left">
-                                  <span className="block text-[10px] text-slate-400">
-                                    {pricingMode === 'cost_plus' ? 'إجمالي التكلفة' : 'صافي البيع'}
-                                  </span>
-                                  <div className="font-black font-mono text-amber-400 text-sm tabular-nums mt-0.5">
-                                    {formatMoney(lineDisplayTotal)}
-                                  </div>
-                                  {belowMinPrice && linkedProd?.minSellingPrice && (
-                                    <div className="text-[10px] text-rose-400 font-bold mt-0.5">
-                                      أقل من الحد الأدنى ({formatMoney(linkedProd.minSellingPrice)})
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                        <datalist id="quick-warranty-suggestions">
-                          {QUICK_WARRANTY_OPTIONS.map((w) => (
-                            <option key={w} value={w} />
-                          ))}
-                        </datalist>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setBuilderStep('customer')}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold whitespace-nowrap"
-                    >
-                      السابق: العميل
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBuilderStep('pricing')}
-                      className="min-h-[40px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black whitespace-nowrap"
-                    >
-                      التالي: التسعير والربحية المباشر
-                    </button>
-                  </div>
+                  <QuotationItemsWorkspace
+                    items={items}
+                    groups={groups}
+                    products={products}
+                    reservedByProductId={reservedByProductId}
+                    pricingMode={pricingMode}
+                    currencySymbol={currencySymbol}
+                    canViewFinancials={canViewFinancials}
+                    convertFromIls={convertFromIls}
+                    convertToIls={convertToIls}
+                    formatMoney={formatMoney}
+                    onAddGroup={handleAddGroup}
+                    onUpdateGroup={handleUpdateGroup}
+                    onDeleteGroup={handleDeleteGroup}
+                    onDuplicateGroup={handleDuplicateGroup}
+                    onMoveGroup={handleMoveGroup}
+                    onUpdateItem={handleUpdateItem}
+                    onDuplicateItem={handleDuplicateItem}
+                    onRemoveItemRequest={(idx) => setPendingDeleteItemIndex(idx)}
+                    onMoveItem={handleMoveItem}
+                    onReorderItemTo={handleReorderItemTo}
+                    onSwapItemProduct={handleSwapItemProduct}
+                    onAddQuickCustomItem={(grpId) => {
+                      setCustomTargetGroupId(grpId || '');
+                      setCustomFormOpen(true);
+                    }}
+                    onDropProductFromCatalog={handleDropProductFromCatalog}
+                    onSwitchToSellPricesMode={() => {
+                      setPricingMode('sell_prices');
+                      showToast('تم التحويل إلى وضع تسعير أسعار بيع البنود.');
+                    }}
+                    onOpenCatalogForGroup={(grpId) => {
+                      setCatalogTargetGroupId(grpId || '');
+                      setCatalogSideTab('catalog');
+                      setMobileCatalogOpen(true);
+                    }}
+                  />
                 </div>
-              )}
-
-              {/* TAB 2B: MULTI-SYSTEM COMPARISON BUILDER */}
-              {builderStep === 'components' && isComparisonOffer && (
-                <div className="p-5 space-y-4 text-xs">
+              ) : (
+                /* MULTI-SYSTEM COMPARISON BUILDER */
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
                     <div>
                       <h3 className="text-sm font-black text-amber-300 flex items-center gap-1.5">
@@ -3786,54 +3909,24 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                         <span>جدول مقارنة الأنظمة للعميل ({comparisonOffers.length} خيارات)</span>
                       </h3>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        تُحسب الإنتاجية تلقائياً على قدرة الألواح الشمسية (عدد الألواح × قدرة اللوح) وليس قدرة الانفيرتر.
+                        تُحسب الإنتاجية تلقائياً على قدرة الألواح الشمسية (عدد الألواح × قدرة اللوح).
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1">
-                        <span className="text-[10px] text-slate-400 whitespace-nowrap">سعر الكيلو (₪/kWh):</span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min={0.1}
-                          dir="ltr"
-                          value={kwhTariffIls}
-                          onChange={(e) => {
-                            const nextTariff = Math.max(0.1, Number(e.target.value) || DEFAULT_KWH_TARIFF_ILS);
-                            setKwhTariffIls(nextTariff);
-                            setComparisonOffers((prev) =>
-                              prev.map((o) => {
-                                const mKwh = estimateMonthlyKwhFromPanels(
-                                  o.panelCount,
-                                  o.panelPowerW,
-                                  o.capacityKw
-                                );
-                                return {
-                                  ...o,
-                                  capacityKw: computeSolarArrayKwp(o.panelCount, o.panelPowerW, o.capacityKw),
-                                  expectedMonthlyKwh: mKwh,
-                                  expectedMonthlySavingsIls: Math.round(mKwh * nextTariff),
-                                };
-                              })
-                            );
-                          }}
-                          className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-0.5 text-amber-300 font-mono font-bold text-center"
-                        />
-                      </div>
                       {items.length > 0 && (
                         <button
                           type="button"
                           onClick={handleAddCurrentBuilderSystemAsOffer}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 font-bold flex items-center gap-1 whitespace-nowrap"
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 font-bold flex items-center gap-1 whitespace-nowrap"
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          <span>استيراد النظام الحالي ({formatMoney(activeBuilderFinancials.finalTotal)})</span>
+                          <span>استيراد النظام الحالي</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={handleAddBlankComparisonOffer}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1 whitespace-nowrap"
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1 whitespace-nowrap"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>خيار مخصص</span>
@@ -3841,7 +3934,6 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Quick 1-click presets for comparison */}
                   <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
                     <div className="text-[11px] font-bold text-slate-300">
                       إضافة فورية للمقارنة من الباقات الجاهزة:
@@ -3887,14 +3979,14 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
 
                   {comparisonOffers.length === 0 ? (
                     <div className="py-10 px-4 text-center rounded-xl border border-dashed border-slate-700 text-slate-400">
-                      لا توجد خيارات مقارنة بعد. اضغط على أي باقة بالأعلى أو «خيار مخصص» لإضافة الخيارين الأول والثاني.
+                      لا توجد خيارات مقارنة بعد. اضغط على أي باقة بالأعلى أو «خيار مخصص».
                     </div>
                   ) : (
                     <div className="space-y-3">
                       {comparisonOffers.map((offer, idx) => (
                         <div
                           key={offer.id}
-                          className={`rounded-2xl border p-4 space-y-3 ${
+                          className={`rounded-2xl border p-3.5 space-y-3 ${
                             offer.isRecommended
                               ? 'bg-amber-500/10 border-amber-500/50'
                               : 'bg-slate-950/75 border-slate-800'
@@ -3917,17 +4009,16 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 onChange={(e) =>
                                   handleUpdateBuilderComparisonOffer(idx, { title: e.target.value })
                                 }
-                                className="min-w-[200px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-bold"
+                                className="min-w-[180px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-bold"
                                 placeholder="عنوان النظام"
                               />
                             </div>
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1">
                               <button
                                 type="button"
                                 disabled={idx === 0}
                                 onClick={() => handleMoveComparisonOffer(idx, -1)}
                                 className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 disabled:opacity-35 text-slate-300"
-                                title="تحريك للأعلى"
                               >
                                 <ArrowUp className="w-3.5 h-3.5" />
                               </button>
@@ -3936,15 +4027,13 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 disabled={idx === comparisonOffers.length - 1}
                                 onClick={() => handleMoveComparisonOffer(idx, 1)}
                                 className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 disabled:opacity-35 text-slate-300"
-                                title="تحريك للأسفل"
                               >
                                 <ArrowDown className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleCloneComparisonOffer(idx)}
-                                className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-teal-300 hover:bg-slate-800"
-                                title="تكرار هذا الخيار"
+                                className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-teal-300"
                               >
                                 <Copy className="w-3.5 h-3.5" />
                               </button>
@@ -3956,7 +4045,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap ${
                                   offer.isRecommended
                                     ? 'bg-amber-500 text-slate-950 border-amber-400'
-                                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-amber-300'
+                                    : 'bg-slate-900 text-slate-300 border-slate-700'
                                 }`}
                               >
                                 <Star className="w-3 h-3" />
@@ -3967,17 +4056,16 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 onClick={() =>
                                   setComparisonOffers((prev) => prev.filter((_, i) => i !== idx))
                                 }
-                                className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25"
-                                title="حذف الخيار"
+                                className="p-1.5 rounded-lg bg-rose-500/15 text-rose-400"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px]">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                             <div>
-                              <label className="block text-[10px] text-slate-400 mb-1">نوع النظام</label>
+                              <label className="block text-[10px] text-slate-400 mb-1">النوع</label>
                               <select
                                 value={offer.systemType}
                                 onChange={(e) =>
@@ -3987,9 +4075,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 }
                                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"
                               >
-                                <option value="Hybrid">هجين (Hybrid)</option>
-                                <option value="On-Grid">أون-جريد (On-Grid)</option>
-                                <option value="Off-Grid">أوف-جريد (Off-Grid)</option>
+                                <option value="Hybrid">Hybrid</option>
+                                <option value="On-Grid">On-Grid</option>
+                                <option value="Off-Grid">Off-Grid</option>
                               </select>
                             </div>
                             <div>
@@ -4008,7 +4096,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               </select>
                             </div>
                             <div>
-                              <label className="block text-[10px] text-slate-400 mb-1">عدد الألواح</label>
+                              <label className="block text-[10px] text-slate-400 mb-1">الألواح</label>
                               <input
                                 type="number"
                                 min={0}
@@ -4036,37 +4124,6 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               />
                             </div>
                             <div>
-                              <label className="block text-[10px] text-slate-400 mb-1">
-                                {offer.panelCount > 0 ? 'قدرة الألواح (kWp — تلقائي)' : 'القدرة (kWp)'}
-                              </label>
-                              <input
-                                type="number"
-                                step="0.1"
-                                readOnly={offer.panelCount > 0}
-                                value={computeSolarArrayKwp(
-                                  offer.panelCount,
-                                  offer.panelPowerW,
-                                  offer.capacityKw
-                                )}
-                                onChange={(e) => {
-                                  if (offer.panelCount > 0) return;
-                                  handleUpdateBuilderComparisonOffer(idx, {
-                                    capacityKw: Math.max(0, Number(e.target.value) || 0),
-                                  });
-                                }}
-                                title={
-                                  offer.panelCount > 0
-                                    ? 'تُحسب تلقائياً من عدد الألواح × قدرة اللوح لتعكس الإنتاجية الحقيقية'
-                                    : undefined
-                                }
-                                className={`w-full border rounded-lg px-2 py-1.5 font-mono tabular-nums ${
-                                  offer.panelCount > 0
-                                    ? 'bg-slate-950/60 border-slate-800 text-emerald-300 cursor-not-allowed'
-                                    : 'bg-slate-900 border-slate-700 text-white'
-                                }`}
-                              />
-                            </div>
-                            <div>
                               <label className="block text-[10px] text-slate-400 mb-1">التخزين (kWh)</label>
                               <input
                                 type="number"
@@ -4080,7 +4137,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-mono tabular-nums"
                               />
                             </div>
-                            <div className="col-span-2">
+                            <div>
                               <label className="block text-[10px] text-slate-400 mb-1">الانفيرتر</label>
                               <input
                                 type="text"
@@ -4093,20 +4150,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"
                               />
                             </div>
-                            <div className="col-span-2">
-                              <label className="block text-[10px] text-slate-400 mb-1">تفاصيل البطاريات</label>
-                              <input
-                                type="text"
-                                value={offer.batterySummary}
-                                onChange={(e) =>
-                                  handleUpdateBuilderComparisonOffer(idx, {
-                                    batterySummary: e.target.value,
-                                  })
-                                }
-                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white"
-                              />
-                            </div>
-                            <div className="col-span-2">
+                            <div>
                               <label className="block text-[10px] text-slate-400 mb-1">الكفالة</label>
                               <input
                                 type="text"
@@ -4117,26 +4161,6 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                   })
                                 }
                                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-emerald-300"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[10px] text-slate-400 mb-1">قبل الخصم (اختياري)</label>
-                              <input
-                                type="number"
-                                value={
-                                  offer.beforeDiscountPriceIls
-                                    ? Number(convertFromIls(offer.beforeDiscountPriceIls).toFixed(2))
-                                    : ''
-                                }
-                                placeholder="—"
-                                onChange={(e) =>
-                                  handleUpdateBuilderComparisonOffer(idx, {
-                                    beforeDiscountPriceIls: e.target.value
-                                      ? convertToIls(Math.max(0, Number(e.target.value) || 0))
-                                      : undefined,
-                                  })
-                                }
-                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-300 font-mono tabular-nums"
                               />
                             </div>
                             <div>
@@ -4154,123 +4178,213 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 className="w-full bg-slate-900 border border-amber-500/60 rounded-lg px-2 py-1.5 text-amber-300 font-mono font-black tabular-nums"
                               />
                             </div>
-                            <div className="col-span-2 flex items-center justify-between bg-slate-900/70 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px]">
-                              <span className="text-slate-400">الإنتاج والتوفير التقديري (حسب الألواح):</span>
-                              <span className="font-mono text-emerald-300 font-bold tabular-nums">
-                                ≈ {estimateMonthlyKwhFromPanels(
-                                  offer.panelCount,
-                                  offer.panelPowerW,
-                                  offer.capacityKw
-                                ).toLocaleString('en-US')} kWh ·{' '}
-                                {formatMoney(
-                                  Math.round(
-                                    estimateMonthlyKwhFromPanels(
-                                      offer.panelCount,
-                                      offer.panelPowerW,
-                                      offer.capacityKw
-                                    ) * (kwhTariffIls > 0 ? kwhTariffIls : DEFAULT_KWH_TARIFF_ILS)
-                                  )
-                                )}
-                                /شهر
-                              </span>
-                            </div>
                           </div>
                         </div>
                       ))}
                     </div>
                   )}
-
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setBuilderStep('customer')}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
-                    >
-                      السابق: العميل
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBuilderStep('terms')}
-                      className="min-h-[40px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black"
-                    >
-                      التالي: الفنيات والشروط
-                    </button>
-                  </div>
                 </div>
               )}
 
-              {/* TAB 3: LIVE INTERACTIVE PRICING & PROFIT ENGINE */}
-              {builderStep === 'pricing' && (
-                <div className="p-5 space-y-5 text-xs">
-                  {isComparisonOffer && comparisonOffers.length > 0 && items.length === 0 ? (
-                    <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-4 space-y-3">
-                      <div className="font-black text-amber-300 text-sm">
-                        أنت الآن في وضع مقارنة عدة أنظمة
+              {/* EXPANDABLE PANEL 1: FINANCIAL SETTINGS, EXTRA CHARGES & MARGIN */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden text-xs">
+                <button
+                  type="button"
+                  onClick={() => setExpandedPanels((p) => ({ ...p, finance: !p.finance }))}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-slate-950/60 transition"
+                >
+                  <div className="flex items-center gap-2">
+                    <Coins className="w-4 h-4 text-amber-400" />
+                    <span className="font-black text-white">التسعير والخصم والضريبة والمصاريف الإضافية</span>
+                    {activeBuilderFinancials.discount > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 font-mono text-[10px] tabular-nums">
+                        خصم {formatMoney(activeBuilderFinancials.discount)}
+                      </span>
+                    )}
+                    {builderStructuredExtrasTotal > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px] tabular-nums">
+                        إضافي {formatMoney(builderStructuredExtrasTotal)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {canViewFinancials && !isComparisonOffer && (
+                      <span className={`font-mono font-bold text-[11px] tabular-nums ${marginToneClass}`}>
+                        هامش {builderProfitMargin}%
+                      </span>
+                    )}
+                    {expandedPanels.finance ? (
+                      <ChevronDown className="w-4 h-4 text-slate-400" />
+                    ) : (
+                      <ChevronLeft className="w-4 h-4 text-slate-400" />
+                    )}
+                  </div>
+                </button>
+
+                {expandedPanels.finance && (
+                  <div className="p-4 border-t border-slate-800 space-y-4">
+                    {/* Tax & General Discount */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-slate-300 font-bold mb-1">احتساب الضريبة</label>
+                        <select
+                          value={taxMode}
+                          onChange={(e) => setTaxMode(e.target.value as 'exclusive' | 'inclusive' | 'none')}
+                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                        >
+                          <option value="inclusive">شامل الضريبة ({vatRate}%)</option>
+                          <option value="exclusive">إضافة {vatRate}% ضريبة</option>
+                          <option value="none">بدون ضريبة</option>
+                        </select>
                       </div>
-                      <p className="text-slate-200 leading-relaxed">
-                        في وضع المقارنة يتم تعديل السعر النهائي لكل نظام مباشرة من تبويب «أنظمة المقارنة»، بينما تستخدم إعدادات الضريبة أدناه لتحديد الملاحظة الضريبية بالتقرير.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setBuilderStep('components')}
-                        className="min-h-[38px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black"
-                      >
-                        الانتقال لتعديل أسعار أنظمة المقارنة
-                      </button>
+                      <div>
+                        <label className="block text-slate-300 font-bold mb-1">
+                          الخصم العام ({currencySymbol})
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(discountIls).toFixed(2))}
+                          onChange={(e) =>
+                            setDiscountIls(convertToIls(Math.max(0, Number(e.target.value) || 0)))
+                          }
+                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-rose-300 font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-300 font-bold mb-1">نسبة الخصم (%)</label>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="0.5"
+                            value={
+                              activeBuilderFinancials.rawSubTotal > 0
+                                ? Number(
+                                    ((discountIls / activeBuilderFinancials.rawSubTotal) * 100).toFixed(1)
+                                  )
+                                : 0
+                            }
+                            onChange={(e) => {
+                              const pct = Math.min(100, Math.max(0, Number(e.target.value) || 0));
+                              setDiscountIls(
+                                Math.round((activeBuilderFinancials.rawSubTotal * pct) / 100)
+                              );
+                            }}
+                            className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 pl-8 text-rose-300 font-mono tabular-nums"
+                          />
+                          <Percent className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        </div>
+                      </div>
                     </div>
-                  ) : (
-                    <>
-                      {/* Pricing Mode Switcher */}
-                      <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div>
-                            <h3 className="text-sm font-black text-white">آلية احتساب السعر النهائي</h3>
-                            <p className="text-[11px] text-slate-400 mt-0.5">
-                              أي رقم تعدّله هنا (حديد، قواطع، ربح، خصم، ضريبة، أو سعر نهائي) ينعكس فوراً في التقرير والملخص.
-                            </p>
-                          </div>
-                          <div className="inline-flex bg-slate-900 border border-slate-700 rounded-xl p-1 gap-1 shrink-0">
+
+                    {/* Structured Extra Charges */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-800">
+                      <div>
+                        <label className="block text-[11px] text-slate-300 mb-1">التركيب ({currencySymbol})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(extraCharges.installation || 0).toFixed(2))}
+                          onChange={(e) =>
+                            setExtraCharges((p) => ({
+                              ...p,
+                              installation: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-300 mb-1">النقل ({currencySymbol})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(extraCharges.transport || 0).toFixed(2))}
+                          onChange={(e) =>
+                            setExtraCharges((p) => ({
+                              ...p,
+                              transport: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-300 mb-1">العمالة ({currencySymbol})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(extraCharges.labor || 0).toFixed(2))}
+                          onChange={(e) =>
+                            setExtraCharges((p) => ({
+                              ...p,
+                              labor: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-300 mb-1">أخرى ({currencySymbol})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(extraCharges.other || 0).toFixed(2))}
+                          onChange={(e) =>
+                            setExtraCharges((p) => ({
+                              ...p,
+                              other: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Role-Gated Internal Costing & Margin Controls */}
+                    {canViewFinancials && !isComparisonOffer && (
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-200 flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 text-amber-400" />
+                            <span>إعدادات التكلفة والربح المستهدف (للإدارة فقط)</span>
+                          </span>
+                          <div className="inline-flex bg-slate-900 border border-slate-700 rounded-lg p-0.5 gap-0.5">
                             <button
                               type="button"
                               onClick={() => setPricingMode('sell_prices')}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold transition ${
                                 pricingMode === 'sell_prices'
-                                  ? 'bg-amber-500 text-slate-950 font-black'
+                                  ? 'bg-amber-500 text-slate-950'
                                   : 'text-slate-300 hover:text-white'
                               }`}
                             >
-                              أسعار بيع البنود + التكاليف
+                              أسعار بيع البنود
                             </button>
                             <button
                               type="button"
                               onClick={() => setPricingMode('cost_plus')}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold transition ${
                                 pricingMode === 'cost_plus'
-                                  ? 'bg-amber-500 text-slate-950 font-black'
+                                  ? 'bg-amber-500 text-slate-950'
                                   : 'text-slate-300 hover:text-white'
                               }`}
                             >
-                              التكلفة + الربح المستهدف
+                              التكلفة + الربح
                             </button>
                           </div>
                         </div>
 
-                        {/* Cost Layers Inputs */}
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-800">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                           <div>
-                            <label className="block text-slate-400 mb-1">
-                              {pricingMode === 'cost_plus' ? 'تكلفة شراء المواد' : 'مجموع بيع البنود'}
-                            </label>
-                            <div className="min-h-[40px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 font-mono font-bold text-slate-200 tabular-nums flex items-center">
-                              {formatMoney(
-                                pricingMode === 'cost_plus'
-                                  ? builderMaterialPurchaseCost
-                                  : builderItemsSellTotal
-                              )}
-                            </div>
-                          </div>
-                          <div>
-                            <label className="block text-slate-300 font-bold mb-1">الحديد والتركيب ({currencySymbol})</label>
+                            <label className="block text-[11px] text-slate-400 mb-1">الحديد والتركيب ({currencySymbol})</label>
                             <input
                               type="number"
                               min={0}
@@ -4279,11 +4393,11 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               onChange={(e) =>
                                 setSteelCost(convertToIls(Math.max(0, Number(e.target.value) || 0)))
                               }
-                              className="w-full min-h-[40px] bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl px-3 py-2 text-white font-mono tabular-nums"
+                              className="w-full min-h-[36px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white font-mono tabular-nums"
                             />
                           </div>
                           <div>
-                            <label className="block text-slate-300 font-bold mb-1">القواطع والمستلزمات ({currencySymbol})</label>
+                            <label className="block text-[11px] text-slate-400 mb-1">القواطع والحماية ({currencySymbol})</label>
                             <input
                               type="number"
                               min={0}
@@ -4292,11 +4406,11 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               onChange={(e) =>
                                 setBreakersCost(convertToIls(Math.max(0, Number(e.target.value) || 0)))
                               }
-                              className="w-full min-h-[40px] bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl px-3 py-2 text-white font-mono tabular-nums"
+                              className="w-full min-h-[36px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white font-mono tabular-nums"
                             />
                           </div>
                           <div>
-                            <label className="block text-slate-300 font-bold mb-1">تكاليف إضافية ({currencySymbol})</label>
+                            <label className="block text-[11px] text-slate-400 mb-1">تكاليف إضافية ({currencySymbol})</label>
                             <input
                               type="number"
                               min={0}
@@ -4305,27 +4419,14 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               onChange={(e) =>
                                 setExtraCosts(convertToIls(Math.max(0, Number(e.target.value) || 0)))
                               }
-                              className="w-full min-h-[40px] bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl px-3 py-2 text-white font-mono tabular-nums"
+                              className="w-full min-h-[36px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white font-mono tabular-nums"
                             />
                           </div>
                         </div>
-                      </div>
 
-                      {/* Target Profit + Quick Presets */}
-                      <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-black text-emerald-400 text-sm flex items-center gap-1.5">
-                            <TrendingUp className="w-4 h-4" />
-                            <span>الربح والهامش (ينعكس فوراً على السعر)</span>
-                          </span>
-                          <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                            التكلفة الكلية للمشروع: <strong className="text-sky-300">{formatMoney(builderProjectCost)}</strong>
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-800/80">
                           <div>
-                            <label className="block text-emerald-300 font-bold mb-1">
+                            <label className="block text-[11px] text-emerald-300 font-bold mb-1">
                               الربح المستهدف ({currencySymbol})
                             </label>
                             <input
@@ -4341,36 +4442,29 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 setPricingMode('cost_plus');
                                 setProfitCost(convertToIls(Math.max(0, Number(e.target.value) || 0)));
                               }}
-                              className="w-full min-h-[42px] bg-slate-900 border border-emerald-500/45 rounded-xl px-3 py-2 text-emerald-300 font-mono font-black text-sm tabular-nums"
+                              className="w-full min-h-[38px] bg-slate-900 border border-emerald-500/45 rounded-lg px-2.5 py-1 text-emerald-300 font-mono font-bold tabular-nums"
                             />
                           </div>
-
                           <div>
-                            <label className="block text-slate-300 font-bold mb-1">
-                              نسبة الربح فوق التكلفة (%)
-                            </label>
-                            <div className="relative">
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.5"
-                                value={
-                                  pricingMode === 'cost_plus'
-                                    ? builderMarkupPercent
-                                    : builderProjectCost > 0
-                                      ? Number(((builderActualProfit / builderProjectCost) * 100).toFixed(1))
-                                      : 0
-                                }
-                                onChange={(e) => handleApplyProfitPercent(Number(e.target.value) || 0)}
-                                className="w-full min-h-[42px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 pl-8 text-white font-mono font-bold text-sm tabular-nums"
-                              />
-                              <Percent className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                            </div>
+                            <label className="block text-[11px] text-slate-300 mb-1">نسبة الربح (%)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={
+                                pricingMode === 'cost_plus'
+                                  ? builderMarkupPercent
+                                  : builderProjectCost > 0
+                                    ? Number(((builderActualProfit / builderProjectCost) * 100).toFixed(1))
+                                    : 0
+                              }
+                              onChange={(e) => handleApplyProfitPercent(Number(e.target.value) || 0)}
+                              className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-white font-mono tabular-nums"
+                            />
                           </div>
-
                           <div>
-                            <label className="block text-amber-400 font-black mb-1">
-                              السعر النهائي للعميل ({currencySymbol}) — تحرير مباشر
+                            <label className="block text-[11px] text-amber-400 font-bold mb-1">
+                              السعر النهائي للعميل ({currencySymbol})
                             </label>
                             <input
                               type="number"
@@ -4378,20 +4472,19 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               step="any"
                               value={Number(convertFromIls(activeBuilderFinancials.finalTotal).toFixed(2))}
                               onChange={(e) => handleDirectFinalPriceChange(Number(e.target.value) || 0)}
-                              className="w-full min-h-[42px] bg-amber-500/10 border border-amber-500/70 rounded-xl px-3 py-2 text-amber-300 font-mono font-black text-base tabular-nums"
+                              className="w-full min-h-[38px] bg-amber-500/10 border border-amber-500/60 rounded-lg px-2.5 py-1 text-amber-300 font-mono font-black tabular-nums"
                             />
                           </div>
                         </div>
 
-                        {/* Quick Margin / Profit Buttons */}
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                          <span className="text-[11px] text-slate-400 ml-1">تطبيق سريع:</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-slate-400">تطبيق سريع:</span>
                           {[12, 15, 20, 25, 30].map((pct) => (
                             <button
                               key={pct}
                               type="button"
                               onClick={() => handleApplyProfitPercent(pct)}
-                              className="min-h-[32px] px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-emerald-300 font-mono text-[11px] font-bold transition"
+                              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-emerald-300 font-mono text-[11px] font-bold"
                             >
                               +{pct}%
                             </button>
@@ -4399,277 +4492,194 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleApplyProfitPreset(10000)}
-                            className="min-h-[32px] px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 font-bold text-[11px] transition"
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold"
                           >
-                            كاش (10,000)
+                            كاش (10k)
                           </button>
                           <button
                             type="button"
                             onClick={() => handleApplyProfitPreset(15000)}
-                            className="min-h-[32px] px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 font-bold text-[11px] transition"
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-[11px] font-bold"
                           >
-                            شيكات (15,000)
+                            شيكات (15k)
                           </button>
                         </div>
-                      </div>
-                    </>
-                  )}
 
-                  {/* Structured Extra Charges (Installation, Transport, Labor, Other) & Document Currency */}
-                  <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
-                    <div className="text-xs font-black text-sky-300">
-                      تكاليف التشغيل الإضافية وعملة المستند الرسمية
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      <div>
-                        <label className="block text-[11px] text-slate-300 mb-1">رسوم التركيب ({currencySymbol})</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={Number(convertFromIls(extraCharges.installation || 0).toFixed(2))}
-                          onChange={(e) =>
-                            setExtraCharges((p) => ({
-                              ...p,
-                              installation: convertToIls(Math.max(0, Number(e.target.value) || 0)),
-                            }))
-                          }
-                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono tabular-nums"
-                        />
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800 text-[11px]">
+                          <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                            <span className="text-slate-400 block">الألواح</span>
+                            <strong className="text-white font-mono tabular-nums">{formatMoney(activeAdminCosting.panelsPrice)}</strong>
+                          </div>
+                          <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                            <span className="text-slate-400 block">الانفيرتر</span>
+                            <strong className="text-white font-mono tabular-nums">{formatMoney(activeAdminCosting.inverterPrice)}</strong>
+                          </div>
+                          <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                            <span className="text-slate-400 block">البطاريات</span>
+                            <strong className="text-white font-mono tabular-nums">{formatMoney(activeAdminCosting.batteriesPrice)}</strong>
+                          </div>
+                          <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                            <span className="text-slate-400 block">التكلفة الكلية</span>
+                            <strong className="text-sky-300 font-mono tabular-nums">{formatMoney(builderProjectCost)}</strong>
+                          </div>
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-300 mb-1">النقل والتوصيل ({currencySymbol})</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={Number(convertFromIls(extraCharges.transport || 0).toFixed(2))}
-                          onChange={(e) =>
-                            setExtraCharges((p) => ({
-                              ...p,
-                              transport: convertToIls(Math.max(0, Number(e.target.value) || 0)),
-                            }))
-                          }
-                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-300 mb-1">أجور العمالة ({currencySymbol})</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={Number(convertFromIls(extraCharges.labor || 0).toFixed(2))}
-                          onChange={(e) =>
-                            setExtraCharges((p) => ({
-                              ...p,
-                              labor: convertToIls(Math.max(0, Number(e.target.value) || 0)),
-                            }))
-                          }
-                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-300 mb-1">مصاريف أخرى ({currencySymbol})</label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={Number(convertFromIls(extraCharges.other || 0).toFixed(2))}
-                          onChange={(e) =>
-                            setExtraCharges((p) => ({
-                              ...p,
-                              other: convertToIls(Math.max(0, Number(e.target.value) || 0)),
-                            }))
-                          }
-                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono tabular-nums"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800/80">
-                      <div>
-                        <label className="block text-[11px] text-slate-300 font-bold mb-1">عملة عرض السعر الرسمية</label>
-                        <select
-                          value={quoteCurrency}
-                          onChange={(e) => {
-                            const nextCur = e.target.value as 'ILS' | 'USD' | 'JOD';
-                            setQuoteCurrency(nextCur);
-                            setQuoteExchangeRate(QUOTATION_CURRENCY_META[nextCur].defaultRate);
-                          }}
-                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
-                        >
-                          <option value="ILS">شيكل إسرائيلي (ILS ₪)</option>
-                          <option value="USD">دولار أمريكي (USD $)</option>
-                          <option value="JOD">دينار أردني (JOD د.أ)</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-300 font-bold mb-1">سعر الصرف مقابل الشيكل</label>
-                        <input
-                          type="number"
-                          min={0.01}
-                          step="0.01"
-                          disabled={quoteCurrency === 'ILS'}
-                          value={quoteCurrency === 'ILS' ? 1 : quoteExchangeRate}
-                          onChange={(e) => setQuoteExchangeRate(Math.max(0.01, Number(e.target.value) || 1))}
-                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-amber-300 font-mono disabled:opacity-50"
-                        />
-                      </div>
-                    </div>
+                    )}
                   </div>
+                )}
+              </div>
 
-                  {/* Tax & Discount Controls (Applies to Single & Comparison reports) */}
-                  <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-slate-300 font-bold mb-1">احتساب الضريبة</label>
-                      <select
-                        value={taxMode}
-                        onChange={(e) => setTaxMode(e.target.value as 'exclusive' | 'inclusive' | 'none')}
-                        className="w-full min-h-[40px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
-                      >
-                        <option value="inclusive">شامل الضريبة ({vatRate}%)</option>
-                        <option value="exclusive">إضافة {vatRate}% ضريبة</option>
-                        <option value="none">بدون ضريبة</option>
-                      </select>
+              {/* EXPANDABLE PANEL 2: COMMERCIAL TERMS & INTERNAL NOTES */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden text-xs">
+                <button
+                  type="button"
+                  onClick={() => setExpandedPanels((p) => ({ ...p, terms: !p.terms }))}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-slate-950/60 transition"
+                >
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-sky-400" />
+                    <span className="font-black text-white">الشروط التجارية والملاحظات (للعميل + ملاحظات داخلية)</span>
+                  </div>
+                  {expandedPanels.terms ? (
+                    <ChevronDown className="w-4 h-4 text-slate-400" />
+                  ) : (
+                    <ChevronLeft className="w-4 h-4 text-slate-400" />
+                  )}
+                </button>
+
+                {expandedPanels.terms && (
+                  <div className="p-4 border-t border-slate-800 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">شروط الدفع</label>
+                        <input
+                          type="text"
+                          value={paymentTerms}
+                          onChange={(e) => setPaymentTerms(e.target.value)}
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">التوريد والتركيب</label>
+                        <input
+                          type="text"
+                          value={deliveryTerms}
+                          onChange={(e) => setDeliveryTerms(e.target.value)}
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">ملخص الكفالة</label>
+                        <input
+                          type="text"
+                          value={warrantyTerms}
+                          onChange={(e) => setWarrantyTerms(e.target.value)}
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-slate-300 font-bold mb-1">
-                        الخصم الخاص ({currencySymbol})
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={Number(convertFromIls(discountIls).toFixed(2))}
-                        onChange={(e) =>
-                          setDiscountIls(convertToIls(Math.max(0, Number(e.target.value) || 0)))
-                        }
-                        className="w-full min-h-[40px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-rose-300 font-mono tabular-nums"
+
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="font-bold text-slate-300">ملاحظات العميل (تظهر في PDF)</label>
+                        <button
+                          type="button"
+                          onClick={() => setNotes(DEFAULT_QUOTATION_NOTES)}
+                          className="text-[11px] text-amber-300 hover:underline font-bold"
+                        >
+                          استعادة الافتراضي
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {QUICK_NOTE_CLAUSES.map((clause) => (
+                          <button
+                            key={clause}
+                            type="button"
+                            onClick={() =>
+                              setNotes((prev) =>
+                                prev.includes(clause) ? prev : `${prev ? `${prev}\n` : ''}${clause}`
+                              )
+                            }
+                            className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] transition"
+                          >
+                            + {clause}
+                          </button>
+                        ))}
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white leading-relaxed"
                       />
                     </div>
-                    <div>
-                      <label className="block text-slate-300 font-bold mb-1">نسبة الخصم (%)</label>
-                      <div className="relative">
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step="0.5"
-                          value={
-                            activeBuilderFinancials.rawSubTotal > 0
-                              ? Number(
-                                  ((discountIls / activeBuilderFinancials.rawSubTotal) * 100).toFixed(1)
-                                )
-                              : 0
-                          }
-                          onChange={(e) => {
-                            const pct = Math.min(100, Math.max(0, Number(e.target.value) || 0));
-                            setDiscountIls(
-                              Math.round((activeBuilderFinancials.rawSubTotal * pct) / 100)
-                            );
-                          }}
-                          className="w-full min-h-[40px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 pl-8 text-rose-300 font-mono tabular-nums"
-                        />
-                        <Percent className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                      <label className="font-bold text-amber-300 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>ملاحظات داخلية للفريق (لا تظهر للعميل في التقرير)</span>
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={internalNotes}
+                        onChange={(e) => setInternalNotes(e.target.value)}
+                        placeholder="تفاصيل التفاوض، خصم موافق عليه من الإدارة، ملاحظات الكشف الفني..."
+                        className="w-full bg-amber-950/15 border border-amber-500/30 rounded-xl px-3 py-2 text-amber-100 placeholder:text-slate-500"
+                      />
                     </div>
                   </div>
+                )}
+              </div>
 
-                  {/* Admin Costing Breakdown Waterfall */}
-                  {!isComparisonOffer && (
-                    <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2.5">
-                      <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                        <span className="font-bold text-slate-200 flex items-center gap-1.5">
-                          <Lock className="w-3.5 h-3.5 text-amber-400" />
-                          <span>تفصيل التسعير والربحية (للإدارة فقط)</span>
-                        </span>
-                        <span className={`font-mono font-black tabular-nums ${marginToneClass}`}>
-                          هامش الربح: {builderProfitMargin}%
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
-                          <span className="text-slate-400 block">الألواح</span>
-                          <strong className="text-white font-mono tabular-nums">
-                            {formatMoney(activeAdminCosting.panelsPrice)}
-                          </strong>
-                        </div>
-                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
-                          <span className="text-slate-400 block">الانفيرتر</span>
-                          <strong className="text-white font-mono tabular-nums">
-                            {formatMoney(activeAdminCosting.inverterPrice)}
-                          </strong>
-                        </div>
-                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
-                          <span className="text-slate-400 block">البطاريات والتخزين</span>
-                          <strong className="text-white font-mono tabular-nums">
-                            {formatMoney(activeAdminCosting.batteriesPrice)}
-                          </strong>
-                        </div>
-                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
-                          <span className="text-slate-400 block">التكلفة الكلية</span>
-                          <strong className="text-sky-300 font-mono tabular-nums">
-                            {formatMoney(builderProjectCost)}
-                          </strong>
-                        </div>
-                      </div>
-                    </div>
+              {/* EXPANDABLE PANEL 3: TECHNICAL OVERRIDES, LETTERHEAD & VERSION NOTE */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden text-xs">
+                <button
+                  type="button"
+                  onClick={() => setExpandedPanels((p) => ({ ...p, tech: !p.tech }))}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-slate-950/60 transition"
+                >
+                  <div className="flex items-center gap-2">
+                    <Wrench className="w-4 h-4 text-emerald-400" />
+                    <span className="font-black text-white">المؤشرات الفنية والترويسة وسبب النسخة</span>
+                  </div>
+                  {expandedPanels.tech ? (
+                    <ChevronDown className="w-4 h-4 text-slate-400" />
+                  ) : (
+                    <ChevronLeft className="w-4 h-4 text-slate-400" />
                   )}
+                </button>
 
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setBuilderStep('components')}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
-                    >
-                      السابق: المكونات
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBuilderStep('terms')}
-                      className="min-h-[40px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black"
-                    >
-                      التالي: الفنيات والشروط
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 4: TECHNICAL OVERRIDES, LETTERHEAD & TERMS */}
-              {builderStep === 'terms' && (
-                <div className="p-5 space-y-5 text-xs">
-                  <div className="space-y-3">
-                    <h3 className="text-sm font-black text-white">المؤشرات الفنية وتقديرات التوفير</h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {expandedPanels.tech && (
+                  <div className="p-4 border-t border-slate-800 space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                       <div>
-                        <label className="block text-slate-400 mb-1">عدد BMS</label>
+                        <label className="block text-[11px] text-slate-400 mb-1">عدد BMS</label>
                         <input
                           type="number"
                           min={0}
                           placeholder={String(currentSystemSummary.bmsCount)}
                           value={bmsCountOverride}
                           onChange={(e) => setBmsCountOverride(e.target.value)}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-center"
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono text-center"
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1">عدد Cabinet</label>
+                        <label className="block text-[11px] text-slate-400 mb-1">عدد Cabinet</label>
                         <input
                           type="number"
                           min={0}
                           placeholder={String(currentSystemSummary.cabinetCount)}
                           value={cabinetCountOverride}
                           onChange={(e) => setCabinetCountOverride(e.target.value)}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-center"
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono text-center"
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1">نوع التوصيل</label>
+                        <label className="block text-[11px] text-slate-400 mb-1">التوصيل</label>
                         <select
                           value={phaseTypeOverride}
                           onChange={(e) => setPhaseTypeOverride(e.target.value as '' | '1-Phase' | '3-Phase')}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white"
                         >
                           <option value="">تلقائي ({currentSystemSummary.phaseType})</option>
                           <option value="3-Phase">3 فاز</option>
@@ -4677,7 +4687,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                         </select>
                       </div>
                       <div>
-                        <label className="block text-slate-400 mb-1">تعرفة الكهرباء (₪/kWh)</label>
+                        <label className="block text-[11px] text-slate-400 mb-1">تعرفة الكهرباء (₪/kWh)</label>
                         <input
                           type="number"
                           step="0.01"
@@ -4708,7 +4718,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               );
                             }
                           }}
-                          className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-center"
+                          className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono text-center"
                         />
                       </div>
                     </div>
@@ -4716,7 +4726,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                     {templateType === 'executive' && (
                       <div>
                         <label className="block text-amber-300 font-bold mb-1">
-                          الوصف التنفيذي للنظام (يظهر في الصفحة الأولى للتقرير التنفيذي)
+                          الوصف التنفيذي للنظام (التقرير التنفيذي)
                         </label>
                         <textarea
                           rows={2}
@@ -4727,279 +4737,369 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                         />
                       </div>
                     )}
-                  </div>
 
-                  <div className="pt-4 border-t border-slate-800 space-y-3">
-                    <h3 className="text-sm font-black text-white">شروط الدفع والتوريد والكفالة</h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">شروط الدفع</label>
-                        <input
-                          type="text"
-                          value={paymentTerms}
-                          onChange={(e) => setPaymentTerms(e.target.value)}
-                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">التوريد والتركيب</label>
-                        <input
-                          type="text"
-                          value={deliveryTerms}
-                          onChange={(e) => setDeliveryTerms(e.target.value)}
-                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">ملخص الكفالة</label>
-                        <input
-                          type="text"
-                          value={warrantyTerms}
-                          onChange={(e) => setWarrantyTerms(e.target.value)}
-                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
-                        />
-                      </div>
-                    </div>
-                    <h3 className="text-sm font-black text-white pt-1">الشروط والملاحظات الإضافية بالتقرير</h3>
-                    <div className="flex flex-wrap gap-1.5">
-                      {QUICK_NOTE_CLAUSES.map((clause) => (
-                        <button
-                          key={clause}
-                          type="button"
-                          onClick={() =>
-                            setNotes((prev) =>
-                              prev.includes(clause) ? prev : `${prev ? `${prev}\n` : ''}${clause}`
-                            )
-                          }
-                          className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] transition"
-                        >
-                          + {clause}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => setNotes(DEFAULT_QUOTATION_NOTES)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 text-amber-300 text-[11px] font-bold"
-                      >
-                        استعادة الافتراضي
-                      </button>
-                    </div>
-                    <textarea
-                      rows={4}
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white leading-relaxed"
-                    />
-                  </div>
-
-                  <div className="pt-4 border-t border-slate-800 space-y-3">
-                    <h3 className="text-sm font-black text-white">ترويسة الشركة وملاحظة النسخة</h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
                         type="text"
                         value={companyPhone}
                         onChange={(e) => setCompanyPhone(e.target.value)}
                         placeholder="هاتف الشركة بالتقرير"
-                        className="min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono"
+                        className="min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1 text-white font-mono"
                       />
                       <input
                         type="text"
                         value={companyEmail}
                         onChange={(e) => setCompanyEmail(e.target.value)}
                         placeholder="بريد الشركة"
-                        className="min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono"
+                        className="min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1 text-white font-mono"
                       />
                       <input
                         type="text"
                         value={companyWebsite}
                         onChange={(e) => setCompanyWebsite(e.target.value)}
                         placeholder="الموقع الإلكتروني"
-                        className="min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono"
+                        className="min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1 text-white font-mono"
                       />
                     </div>
+
                     <div>
-                      <label className="block text-slate-400 mb-1">سبب التعديل / ملاحظة النسخة</label>
+                      <label className="block text-[11px] text-slate-400 mb-1">سبب التعديل / ملاحظة النسخة</label>
                       <input
                         type="text"
                         value={versionReasonInput}
                         onChange={(e) => setVersionReasonInput(e.target.value)}
                         placeholder="مثال: تعديل عدد الألواح وتخفيض السعر للعميل"
-                        className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                        className="w-full min-h-[36px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
                       />
                     </div>
                   </div>
-
-                  <div className="flex items-center justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setBuilderStep('pricing')}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
-                    >
-                      السابق: التسعير
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSaveQuotationInPlace(false)}
-                      className="min-h-[40px] px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1.5"
-                    >
-                      <BookmarkPlus className="w-4 h-4" />
-                      <span>حفظ العرض الآن</span>
-                    </button>
-                  </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
-            {/* STICKY LIVE FINANCIAL & SPEC SUMMARY SIDEBAR (4 cols) */}
-            <aside className="lg:col-span-4 xl:sticky xl:top-20 bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-              {/* Client & Project Overview */}
-              <div className="border-b border-slate-800 pb-3 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-mono text-amber-400 font-bold tabular-nums">
-                    {quotationNumber} · V{currentVersion}
-                  </span>
-                  <span className="text-[11px] font-bold text-slate-300">
-                    {isComparisonOffer
-                      ? `مقارنة (${comparisonOffers.length} أنظمة)`
-                      : `${currentSystemSummary.systemType} · ${currentSystemSummary.phaseType}`}
-                  </span>
+            {/* RIGHT/LEFT STICKY SUMMARY SIDEBAR OR LIVE CUSTOMER PREVIEW */}
+            <aside
+              className={`xl:sticky xl:top-20 space-y-3 ${
+                livePreviewOpen
+                  ? isComparisonOffer
+                    ? 'xl:col-span-5'
+                    : 'xl:col-span-4'
+                  : isComparisonOffer
+                    ? 'xl:col-span-4'
+                    : 'xl:col-span-3'
+              }`}
+            >
+              {livePreviewOpen ? (
+                <div className="bg-slate-900 border border-sky-500/40 rounded-2xl overflow-hidden flex flex-col">
+                  <div className="px-3.5 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Eye className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="font-black text-white truncate">
+                        معاينة العميل الحية ({documentLang === 'en' ? 'EN' : 'AR'})
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono font-black text-amber-400 tabular-nums">
+                        {formatMoney(activeBuilderFinancials.finalTotal)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLivePreviewOpen(false)}
+                        className="p-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bg-slate-800/75 p-2 overflow-auto max-h-[76vh]">
+                    <div className="origin-top scale-[0.42] sm:scale-[0.52] lg:scale-[0.44] 2xl:scale-[0.54] mx-auto w-[210mm]">
+                      <QuotationOfficialReportSheet
+                        quotation={buildCurrentQuoteSnapshot()}
+                        products={products}
+                        settings={settings}
+                        formatMoney={formatMoney}
+                        vatRate={vatRate}
+                      />
+                    </div>
+                  </div>
                 </div>
-                <div className="font-black text-white text-base truncate">
-                  {clientName.trim() || 'عميل جديد'}
-                </div>
-                <div className="text-xs text-slate-400 truncate">
-                  {projectName.trim() || autoProjectTitleHint}
-                </div>
-              </div>
+              ) : (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3.5">
+                  <div className="border-b border-slate-800 pb-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono text-amber-400 font-bold tabular-nums">
+                        {quotationNumber} · V{currentVersion}
+                      </span>
+                      <span className="font-bold text-slate-300">
+                        {isComparisonOffer
+                          ? `مقارنة (${comparisonOffers.length})`
+                          : `${currentSystemSummary.systemType} · ${currentSystemSummary.phaseType}`}
+                      </span>
+                    </div>
+                    <div className="font-black text-white text-sm truncate">
+                      {clientName.trim() || 'عميل جديد'}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {projectName.trim() || autoProjectTitleHint}
+                    </div>
+                  </div>
 
-              {/* Authoritative Customer Final Price Card */}
-              <div className="bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 space-y-2 text-center">
-                <div className="text-xs font-bold text-amber-200">
-                  {isComparisonOffer ? 'سعر الخيار الموصى به للعميل' : 'السعر النهائي للعميل'}
-                </div>
-                <div className="text-3xl font-black font-mono text-amber-400 tabular-nums">
-                  {formatMoney(activeBuilderFinancials.finalTotal)}
-                </div>
-                <div className="text-[11px] text-slate-300 font-mono tabular-nums">
-                  {taxMode === 'none'
-                    ? 'بدون ضريبة مضافة'
-                    : taxMode === 'exclusive'
-                      ? `شامل ضريبة ${vatRate}% (${formatMoney(activeBuilderFinancials.taxAmount)})`
-                      : `شامل ضريبة القيمة المضافة (${vatRate}%)`}
-                  {activeBuilderFinancials.discount > 0
-                    ? ` · خصم ${formatMoney(activeBuilderFinancials.discount)}`
-                    : ''}
-                </div>
-              </div>
+                  {/* Final Customer Price */}
+                  <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl p-3.5 space-y-1.5 text-center">
+                    <div className="text-[11px] font-bold text-amber-200">
+                      {isComparisonOffer ? 'سعر الخيار الموصى به' : 'السعر النهائي للعميل'}
+                    </div>
+                    <div className="text-2xl font-black font-mono text-amber-400 tabular-nums">
+                      {formatMoney(activeBuilderFinancials.finalTotal)}
+                    </div>
+                    <div className="text-[10px] text-slate-300 font-mono tabular-nums">
+                      {taxMode === 'none'
+                        ? 'بدون ضريبة مضافة'
+                        : taxMode === 'exclusive'
+                          ? `شامل ضريبة ${vatRate}% (${formatMoney(activeBuilderFinancials.taxAmount)})`
+                          : `شامل ضريبة ${vatRate}%`}
+                      {activeBuilderFinancials.groupsDiscountTotal > 0
+                        ? ` · خصم مجموعات ${formatMoney(activeBuilderFinancials.groupsDiscountTotal)}`
+                        : ''}
+                      {activeBuilderFinancials.discount > 0
+                        ? ` · خصم ${formatMoney(activeBuilderFinancials.discount)}`
+                        : ''}
+                    </div>
+                  </div>
 
-              {/* System Specs Live Metrics */}
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                  <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                    <Sun className="w-3 h-3 text-amber-400" /> الألواح والقدرة
+                  {/* System KPIs */}
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400 flex items-center gap-1">
+                        <Sun className="w-3 h-3 text-amber-400" /> القدرة
+                      </div>
+                      <div className="font-mono font-black text-white tabular-nums mt-0.5">
+                        {currentSystemSummary.totalKwp} kWp
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                        {currentSystemSummary.panelCount} لوح
+                      </div>
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                      <div className="text-[10px] text-slate-400 flex items-center gap-1">
+                        <BatteryCharging className="w-3 h-3 text-emerald-400" /> التخزين
+                      </div>
+                      <div className="font-mono font-black text-white tabular-nums mt-0.5">
+                        {currentSystemSummary.totalBatteryKwh > 0
+                          ? `${currentSystemSummary.totalBatteryKwh} kWh`
+                          : 'بدون'}
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                        {currentSystemSummary.batteryCount > 0
+                          ? `${currentSystemSummary.batteryCount} بطارية`
+                          : 'On-Grid'}
+                      </div>
+                    </div>
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 col-span-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-slate-400 flex items-center gap-1 shrink-0">
+                        <Cpu className="w-3 h-3 text-sky-400" /> الانفيرتر
+                      </span>
+                      <span className="font-bold text-white text-[11px] truncate" title={currentSystemSummary.inverterLabel}>
+                        {currentSystemSummary.inverterLabel}
+                      </span>
+                    </div>
                   </div>
-                  <div className="font-mono font-black text-white tabular-nums mt-1">
-                    {currentSystemSummary.totalKwp} kWp
-                  </div>
-                  <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                    {currentSystemSummary.panelCount} لوح
-                  </div>
-                </div>
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                  <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                    <BatteryCharging className="w-3 h-3 text-emerald-400" /> التخزين
-                  </div>
-                  <div className="font-mono font-black text-white tabular-nums mt-1">
-                    {currentSystemSummary.totalBatteryKwh > 0
-                      ? `${currentSystemSummary.totalBatteryKwh} kWh`
-                      : 'بدون'}
-                  </div>
-                  <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                    {currentSystemSummary.batteryCount > 0
-                      ? `${currentSystemSummary.batteryCount} بطارية`
-                      : currentSystemSummary.cabinetCount > 0
-                        ? `${currentSystemSummary.cabinetCount} خزانة`
-                        : 'On-Grid'}
-                  </div>
-                </div>
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                  <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                    <Cpu className="w-3 h-3 text-sky-400" /> الانفيرتر
-                  </div>
-                  <div className="font-bold text-white text-[11px] truncate mt-1" title={currentSystemSummary.inverterLabel}>
-                    {currentSystemSummary.inverterLabel}
-                  </div>
-                </div>
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                  <div className="text-[10px] text-slate-400">الإنتاج والتوفير</div>
-                  <div className="font-mono font-black text-emerald-400 tabular-nums mt-1">
-                    ≈ {currentSystemSummary.expectedMonthlyKwh.toLocaleString('en-US')} kWh
-                  </div>
-                  <div className="text-[11px] text-sky-300 font-mono tabular-nums">
-                    {formatMoney(currentSystemSummary.expectedMonthlySavingsIls)} / شهر
-                  </div>
-                </div>
-              </div>
 
-              {/* Admin Cost & Margin Live Check */}
-              {!isComparisonOffer && (
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-2 text-xs">
-                  <div className="flex items-center justify-between text-slate-300">
-                    <span>التكلفة الإجمالية:</span>
-                    <span className="font-mono font-bold tabular-nums text-sky-300">
-                      {formatMoney(builderProjectCost)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-slate-300">
-                    <span>الحديد والقواطع والإضافي:</span>
-                    <span className="font-mono tabular-nums">
-                      {formatMoney(builderOverheadCost)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-800 font-black">
-                    <span className="text-slate-200">صافي الربح ({builderProfitMargin}%):</span>
-                    <span className={`font-mono tabular-nums ${marginToneClass}`}>
-                      {formatMoney(builderActualProfit)}
-                    </span>
+                  {/* Role-Gated Internal Cost & Margin */}
+                  {canViewFinancials && !isComparisonOffer && (
+                    <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between text-slate-300">
+                        <span>التكلفة الإجمالية:</span>
+                        <span className="font-mono font-bold tabular-nums text-sky-300">
+                          {formatMoney(builderProjectCost)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-300">
+                        <span>الحديد والإضافات:</span>
+                        <span className="font-mono tabular-nums">
+                          {formatMoney(builderOverheadCost)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between pt-1.5 border-t border-slate-800 font-black">
+                        <span className="text-slate-200">صافي الربح ({builderProfitMargin}%):</span>
+                        <span className={`font-mono tabular-nums ${marginToneClass}`}>
+                          {formatMoney(builderActualProfit)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick Actions */}
+                  <div className="space-y-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => handleSaveQuotationInPlace(isEditingLockedRecord)}
+                      className="w-full min-h-[42px] py-2 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                    >
+                      <BookmarkPlus className="w-4 h-4" />
+                      <span>
+                        {isEditingLockedRecord
+                          ? `حفظ كنسخة V${currentVersion + 1}`
+                          : `حفظ العرض (V${currentVersion})`}
+                      </span>
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewModalQuote(buildCurrentQuoteSnapshot())}
+                        className="min-h-[38px] py-1.5 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold flex items-center justify-center gap-1 transition"
+                      >
+                        <Eye className="w-4 h-4" />
+                        <span>معاينة A4</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isExportingPdf}
+                        onClick={() => void handleExportQuotationPdf(buildCurrentQuoteSnapshot())}
+                        className="min-h-[38px] py-1.5 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold flex items-center justify-center gap-1 disabled:opacity-50 transition"
+                      >
+                        <FileDown className="w-4 h-4" />
+                        <span>{isExportingPdf ? '...' : 'PDF'}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
+            </aside>
+          </div>
 
-              {/* Quick Actions */}
-              <div className="space-y-2 text-xs pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleSaveQuotationInPlace(isEditingLockedRecord)}
-                  className="w-full min-h-[42px] py-2 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap"
-                >
-                  <BookmarkPlus className="w-4 h-4" />
-                  <span>
-                    {isEditingLockedRecord
-                      ? `حفظ كنسخة جديدة (V${currentVersion + 1})`
-                      : `حفظ العرض (V${currentVersion})`}
-                  </span>
-                </button>
-                <div className="grid grid-cols-2 gap-2">
+          {/* Mobile / Tablet Slide-Up Catalog & Templates Drawer */}
+          {mobileCatalogOpen && !isComparisonOffer && (
+            <div
+              className="xl:hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={() => setMobileCatalogOpen(false)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="bg-slate-900 border border-slate-700 rounded-t-2xl sm:rounded-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl"
+              >
+                <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setCatalogSideTab('catalog')}
+                      className={`min-h-[36px] px-3 py-1 rounded-lg font-bold ${
+                        catalogSideTab === 'catalog'
+                          ? 'bg-amber-500 text-slate-950 font-black'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      الكتالوج ({products.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogSideTab('templates')}
+                      className={`min-h-[36px] px-3 py-1 rounded-lg font-bold ${
+                        catalogSideTab === 'templates'
+                          ? 'bg-amber-500 text-slate-950 font-black'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      القوالب والباقات
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setPreviewModalQuote(buildCurrentQuoteSnapshot())}
-                    className="min-h-[40px] py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap"
+                    onClick={() => setMobileCatalogOpen(false)}
+                    className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-800 text-slate-200 flex items-center justify-center"
                   >
-                    <Eye className="w-4 h-4" />
-                    <span>معاينة A4</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isExportingPdf}
-                    onClick={() => void handleExportQuotationPdf(buildCurrentQuoteSnapshot())}
-                    className="min-h-[40px] py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 transition whitespace-nowrap"
-                  >
-                    <FileDown className="w-4 h-4" />
-                    <span>{isExportingPdf ? 'تصدير...' : 'تحميل PDF'}</span>
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
+
+                <div className="p-3.5 overflow-y-auto flex-1 space-y-3">
+                  {catalogSideTab === 'catalog' ? (
+                    <>
+                      {groups.length > 0 && (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-slate-400 shrink-0">إضافة إلى:</span>
+                          <select
+                            value={catalogTargetGroupId}
+                            onChange={(e) => setCatalogTargetGroupId(e.target.value)}
+                            className="flex-1 min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-2.5 text-amber-300 font-bold"
+                          >
+                            <option value="">البنود العامة</option>
+                            {groups.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.title}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      <ProductCardPicker
+                        products={products}
+                        reservedByProductId={reservedByProductId}
+                        selectedQtyByProductId={selectedQtyByProductId}
+                        formatMoney={formatMoney}
+                        showCostPrice={canViewFinancials}
+                        enforceStockLimit={true}
+                        maxCardsHeightClass="max-h-[55vh]"
+                        onAddProduct={handleAddProductFromPicker}
+                        onAdjustProductQty={handleAdjustProductQty}
+                      />
+                    </>
+                  ) : (
+                    <QuotationTemplatesDrawer
+                      currentItems={items}
+                      currentGroups={groups}
+                      currentExtraCharges={extraCharges}
+                      currentTaxMode={taxMode}
+                      currentDiscount={discountIls}
+                      currentPaymentTerms={paymentTerms}
+                      currentDeliveryTerms={deliveryTerms}
+                      currentWarrantyTerms={warrantyTerms}
+                      currentNotes={notes}
+                      vatRate={vatRate}
+                      formatMoney={formatMoney}
+                      onApplyTemplate={handleApplyTemplateBundle}
+                      onNotify={showToast}
+                    />
+                  )}
+                </div>
               </div>
-            </aside>
+            </div>
+          )}
+
+          {/* Mobile Sticky Bottom Summary Bar */}
+          <div className="md:hidden fixed bottom-16 inset-x-0 z-30 bg-slate-900/95 backdrop-blur border-t border-slate-700 px-3 py-2 flex items-center justify-between gap-2 shadow-2xl">
+            <div className="min-w-0">
+              <div className="text-[10px] text-slate-400">الإجمالي النهائي</div>
+              <div className="font-mono font-black text-amber-400 text-sm tabular-nums truncate">
+                {formatMoney(activeBuilderFinancials.finalTotal)}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!isComparisonOffer && (
+                <button
+                  type="button"
+                  onClick={() => setMobileCatalogOpen(true)}
+                  className="min-h-[44px] px-3 rounded-xl bg-slate-800 border border-slate-700 text-amber-300 font-bold text-xs flex items-center gap-1"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>إضافة</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPreviewModalQuote(buildCurrentQuoteSnapshot())}
+                className="min-h-[44px] px-3 rounded-xl bg-slate-800 border border-slate-700 text-sky-300 font-bold text-xs"
+              >
+                A4
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveQuotationInPlace(isEditingLockedRecord)}
+                className="min-h-[44px] px-3.5 rounded-xl bg-amber-500 text-slate-950 font-black text-xs"
+              >
+                حفظ
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -5399,6 +5499,24 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                   {previewModalQuote.showItemPrices ? 'الوضع: تفصيل أسعار البنود' : 'الوضع: السعر النهائي فقط'}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  const nextLang = previewModalQuote.documentLang === 'en' ? 'ar' : 'en';
+                  setPreviewModalQuote({ ...previewModalQuote, documentLang: nextLang });
+                  if (quoteSubView === 'builder') {
+                    setDocumentLang(nextLang);
+                  }
+                }}
+                className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-black flex items-center gap-1 transition ${
+                  previewModalQuote.documentLang === 'en'
+                    ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
+                    : 'bg-slate-950 border-slate-700 text-slate-200'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>{previewModalQuote.documentLang === 'en' ? 'EN' : 'AR'}</span>
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">

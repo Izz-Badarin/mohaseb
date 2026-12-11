@@ -65,7 +65,11 @@ function cleanupPreMigrationLocalCaches(): void {
         k &&
         k.startsWith('rawafid_') &&
         k !== 'rawafid_public_theme' &&
-        k !== 'rawafid_ui_theme'
+        k !== 'rawafid_ui_theme' &&
+        k !== 'rawafid_favorite_products_v1' &&
+        k !== 'rawafid_recent_products_v1' &&
+        k !== 'rawafid_quotation_draft_v1' &&
+        k !== 'rawafid_quotation_templates_v1'
       ) {
         keysToRemove.push(k);
       }

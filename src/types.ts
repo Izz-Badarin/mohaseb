@@ -244,6 +244,17 @@ export type QuotationItemStatus =
   | 'reserved'
   | 'delivered';
 
+export interface QuotationProductGroup {
+  id: string;
+  title: string;
+  description?: string;
+  discountPercent?: number;
+  discountAmount?: number;
+  notes?: string;
+  collapsed?: boolean;
+  order: number;
+}
+
 export interface QuotationItem {
   productId: string;
   sku?: string;
@@ -256,6 +267,10 @@ export interface QuotationItem {
   price: number;
   discountPercent?: number;
   discountAmount?: number;
+  groupId?: string;
+  variantId?: string;
+  variantLabel?: string;
+  notes?: string;
   isCustom?: boolean;
   costPriceSnapshot?: number;
   sellingPriceSnapshot?: number;
@@ -376,6 +391,7 @@ export interface QuotationVersionRecord {
   system?: QuotationSystemSpec;
   pricing?: QuotationPricingBreakdown;
   items: QuotationItem[];
+  groups?: QuotationProductGroup[];
   discount: number;
   taxMode: 'exclusive' | 'inclusive' | 'none';
   currency?: ContractCurrencyCode;
@@ -386,6 +402,7 @@ export interface QuotationVersionRecord {
   deliveryTerms?: string;
   notes: string;
   templateType?: QuotationTemplateType;
+  documentLang?: 'ar' | 'en';
   preparedBy?: string;
   reviewedBy?: string;
   systemDescription?: string;
@@ -427,7 +444,9 @@ export interface SavedQuotation {
   deliveryTerms?: string;
   warrantyTerms?: string;
   notes: string;
+  internalNotes?: string;
   items: QuotationItem[];
+  groups?: QuotationProductGroup[];
   status?: QuotationStatus;
   assignedEngineer?: string;
   currentVersion?: number;
@@ -442,6 +461,7 @@ export interface SavedQuotation {
   convertedContractId?: string;
   convertedContractNumber?: string;
   templateType?: QuotationTemplateType;
+  documentLang?: 'ar' | 'en';
   preparedBy?: string;
   reviewedBy?: string;
   companyPhone?: string;
@@ -458,6 +478,25 @@ export interface SavedQuotation {
   comparisonOffers?: QuotationComparisonOffer[];
   createdBy?: string;
   createdAt?: string;
+  updatedAt: string;
+}
+
+export interface QuotationTemplateBundle {
+  id: string;
+  name: string;
+  description?: string;
+  category?: 'residential' | 'commercial' | 'agricultural' | 'hybrid' | 'custom';
+  isBuiltIn?: boolean;
+  groups: QuotationProductGroup[];
+  items: QuotationItem[];
+  taxMode?: 'exclusive' | 'inclusive' | 'none';
+  discount?: number;
+  extraCharges?: QuotationExtraCharges;
+  paymentTerms?: string;
+  deliveryTerms?: string;
+  warrantyTerms?: string;
+  notes?: string;
+  createdAt: string;
   updatedAt: string;
 }
 

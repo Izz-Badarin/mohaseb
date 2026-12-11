@@ -367,6 +367,15 @@ function serializeErpDocForFirestore(
     if (typeof clean.approvedBy === 'string' && clean.approvedBy) {
       meta.appBy = clean.approvedBy.slice(0, 140);
     }
+    if (Array.isArray(clean.groups) && clean.groups.length > 0) {
+      meta.grps = clean.groups.slice(0, 30);
+    }
+    if (typeof clean.internalNotes === 'string' && clean.internalNotes.trim()) {
+      meta.inotes = clean.internalNotes.trim().slice(0, 1500);
+    }
+    if (clean.documentLang === 'en' || clean.documentLang === 'ar') {
+      meta.dlang = clean.documentLang;
+    }
     clean.notes = packMetaIntoTextField(clean.notes, meta);
     delete clean.status;
     delete clean.assignedEngineer;
@@ -404,6 +413,9 @@ function serializeErpDocForFirestore(
     delete clean.warrantyTerms;
     delete clean.approvedAt;
     delete clean.approvedBy;
+    delete clean.groups;
+    delete clean.internalNotes;
+    delete clean.documentLang;
   }
 
   // Map domain string ISO fields away from Firestore server Timestamp fields
@@ -545,6 +557,9 @@ function deserializeErpDocFromFirestore<T>(
     if (typeof meta.wterm === 'string') copy.warrantyTerms = meta.wterm;
     if (typeof meta.appAt === 'string') copy.approvedAt = meta.appAt;
     if (typeof meta.appBy === 'string') copy.approvedBy = meta.appBy;
+    if (Array.isArray(meta.grps)) copy.groups = meta.grps;
+    if (typeof meta.inotes === 'string') copy.internalNotes = meta.inotes;
+    if (meta.dlang === 'en' || meta.dlang === 'ar') copy.documentLang = meta.dlang;
   }
 
   if (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) {

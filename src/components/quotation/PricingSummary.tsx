@@ -5,6 +5,7 @@ import {
   computeQuotationInternalCosting,
   resolveQuotationFinancials,
 } from '../../services/quotationWorkflow';
+import { useAuth } from '../../contexts/AuthContext';
 
 interface PricingSummaryProps {
   quotation: SavedQuotation;
@@ -19,6 +20,8 @@ export const PricingSummary: React.FC<PricingSummaryProps> = ({
   formatMoney,
   vatRate = 16,
 }) => {
+  const { profile } = useAuth();
+  const canViewFinancials = profile?.role !== 'viewer' && profile?.role !== 'user';
   const adminCosting = computeQuotationInternalCosting(quotation, products, vatRate);
   const resolvedFinancials = resolveQuotationFinancials(quotation, vatRate);
   const offers = quotation.comparisonOffers || [];
@@ -33,14 +36,14 @@ export const PricingSummary: React.FC<PricingSummaryProps> = ({
         <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
           <Coins className="w-4 h-4 text-amber-400 shrink-0" />
           <span>{isComparison ? 'الأسعار النهائية للمقارنة' : 'التسعير التفصيلي'}</span>
-          {!isComparison && (
+          {!isComparison && canViewFinancials && (
             <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 border border-slate-700 font-semibold">
               <Lock className="w-2.5 h-2.5 text-amber-400" />
               للإدارة فقط
             </span>
           )}
         </div>
-        {!isComparison && (
+        {!isComparison && canViewFinancials && (
           <span className="text-[11px] font-mono tabular-nums text-emerald-400 font-bold">
             هامش الربح: {adminCosting.marginPercent}%
           </span>
@@ -102,6 +105,12 @@ export const PricingSummary: React.FC<PricingSummaryProps> = ({
                 <span className="font-mono tabular-nums font-semibold">{formatMoney(adminCosting.extraCosts)}</span>
               </div>
             )}
+            {resolvedFinancials.groupsDiscountTotal > 0 && (
+              <div className="flex justify-between text-rose-400">
+                <span>خصم المجموعات:</span>
+                <span className="font-mono tabular-nums">- {formatMoney(resolvedFinancials.groupsDiscountTotal)}</span>
+              </div>
+            )}
             {quotation.discount > 0 && (
               <div className="flex justify-between text-rose-400">
                 <span>الخصم الممنوح:</span>
@@ -114,14 +123,18 @@ export const PricingSummary: React.FC<PricingSummaryProps> = ({
                 <span className="font-mono tabular-nums">{formatMoney(resolvedFinancials.taxAmount)}</span>
               </div>
             )}
-            <div className="flex justify-between text-slate-200 pt-1.5 border-t border-slate-800/70">
-              <span>إجمالي التكلفة التقديرية:</span>
-              <span className="font-mono tabular-nums font-bold">{formatMoney(adminCosting.totalCost)}</span>
-            </div>
-            <div className="flex justify-between text-emerald-400">
-              <span>الربح:</span>
-              <span className="font-mono tabular-nums font-bold">{formatMoney(adminCosting.profit)}</span>
-            </div>
+            {canViewFinancials && (
+              <>
+                <div className="flex justify-between text-slate-200 pt-1.5 border-t border-slate-800/70">
+                  <span>إجمالي التكلفة التقديرية:</span>
+                  <span className="font-mono tabular-nums font-bold">{formatMoney(adminCosting.totalCost)}</span>
+                </div>
+                <div className="flex justify-between text-emerald-400">
+                  <span>الربح:</span>
+                  <span className="font-mono tabular-nums font-bold">{formatMoney(adminCosting.profit)}</span>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="flex items-center justify-between pt-2.5 border-t border-slate-800 text-sm">

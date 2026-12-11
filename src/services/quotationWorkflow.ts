@@ -7,8 +7,10 @@ import {
   QuotationExtraCharges,
   QuotationItem,
   QuotationPricingBreakdown,
+  QuotationProductGroup,
   QuotationStatus,
   QuotationSystemSpec,
+  QuotationTemplateBundle,
   QuotationVersionRecord,
   SavedContract,
   SavedQuotation,
@@ -449,12 +451,70 @@ export function convertIlsCurrencyAmount(
   return roundMoney(safeIls);
 }
 
+export function computeGroupDiscountAmount(
+  groupSubtotal: number,
+  group?: Pick<QuotationProductGroup, 'discountPercent' | 'discountAmount'>
+): number {
+  const safeSub = roundMoney(Math.max(0, Number(groupSubtotal) || 0));
+  if (!group || safeSub <= 0) return 0;
+  const rawAmt = Number(group.discountAmount);
+  const rawPct = Number(group.discountPercent);
+  if (Number.isFinite(rawAmt) && rawAmt > 0) {
+    return roundMoney(Math.min(safeSub, rawAmt));
+  }
+  if (Number.isFinite(rawPct) && rawPct > 0) {
+    const clampedPct = Math.min(100, Math.max(0, rawPct));
+    return roundMoney((safeSub * clampedPct) / 100);
+  }
+  return 0;
+}
+
+export function computeGroupFinancials(
+  items: QuotationItem[],
+  groups?: QuotationProductGroup[]
+): {
+  byGroupId: Record<string, { subtotal: number; discountAmount: number; netTotal: number; itemCount: number }>;
+  groupsDiscountTotal: number;
+} {
+  const byGroupId: Record<
+    string,
+    { subtotal: number; discountAmount: number; netTotal: number; itemCount: number }
+  > = {};
+  if (!groups || groups.length === 0) {
+    return { byGroupId, groupsDiscountTotal: 0 };
+  }
+
+  const groupIds = new Set(groups.map((g) => g.id));
+  for (const g of groups) {
+    byGroupId[g.id] = { subtotal: 0, discountAmount: 0, netTotal: 0, itemCount: 0 };
+  }
+
+  for (const item of items || []) {
+    if (!item.groupId || !groupIds.has(item.groupId)) continue;
+    const line = computeItemLineFinancials(item);
+    byGroupId[item.groupId].subtotal = roundMoney(byGroupId[item.groupId].subtotal + line.netTotal);
+    byGroupId[item.groupId].itemCount += 1;
+  }
+
+  let groupsDiscountTotal = 0;
+  for (const g of groups) {
+    const entry = byGroupId[g.id];
+    const disc = computeGroupDiscountAmount(entry.subtotal, g);
+    entry.discountAmount = disc;
+    entry.netTotal = roundMoney(Math.max(0, entry.subtotal - disc));
+    groupsDiscountTotal = roundMoney(groupsDiscountTotal + disc);
+  }
+
+  return { byGroupId, groupsDiscountTotal };
+}
+
 export function computeQuotationTotals(
   items: QuotationItem[],
   discountIls: number,
   taxMode: 'exclusive' | 'inclusive' | 'none',
   vatRatePercent: number,
-  extraBeforeDiscountIls = 0
+  extraBeforeDiscountIls = 0,
+  groups?: QuotationProductGroup[]
 ) {
   let itemsGrossTotal = 0;
   let itemsDiscountTotal = 0;
@@ -465,8 +525,9 @@ export function computeQuotationTotals(
     itemsDiscountTotal = roundMoney(itemsDiscountTotal + line.discountAmount);
     itemsSellTotal = roundMoney(itemsSellTotal + line.netTotal);
   }
+  const { groupsDiscountTotal } = computeGroupFinancials(items || [], groups);
   const safeExtras = roundMoney(Math.max(0, Number(extraBeforeDiscountIls) || 0));
-  const rawSubTotal = roundMoney(Math.max(0, itemsSellTotal + safeExtras));
+  const rawSubTotal = roundMoney(Math.max(0, itemsSellTotal - groupsDiscountTotal + safeExtras));
   const clampedDiscount = roundMoney(Math.min(rawSubTotal, Math.max(0, Number(discountIls) || 0)));
   const netAfterDiscount = roundMoney(Math.max(0, rawSubTotal - clampedDiscount));
   const taxRate = Math.max(0, Number(vatRatePercent ?? 16) || 0) / 100;
@@ -487,6 +548,7 @@ export function computeQuotationTotals(
   return {
     itemsGrossTotal,
     itemsDiscountTotal,
+    groupsDiscountTotal,
     itemsSellTotal,
     extraChargesTotal: safeExtras,
     rawSubTotal,
@@ -581,11 +643,12 @@ export function buildAutoProjectTitle(params: {
 export function resolveQuotationFinancials(
   quotation: Pick<
     SavedQuotation,
-    'items' | 'discount' | 'taxMode' | 'pricing' | 'extraCharges' | 'isComparisonOffer' | 'comparisonOffers'
+    'items' | 'groups' | 'discount' | 'taxMode' | 'pricing' | 'extraCharges' | 'isComparisonOffer' | 'comparisonOffers'
   >,
   vatRatePercent: number
 ) {
   const items = quotation.items || [];
+  const groups = quotation.groups;
   const discount = Math.max(0, Number(quotation.discount) || 0);
   const taxMode = quotation.taxMode || 'inclusive';
   const pr = quotation.pricing;
@@ -606,6 +669,7 @@ export function resolveQuotationFinancials(
     const taxCalc = computeTaxFromGrossBeforeDiscount(rawSub, effDiscount, taxMode, vatRatePercent);
     return {
       itemsDiscountTotal: 0,
+      groupsDiscountTotal: 0,
       extraChargesTotal: 0,
       rawSubTotal: rawSub,
       discount: effDiscount,
@@ -637,6 +701,7 @@ export function resolveQuotationFinancials(
     );
     return {
       itemsDiscountTotal: 0,
+      groupsDiscountTotal: 0,
       extraChargesTotal,
       rawSubTotal: taxCalc.rawSubTotal,
       discount: taxCalc.discount,
@@ -649,9 +714,10 @@ export function resolveQuotationFinancials(
   if (items.length > 0) {
     // Avoid double-counting if legacy srv-* items are already inside items[]
     const extraOverheads = roundMoney((containsLegacySrv ? 0 : overheadFromPricing) + extraChargesTotal);
-    const totals = computeQuotationTotals(items, discount, taxMode, vatRatePercent, extraOverheads);
+    const totals = computeQuotationTotals(items, discount, taxMode, vatRatePercent, extraOverheads, groups);
     return {
       itemsDiscountTotal: totals.itemsDiscountTotal,
+      groupsDiscountTotal: totals.groupsDiscountTotal,
       extraChargesTotal,
       rawSubTotal: totals.rawSubTotal,
       discount: totals.discount,
@@ -676,6 +742,7 @@ export function resolveQuotationFinancials(
     );
     return {
       itemsDiscountTotal: 0,
+      groupsDiscountTotal: 0,
       extraChargesTotal,
       rawSubTotal: taxCalc.rawSubTotal,
       discount: taxCalc.discount,
@@ -688,6 +755,7 @@ export function resolveQuotationFinancials(
   const emptyTotals = computeQuotationTotals([], discount, taxMode, vatRatePercent, combinedOverhead);
   return {
     itemsDiscountTotal: 0,
+    groupsDiscountTotal: 0,
     extraChargesTotal,
     rawSubTotal: emptyTotals.rawSubTotal,
     discount: emptyTotals.discount,
@@ -795,10 +863,12 @@ export function summarizeQuotationSystem(
   quotation: Pick<
     SavedQuotation,
     | 'items'
+    | 'groups'
     | 'systemSpec'
     | 'pricing'
     | 'discount'
     | 'taxMode'
+    | 'extraCharges'
     | 'kwhTariffIls'
     | 'bmsCountOverride'
     | 'cabinetCountOverride'
@@ -1137,10 +1207,12 @@ export function computeQuotationInternalCosting(
   quotation: Pick<
     SavedQuotation,
     | 'items'
+    | 'groups'
     | 'systemSpec'
     | 'pricing'
     | 'discount'
     | 'taxMode'
+    | 'extraCharges'
     | 'kwhTariffIls'
     | 'bmsCountOverride'
     | 'cabinetCountOverride'
@@ -1324,6 +1396,7 @@ export function buildQuotationVersionSnapshot(
     system: q.systemSpec ? JSON.parse(JSON.stringify(q.systemSpec)) : undefined,
     pricing: q.pricing ? { ...q.pricing } : undefined,
     items: q.items.map((it) => ({ ...it })),
+    groups: q.groups ? q.groups.map((g) => ({ ...g })) : undefined,
     discount: q.discount,
     taxMode: q.taxMode,
     currency: q.currency,
@@ -1334,6 +1407,7 @@ export function buildQuotationVersionSnapshot(
     deliveryTerms: q.deliveryTerms,
     notes: q.notes,
     templateType: q.templateType,
+    documentLang: q.documentLang,
     preparedBy: q.preparedBy,
     reviewedBy: q.reviewedBy,
     systemDescription: q.systemDescription,
@@ -1415,10 +1489,12 @@ export function buildVersionComparisonMatrix(
     summary: summarizeQuotationSystem(
       {
         items: v.items,
+        groups: v.groups,
         systemSpec: v.system,
         pricing: v.pricing,
         discount: v.discount,
         taxMode: v.taxMode,
+        extraCharges: v.extraCharges,
       },
       products,
       vatRate
@@ -1558,6 +1634,12 @@ export function buildContractDraftFromQuotation(
     pricing,
     discount,
     taxMode,
+    currency: chosenVer?.currency ?? q.currency,
+    exchangeRate: chosenVer?.exchangeRate ?? q.exchangeRate,
+    extraCharges: chosenVer?.extraCharges ?? q.extraCharges,
+    paymentTerms: chosenVer?.paymentTerms ?? q.paymentTerms,
+    deliveryTerms: chosenVer?.deliveryTerms ?? q.deliveryTerms,
+    warrantyTerms: q.warrantyTerms,
     notes: [
       notes,
       chosenVer?.paymentTerms || q.paymentTerms ? `شروط الدفع: ${chosenVer?.paymentTerms || q.paymentTerms}` : '',
@@ -1568,3 +1650,416 @@ export function buildContractDraftFromQuotation(
     nonce: Date.now(),
   };
 }
+
+// ---------- Quotation Productivity Persistence Helpers (Favorites, Recents, Draft Autosave & Reusable Templates) ----------
+
+export const FAVORITE_PRODUCTS_STORAGE_KEY = 'rawafid_favorite_products_v1';
+export const RECENT_PRODUCTS_STORAGE_KEY = 'rawafid_recent_products_v1';
+export const QUOTATION_DRAFT_STORAGE_KEY = 'rawafid_quotation_draft_v1';
+export const QUOTATION_TEMPLATES_STORAGE_KEY = 'rawafid_quotation_templates_v1';
+
+function canUseStorage(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+  } catch {
+    return false;
+  }
+}
+
+export function getFavoriteProductIds(): string[] {
+  if (!canUseStorage()) return [];
+  try {
+    const raw = window.localStorage.getItem(FAVORITE_PRODUCTS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function toggleFavoriteProductId(productId: string): string[] {
+  const prev = getFavoriteProductIds();
+  const next = prev.includes(productId)
+    ? prev.filter((id) => id !== productId)
+    : [productId, ...prev].slice(0, 60);
+  if (canUseStorage()) {
+    try {
+      window.localStorage.setItem(FAVORITE_PRODUCTS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return next;
+}
+
+export function getRecentProductIds(): string[] {
+  if (!canUseStorage()) return [];
+  try {
+    const raw = window.localStorage.getItem(RECENT_PRODUCTS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentProductId(productId: string): string[] {
+  if (!productId) return getRecentProductIds();
+  const prev = getRecentProductIds();
+  const next = [productId, ...prev.filter((id) => id !== productId)].slice(0, 24);
+  if (canUseStorage()) {
+    try {
+      window.localStorage.setItem(RECENT_PRODUCTS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return next;
+}
+
+export function loadQuotationBuilderDraft<T>(): T | null {
+  if (!canUseStorage()) return null;
+  try {
+    const raw = window.localStorage.getItem(QUOTATION_DRAFT_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveQuotationBuilderDraft<T>(draft: T): void {
+  if (!canUseStorage()) return;
+  try {
+    window.localStorage.setItem(QUOTATION_DRAFT_STORAGE_KEY, JSON.stringify(draft));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearQuotationBuilderDraft(): void {
+  if (!canUseStorage()) return;
+  try {
+    window.localStorage.removeItem(QUOTATION_DRAFT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export const BUILTIN_QUOTATION_BUNDLES: QuotationTemplateBundle[] = [
+  {
+    id: 'bundle-solar-6kw-hybrid',
+    name: 'باقة منزلية هجينة 6kW مع تخزين 5kWh',
+    description: 'حزمة متكاملة للمنازل تشمل الألواح والانفيرتر والبطارية والتركيب والحماية',
+    category: 'residential',
+    isBuiltIn: true,
+    taxMode: 'inclusive',
+    discount: 0,
+    extraCharges: { installation: 1600, transport: 0, labor: 0, other: 0 },
+    paymentTerms: '50% دفعة أولى عند توقيع العرض، 40% عند توريد المعدات، 10% عند التسليم والتشغيل.',
+    deliveryTerms: 'التوريد والتركيب والتشغيل خلال 5 إلى 7 أيام عمل من تأكيد الطلب.',
+    warrantyTerms: 'ضمان 12 سنة تصنيع و25 سنة أداء للألواح، و5 سنوات للانفيرتر والبطاريات.',
+    groups: [
+      { id: 'grp-panels', title: 'الألواح الشمسية', description: 'ألواح عالية الكفاءة N-Type', order: 0 },
+      { id: 'grp-power', title: 'العاكس والتخزين (Inverter & Storage)', description: 'نظام التحويل والتخزين الهجين', order: 1 },
+      { id: 'grp-bos', title: 'الحماية والتمديدات والهياكل', description: 'قواطع DC/AC وكوابل وهياكل التثبيت', order: 2 },
+    ],
+    items: [
+      {
+        productId: 'bundle-6kw-panel',
+        name: 'ألواح شمسية Jinko 620W N-Type',
+        specs: 'قدرة 620 واط أحادي البلورة عالي الكفاءة',
+        unit: 'لوح',
+        warranty: '12/25 سنة',
+        qty: 10,
+        price: 385,
+        category: 'panels',
+        groupId: 'grp-panels',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-6kw-inv',
+        name: 'انفيرتر Deye 5kW Hybrid 1-Phase',
+        specs: 'SUN-5K-OG01LP1-EU-AM2 MPPT ثنائي',
+        unit: 'قطعة',
+        warranty: '5 سنوات',
+        qty: 1,
+        price: 2150,
+        category: 'inverters',
+        groupId: 'grp-power',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-6kw-bat',
+        name: 'بطارية ليثيوم Deye SE-F5 PLUS (5kWh LV)',
+        specs: 'LiFePO4 51.2V 100Ah 6000+ دورة شحن',
+        unit: 'قطعة',
+        warranty: '5 سنوات',
+        qty: 1,
+        price: 3480,
+        category: 'batteries',
+        groupId: 'grp-power',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-6kw-bos',
+        name: 'طقم حماية DC/AC وتأريض وكوابل شمسية 6 ملم',
+        specs: 'قواطع DC + SPD + مانع صواعق + تأريض',
+        unit: 'طقم',
+        warranty: 'سنة',
+        qty: 1,
+        price: 1150,
+        category: 'breakers',
+        groupId: 'grp-bos',
+        isCustom: true,
+      },
+    ],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'bundle-solar-10kw-hybrid',
+    name: 'باقة فيلا / منزل كبير 10kW مع تخزين 16kWh',
+    description: 'تشغيل أحمال منزلية كبيرة وتكييف مع سعة تخزين 16kWh لليل والانقطاع',
+    category: 'hybrid',
+    isBuiltIn: true,
+    taxMode: 'inclusive',
+    discount: 0,
+    extraCharges: { installation: 2500, transport: 0, labor: 0, other: 0 },
+    paymentTerms: '50% دفعة أولى، 40% عند التوريد، 10% بعد التشغيل والفحص.',
+    deliveryTerms: 'مدة التوريد والتركيب من 7 إلى 10 أيام عمل.',
+    warrantyTerms: 'ضمان 25 سنة أداء للألواح و5 سنوات للانفيرتر والبطارية.',
+    groups: [
+      { id: 'grp-panels', title: 'الألواح الشمسية', order: 0 },
+      { id: 'grp-power', title: 'الانفيرتر والبطاريات', order: 1 },
+      { id: 'grp-bos', title: 'الهياكل والحماية والتوصيل', order: 2 },
+    ],
+    items: [
+      {
+        productId: 'bundle-10kw-panel',
+        name: 'ألواح شمسية Jinko 620W N-Type',
+        specs: 'إجمالي قدرة الألواح 9.92 kWp',
+        unit: 'لوح',
+        warranty: '12/25 سنة',
+        qty: 16,
+        price: 385,
+        category: 'panels',
+        groupId: 'grp-panels',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-10kw-inv',
+        name: 'انفيرتر Deye 10kW Hybrid 1-Phase',
+        specs: 'SUN-10KSG02LP1-EU-AM3',
+        unit: 'قطعة',
+        warranty: '5 سنوات',
+        qty: 1,
+        price: 6900,
+        category: 'inverters',
+        groupId: 'grp-power',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-10kw-bat',
+        name: 'خزانة بطاريات ليثيوم 16kWh (LVTOPSUN / Deye)',
+        specs: 'تخزين مركزي 314Ah آمن وعالي العمر',
+        unit: 'قطعة',
+        warranty: '5 سنوات',
+        qty: 1,
+        price: 7200,
+        category: 'batteries',
+        groupId: 'grp-power',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-10kw-bos',
+        name: 'لوحة قواطع الحماية والتمديدات والهيكل المعدني',
+        specs: 'هيكل مجلفن ضد الصدأ + كوابل DC 6mm + حماية SPD',
+        unit: 'طقم',
+        warranty: 'سنتان',
+        qty: 1,
+        price: 1850,
+        category: 'mounting',
+        groupId: 'grp-bos',
+        isCustom: true,
+      },
+    ],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'bundle-solar-30kw-commercial',
+    name: 'باقة تجارية 30kW ثلاثي الطور (3-Phase HV)',
+    description: 'مصممة للمصانع والشركات والمزارع بجهد عالٍ 3 فاز وكفاءة قصوى',
+    category: 'commercial',
+    isBuiltIn: true,
+    taxMode: 'exclusive',
+    discount: 0,
+    extraCharges: { installation: 5600, transport: 650, labor: 0, other: 0 },
+    paymentTerms: '40% دفعة توقيع، 40% عند توريد المعدات، 20% عند التسليم.',
+    deliveryTerms: 'خلال 10 إلى 14 يوم عمل شامل مخططات الربط الهندسية.',
+    warrantyTerms: '12/25 سنة للألواح و5 سنوات للانفيرتر والبطاريات عالية الفولتية.',
+    groups: [
+      { id: 'grp-panels', title: 'مصفوفة الألواح الشمسية (29.76 kWp)', order: 0 },
+      { id: 'grp-power', title: 'انفيرتر 3 فاز ونظام البطاريات HV', order: 1 },
+      { id: 'grp-bos', title: 'القواطع والأعمال الميدانية', order: 2 },
+    ],
+    items: [
+      {
+        productId: 'bundle-30kw-panel',
+        name: 'ألواح شمسية Jinko 620W N-Type',
+        specs: '48 لوح بقدرة إجمالية 29.76 kWp',
+        unit: 'لوح',
+        warranty: '12/25 سنة',
+        qty: 48,
+        price: 380,
+        category: 'panels',
+        groupId: 'grp-panels',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-30kw-inv',
+        name: 'انفيرتر Deye 30kW HV 3-Phase',
+        specs: 'SUN-30K-SG02HP3-EU-AM3',
+        unit: 'قطعة',
+        warranty: '5 سنوات',
+        qty: 1,
+        price: 12650,
+        category: 'inverters',
+        groupId: 'grp-power',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-30kw-bat',
+        name: 'وحدات بطاريات Deye BOS-G Pro 5.12kWh HV',
+        specs: '6 وحدات = 30.72 kWh تخزين جهد عالٍ',
+        unit: 'قطعة',
+        warranty: '5 سنوات',
+        qty: 6,
+        price: 3360,
+        category: 'batteries',
+        groupId: 'grp-power',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-30kw-bms',
+        name: 'وحدة إدارة البطاريات BMS HV',
+        unit: 'قطعة',
+        warranty: '5 سنوات',
+        qty: 1,
+        price: 3360,
+        category: 'batteries',
+        groupId: 'grp-power',
+        isCustom: true,
+      },
+      {
+        productId: 'bundle-30kw-bos',
+        name: 'لوحة قواطع ثلاثية الطور وتجهيزات الحماية والربط',
+        unit: 'طقم',
+        warranty: 'سنتان',
+        qty: 1,
+        price: 2950,
+        category: 'breakers',
+        groupId: 'grp-bos',
+        isCustom: true,
+      },
+    ],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+export function loadQuotationTemplates(): QuotationTemplateBundle[] {
+  const custom: QuotationTemplateBundle[] = [];
+  if (canUseStorage()) {
+    try {
+      const raw = window.localStorage.getItem(QUOTATION_TEMPLATES_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item.id === 'string' && typeof item.name === 'string') {
+            custom.push(item as QuotationTemplateBundle);
+          }
+        }
+      }
+    } catch {
+      // ignore invalid storage payload
+    }
+  }
+  return [...custom, ...BUILTIN_QUOTATION_BUNDLES];
+}
+
+export function saveQuotationTemplate(
+  template: QuotationTemplateBundle
+): QuotationTemplateBundle[] {
+  const clean: QuotationTemplateBundle = {
+    ...template,
+    isBuiltIn: false,
+    groups: (template.groups || []).map((g) => ({ ...g })),
+    items: (template.items || []).map((it) => ({ ...it })),
+    updatedAt: new Date().toISOString(),
+  };
+  const existingCustom = loadQuotationTemplates().filter((t) => !t.isBuiltIn && t.id !== clean.id);
+  const nextCustom = [clean, ...existingCustom].slice(0, 40);
+  if (canUseStorage()) {
+    try {
+      window.localStorage.setItem(QUOTATION_TEMPLATES_STORAGE_KEY, JSON.stringify(nextCustom));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return [...nextCustom, ...BUILTIN_QUOTATION_BUNDLES];
+}
+
+export function deleteQuotationTemplate(id: string): QuotationTemplateBundle[] {
+  const nextCustom = loadQuotationTemplates().filter((t) => !t.isBuiltIn && t.id !== id);
+  if (canUseStorage()) {
+    try {
+      window.localStorage.setItem(QUOTATION_TEMPLATES_STORAGE_KEY, JSON.stringify(nextCustom));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return [...nextCustom, ...BUILTIN_QUOTATION_BUNDLES];
+}
+
+export function instantiateQuotationBundle(
+  bundle: QuotationTemplateBundle
+): {
+  groups: QuotationProductGroup[];
+  items: QuotationItem[];
+  extraCharges?: QuotationExtraCharges;
+  taxMode?: 'exclusive' | 'inclusive' | 'none';
+  discount?: number;
+  paymentTerms?: string;
+  deliveryTerms?: string;
+  warrantyTerms?: string;
+  notes?: string;
+} {
+  const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const idMap = new Map<string, string>();
+  const groups: QuotationProductGroup[] = (bundle.groups || []).map((g, idx) => {
+    const newId = `qgrp-${stamp}-${idx}`;
+    idMap.set(g.id, newId);
+    return {
+      ...g,
+      id: newId,
+      order: idx,
+    };
+  });
+  const items: QuotationItem[] = (bundle.items || []).map((it) => ({
+    ...it,
+    groupId: it.groupId ? idMap.get(it.groupId) || it.groupId : undefined,
+  }));
+  return {
+    groups,
+    items,
+    extraCharges: bundle.extraCharges ? { ...bundle.extraCharges } : undefined,
+    taxMode: bundle.taxMode,
+    discount: bundle.discount,
+    paymentTerms: bundle.paymentTerms,
+    deliveryTerms: bundle.deliveryTerms,
+    warrantyTerms: bundle.warrantyTerms,
+    notes: bundle.notes,
+  };
+}
+

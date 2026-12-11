@@ -99,6 +99,7 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
       systemSpec: ver.system,
       pricing: ver.pricing,
       items: ver.items,
+      groups: ver.groups ?? quotation.groups,
       discount: ver.discount,
       taxMode: ver.taxMode,
       notes: ver.notes,
@@ -109,6 +110,12 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
       showItemPrices: ver.showItemPrices ?? quotation.showItemPrices,
       isComparisonOffer: ver.isComparisonOffer ?? quotation.isComparisonOffer,
       comparisonOffers: ver.comparisonOffers ?? quotation.comparisonOffers,
+      currency: ver.currency ?? quotation.currency,
+      exchangeRate: ver.exchangeRate ?? quotation.exchangeRate,
+      extraCharges: ver.extraCharges ?? quotation.extraCharges,
+      paymentTerms: ver.paymentTerms ?? quotation.paymentTerms,
+      deliveryTerms: ver.deliveryTerms ?? quotation.deliveryTerms,
+      documentLang: ver.documentLang ?? quotation.documentLang,
     };
   }, [quotation, selectedVersionNo]);
 
@@ -194,6 +201,37 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
             products={products}
             vatRate={vatRate}
           />
+
+          {(effectiveQuotation.internalNotes?.trim() || (effectiveQuotation.groups && effectiveQuotation.groups.length > 0)) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {effectiveQuotation.groups && effectiveQuotation.groups.length > 0 && (
+                <div className="bg-slate-950/75 border border-slate-800 rounded-2xl p-3.5 text-xs space-y-1.5">
+                  <div className="font-bold text-slate-200">
+                    مجموعات العرض ({effectiveQuotation.groups.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {effectiveQuotation.groups.map((g) => (
+                      <span
+                        key={g.id}
+                        className="px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 text-slate-300 text-[11px]"
+                      >
+                        {g.title}
+                        {g.discountPercent ? ` (-${g.discountPercent}%)` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {effectiveQuotation.internalNotes?.trim() && (
+                <div className="bg-amber-950/20 border border-amber-500/30 rounded-2xl p-3.5 text-xs space-y-1">
+                  <div className="font-bold text-amber-300">ملاحظات داخلية للفريق (لا تظهر للعميل)</div>
+                  <p className="text-slate-300 whitespace-pre-line leading-relaxed text-[11px]">
+                    {effectiveQuotation.internalNotes.trim()}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Row 3: Quick KPI Strip */}
           <KPICards
