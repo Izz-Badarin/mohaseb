@@ -6,9 +6,12 @@ import {
   Phone,
   X,
 } from 'lucide-react';
-import { Product, SavedQuotation } from '../../types';
+import { Product, SavedContract, SavedQuotation } from '../../types';
 import {
-  normalizeQuotationStatus,
+  canConvertQuotationToContract,
+  getEffectiveQuotationStatus,
+  getQuotationExpiryDate,
+  isQuotationLockedForDirectEdit,
   QUOTATION_STATUS_META,
 } from '../../services/quotationWorkflow';
 import { buildWhatsAppUrl } from '../../utils/whatsapp';
@@ -23,6 +26,7 @@ import { QuickActions } from './QuickActions';
 interface QuotationDetailsDrawerProps {
   quotation: SavedQuotation | null;
   products: Product[];
+  savedContracts?: SavedContract[];
   formatMoney: (ils: number) => string;
   vatRate?: number;
   isExportingPdf?: boolean;
@@ -45,6 +49,7 @@ interface QuotationDetailsDrawerProps {
 export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
   quotation,
   products,
+  savedContracts = [],
   formatMoney,
   vatRate = 16,
   isExportingPdf = false,
@@ -109,8 +114,11 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
 
   if (!quotation || !effectiveQuotation) return null;
 
-  const statusKey = normalizeQuotationStatus(effectiveQuotation.status);
+  const statusKey = getEffectiveQuotationStatus(effectiveQuotation);
   const statusMeta = QUOTATION_STATUS_META[statusKey];
+  const convertCheck = canConvertQuotationToContract(quotation, savedContracts);
+  const isLockedRecord = isQuotationLockedForDirectEdit(quotation.status);
+  const expiryIso = getQuotationExpiryDate(quotation.date, quotation.validityDays);
   const currentVer = quotation.currentVersion || 1;
   const waText = buildWaText(effectiveQuotation);
   const mailtoHref = buildMailtoUrl(effectiveQuotation);
@@ -147,8 +155,13 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
               {selectedVersionNo === currentVer ? ' (الحالي)' : ''}
             </span>
             <span className="hidden sm:inline text-[11px] text-slate-400 font-mono tabular-nums">
-              · آخر تحديث: {(quotation.updatedAt || quotation.date).split('T')[0]}
+              · انتهاء: {expiryIso}
             </span>
+            {isLockedRecord && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+                سجل معتمد محمي
+              </span>
+            )}
           </div>
 
           <button
@@ -209,6 +222,7 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
           {/* Row 5: Quick Actions */}
           <QuickActions
             quotation={effectiveQuotation}
+            savedContracts={savedContracts}
             waMessageText={waText}
             mailtoUrl={mailtoHref}
             isExportingPdf={isExportingPdf}
@@ -220,7 +234,11 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
             onArchiveToggle={() => onArchiveToggle(quotation)}
             onDelete={() => onDelete(quotation)}
             onConvertToContract={
-              onConvertToContract ? () => setConfirmConvertOpen(true) : undefined
+              onConvertToContract && convertCheck.allowed
+                ? () => setConfirmConvertOpen(true)
+                : onConvertToContract
+                  ? () => setConfirmConvertOpen(true)
+                  : undefined
             }
           />
         </div>
@@ -250,12 +268,12 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
           {onConvertToContract && (
             <button
               type="button"
-              disabled={statusKey !== 'accepted'}
+              disabled={!convertCheck.allowed}
               onClick={() => {
-                if (statusKey === 'accepted') setConfirmConvertOpen(true);
+                if (convertCheck.allowed) setConfirmConvertOpen(true);
               }}
               className={`flex-1 min-h-[44px] px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 ${
-                statusKey === 'accepted'
+                convertCheck.allowed
                   ? 'bg-sky-500 text-slate-950'
                   : 'bg-slate-800 text-slate-500 cursor-not-allowed'
               }`}
@@ -268,7 +286,7 @@ export const QuotationDetailsDrawer: React.FC<QuotationDetailsDrawerProps> = ({
       </aside>
 
       {/* Safe Convert-to-Contract Confirmation Dialog */}
-      {confirmConvertOpen && statusKey === 'accepted' && onConvertToContract && (
+      {confirmConvertOpen && convertCheck.allowed && onConvertToContract && (
         <div
           className="fixed inset-0 z-60 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={(e) => {

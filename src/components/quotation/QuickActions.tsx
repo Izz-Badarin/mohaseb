@@ -12,12 +12,16 @@ import {
   Printer,
   Trash2,
 } from 'lucide-react';
-import { SavedQuotation } from '../../types';
-import { normalizeQuotationStatus } from '../../services/quotationWorkflow';
+import { SavedContract, SavedQuotation } from '../../types';
+import {
+  canConvertQuotationToContract,
+  getEffectiveQuotationStatus,
+} from '../../services/quotationWorkflow';
 import { buildWhatsAppUrl } from '../../utils/whatsapp';
 
 interface QuickActionsProps {
   quotation: SavedQuotation;
+  savedContracts?: SavedContract[];
   waMessageText: string;
   mailtoUrl: string;
   isExportingPdf?: boolean;
@@ -33,6 +37,7 @@ interface QuickActionsProps {
 
 export const QuickActions: React.FC<QuickActionsProps> = ({
   quotation,
+  savedContracts = [],
   waMessageText,
   mailtoUrl,
   isExportingPdf = false,
@@ -46,8 +51,9 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
   onDelete,
 }) => {
   const waHref = buildWhatsAppUrl(quotation.clientPhone || '', waMessageText);
-  const normStatus = normalizeQuotationStatus(quotation.status);
-  const canConvert = normStatus === 'accepted';
+  const normStatus = getEffectiveQuotationStatus(quotation);
+  const convertCheck = canConvertQuotationToContract(quotation, savedContracts);
+  const canConvert = convertCheck.allowed;
 
   return (
     <div className="bg-slate-950/85 border border-slate-800 rounded-2xl p-4 space-y-3">

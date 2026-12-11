@@ -4,11 +4,13 @@ import {
   Product,
   QuotationComparisonOffer,
   QuotationContractDraft,
+  QuotationExtraCharges,
   QuotationItem,
   QuotationPricingBreakdown,
   QuotationPricingMode,
   QuotationSystemSpec,
   QuotationTemplateType,
+  SavedContract,
   SavedQuotation,
   SolarSystemPackage,
 } from '../types';
@@ -58,6 +60,7 @@ import {
   Trash2,
   TrendingUp,
   User,
+  UserPlus,
   Wrench,
   X,
   Zap,
@@ -77,6 +80,8 @@ import {
   calculateProjectCost,
   calculateProfit,
   calculateProfitMargin,
+  canConvertQuotationToContract,
+  computeItemLineFinancials,
   computePricingFromBreakdown,
   computeQuotationInternalCosting,
   computeSolarArrayKwp,
@@ -84,16 +89,22 @@ import {
   DEFAULT_QUOTATION_NOTES,
   ensureQuotationVersionsInitialized,
   estimateMonthlyKwhFromPanels,
+  generateUniqueQuotationNumber,
+  getEffectiveQuotationStatus,
   getPrimaryComparisonOffer,
+  getQuotationExpiryDate,
+  isQuotationLockedForDirectEdit,
   KANBAN_COLUMNS,
   NormalizedQuotationStatus,
   normalizeQuotationStatus,
+  QUOTATION_CURRENCY_META,
   QUOTATION_STATUS_META,
   READY_CAPACITY_PRESETS,
   ReadyCapacityPreset,
   resolveQuotationFinancials,
   sanitizeQuotationNotes,
   splitLegacyServiceItems,
+  sumQuotationExtraCharges,
   summarizeQuotationSystem,
   validateQuotationTransition,
 } from '../services/quotationWorkflow';
@@ -111,9 +122,11 @@ interface QuotationBuilderViewProps {
   clients?: Client[];
   solarSystems?: SolarSystemPackage[];
   savedQuotations: SavedQuotation[];
+  savedContracts?: SavedContract[];
   actorName?: string;
   initialFocusQuoteId?: string | null;
   onClearFocusQuoteId?: () => void;
+  onAddClient?: (client: Client) => void;
   onSaveQuotation: (quotation: SavedQuotation) => void;
   onDeleteQuotation: (id: string) => void;
   onConvertToContract?: (draft: QuotationContractDraft) => { contractId: string; contractNumber: string } | void;
@@ -144,9 +157,11 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   clients = [],
   solarSystems = [],
   savedQuotations,
+  savedContracts = [],
   actorName = 'الإدارة',
   initialFocusQuoteId,
   onClearFocusQuoteId,
+  onAddClient,
   onSaveQuotation,
   onDeleteQuotation,
   onConvertToContract,
@@ -162,7 +177,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   // Builder core state
   const [activeQuoteId, setActiveQuoteId] = useState<string>('');
   const [quotationNumber, setQuotationNumber] = useState<string>(
-    () => `QT-2026-${String(savedQuotations.length + 1001).padStart(4, '0')}`
+    () => generateUniqueQuotationNumber(savedQuotations)
   );
   const [quoteDate, setQuoteDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [validityDays, setValidityDays] = useState<number>(15);
@@ -179,6 +194,17 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const [taxMode, setTaxMode] = useState<'exclusive' | 'inclusive' | 'none'>('inclusive');
   const [discountIls, setDiscountIls] = useState<number>(0);
   const [notes, setNotes] = useState<string>(DEFAULT_QUOTATION_NOTES);
+  const [paymentTerms, setPaymentTerms] = useState<string>('50% دفعة مقدمة عند التوقيع و50% عند التوريد والتشغيل.');
+  const [deliveryTerms, setDeliveryTerms] = useState<string>('مدة التوريد والتركيب 5-7 أيام عمل من تاريخ الدفعة الأولى.');
+  const [warrantyTerms, setWarrantyTerms] = useState<string>('حسب كفالة المصنع والوكيل الموضحة في جدول المواصفات.');
+  const [quoteCurrency, setQuoteCurrency] = useState<'ILS' | 'USD' | 'JOD'>('ILS');
+  const [quoteExchangeRate, setQuoteExchangeRate] = useState<number>(1);
+  const [extraCharges, setExtraCharges] = useState<QuotationExtraCharges>({
+    installation: 0,
+    transport: 0,
+    labor: 0,
+    other: 0,
+  });
   const [templateType, setTemplateType] = useState<QuotationTemplateType>('professional');
   const [preparedBy, setPreparedBy] = useState<string>(
     settings.managers[0]?.name || 'مالك حريبات'
@@ -204,6 +230,16 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const [currentVersion, setCurrentVersion] = useState<number>(1);
   const [systemSpec, setSystemSpec] = useState<QuotationSystemSpec | undefined>(undefined);
 
+  // Inline Quick Customer Creation State
+  const [inlineClientOpen, setInlineClientOpen] = useState(false);
+  const [newClientForm, setNewClientForm] = useState({
+    name: '',
+    phone: '',
+    address: 'الخليل - فلسطين',
+    email: '',
+    taxNumber: '',
+  });
+
   // Unified Live Pricing State
   const [pricingMode, setPricingMode] = useState<QuotationPricingMode>('sell_prices');
   const [steelCost, setSteelCost] = useState<number>(0);
@@ -223,6 +259,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
 
   const [customName, setCustomName] = useState('');
   const [customDescription, setCustomDescription] = useState('');
+  const [customUnit, setCustomUnit] = useState('قطعة');
   const [customWarranty, setCustomWarranty] = useState('حسب مواصفات الوكيل');
   const [customQty, setCustomQty] = useState(1);
   const [customCostDisplay, setCustomCostDisplay] = useState(400);
@@ -286,8 +323,17 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   }, [initialFocusQuoteId, normalizedQuotations, onClearFocusQuoteId]);
 
   const nextQuotationNumber = useMemo(
-    () => `QT-2026-${String(normalizedQuotations.length + 1001).padStart(4, '0')}`,
-    [normalizedQuotations.length]
+    () => generateUniqueQuotationNumber(normalizedQuotations),
+    [normalizedQuotations]
+  );
+
+  const loadedQuoteRecord = useMemo(
+    () => (activeQuoteId ? normalizedQuotations.find((q) => q.id === activeQuoteId) : undefined),
+    [activeQuoteId, normalizedQuotations]
+  );
+  const isEditingLockedRecord = useMemo(
+    () => isQuotationLockedForDirectEdit(loadedQuoteRecord?.status),
+    [loadedQuoteRecord]
   );
 
   // Dashboard KPIs
@@ -301,12 +347,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     let convertedValueIls = 0;
 
     activeList.forEach((sq) => {
-      const st = normalizeQuotationStatus(sq.status);
+      const st = getEffectiveQuotationStatus(sq);
       const sum = summarizeQuotationSystem(sq, products, vatRate);
       totalValueIls += sum.finalPrice;
-      if (st === 'negotiation') negotiationCount += 1;
+      if (st === 'negotiation' || st === 'pending' || st === 'sent') negotiationCount += 1;
       if (st === 'accepted') acceptedCount += 1;
-      if (st === 'rejected') rejectedCount += 1;
+      if (st === 'rejected' || st === 'expired') rejectedCount += 1;
       if (st === 'converted') {
         convertedCount += 1;
         convertedValueIls += sum.finalPrice;
@@ -365,7 +411,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     const todayIso = now.toISOString().split('T')[0];
 
     return normalizedQuotations.filter((sq) => {
-      const st = normalizeQuotationStatus(sq.status);
+      const st = getEffectiveQuotationStatus(sq);
       if (quoteSubView === 'archive') {
         if (!sq.isArchived && st !== 'cancelled') return false;
       } else {
@@ -421,15 +467,24 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
   const builderItemsSellTotal = useMemo(
     () =>
       items.reduce(
-        (sum, it) => sum + Math.max(0, Number(it.qty) || 0) * Math.max(0, Number(it.price) || 0),
+        (sum, it) => sum + computeItemLineFinancials(it).netTotal,
         0
       ),
     [items]
   );
 
+  const builderStructuredExtrasTotal = useMemo(
+    () => sumQuotationExtraCharges(extraCharges),
+    [extraCharges]
+  );
+
   const builderOverheadCost = useMemo(
-    () => Math.max(0, Number(steelCost) || 0) + Math.max(0, Number(breakersCost) || 0) + Math.max(0, Number(extraCosts) || 0),
-    [steelCost, breakersCost, extraCosts]
+    () =>
+      Math.max(0, Number(steelCost) || 0) +
+      Math.max(0, Number(breakersCost) || 0) +
+      Math.max(0, Number(extraCosts) || 0) +
+      builderStructuredExtrasTotal,
+    [steelCost, breakersCost, extraCosts, builderStructuredExtrasTotal]
   );
 
   const builderProjectCost = useMemo(
@@ -439,9 +494,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         products,
         steelCost,
         protectionCost: breakersCost,
-        extraCost: extraCosts,
+        extraCost: extraCosts + builderStructuredExtrasTotal,
       }),
-    [items, products, steelCost, breakersCost, extraCosts]
+    [items, products, steelCost, breakersCost, extraCosts, builderStructuredExtrasTotal]
   );
 
   const currentPricingSnapshot: QuotationPricingBreakdown = useMemo(() => {
@@ -464,7 +519,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         materials: builderMaterialPurchaseCost,
         steelAndInstallation: steelCost,
         breakersAndAccessories: breakersCost,
-        extraCosts,
+        extraCosts: extraCosts + builderStructuredExtrasTotal,
         profit: profitCost,
         pricingMode: 'cost_plus',
       });
@@ -478,7 +533,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       materials: builderMaterialPurchaseCost,
       steelAndInstallation: Math.max(0, Number(steelCost) || 0),
       breakersAndAccessories: Math.max(0, Number(breakersCost) || 0),
-      extraCosts: Math.max(0, Number(extraCosts) || 0),
+      extraCosts: Math.max(0, Number(extraCosts) || 0) + builderStructuredExtrasTotal,
       profit: estProfit,
       totalPrice: Math.round(
         taxMode === 'exclusive'
@@ -499,6 +554,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     steelCost,
     breakersCost,
     extraCosts,
+    builderStructuredExtrasTotal,
     profitCost,
     discountIls,
     taxMode,
@@ -513,12 +569,13 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
           discount: discountIls,
           taxMode,
           pricing: currentPricingSnapshot,
+          extraCharges,
           isComparisonOffer,
           comparisonOffers,
         },
         vatRate
       ),
-    [items, discountIls, taxMode, currentPricingSnapshot, isComparisonOffer, comparisonOffers, vatRate]
+    [items, discountIls, taxMode, currentPricingSnapshot, extraCharges, isComparisonOffer, comparisonOffers, vatRate]
   );
 
   const revenueExclAddedVat =
@@ -660,6 +717,13 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       projectName: projectName.trim() || autoProjectTitleHint,
       taxMode,
       discount: discountIls,
+      currency: quoteCurrency,
+      exchangeRate: quoteCurrency === 'ILS' ? 1 : Math.max(0.01, Number(quoteExchangeRate) || 1),
+      extraCharges:
+        sumQuotationExtraCharges(extraCharges) > 0 ? extraCharges : undefined,
+      paymentTerms: paymentTerms.trim() || undefined,
+      deliveryTerms: deliveryTerms.trim() || undefined,
+      warrantyTerms: warrantyTerms.trim() || undefined,
       notes: sanitizeQuotationNotes(notes),
       items,
       status: quoteStatus,
@@ -686,6 +750,10 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       },
       versions: existing?.versions,
       activityLogs: existing?.activityLogs,
+      approvedAt:
+        existing?.approvedAt || (quoteStatus === 'accepted' ? nowIso : undefined),
+      approvedBy:
+        existing?.approvedBy || (quoteStatus === 'accepted' ? actorName : undefined),
       isArchived: existing?.isArchived,
       archivedAt: existing?.archivedAt,
       convertedContractId: existing?.convertedContractId,
@@ -786,8 +854,20 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     const existing = activeQuoteId
       ? normalizedQuotations.find((q) => q.id === activeQuoteId)
       : undefined;
+
+    if (!asNewVersion && existing && isQuotationLockedForDirectEdit(existing.status)) {
+      showWarning(
+        'هذا العرض معتمد أو محول لعقد — لا يُسمح بالكتابة فوقه مباشرة حفاظاً على السجل التجاري. اختر «حفظ كنسخة جديدة» أو «نسخ العرض».'
+      );
+      return;
+    }
+
     const nextVer = asNewVersion && existing ? (existing.currentVersion || 1) + 1 : currentVersion || 1;
     const base = buildCurrentQuoteSnapshot(id, nextVer);
+    if (asNewVersion && existing && isQuotationLockedForDirectEdit(existing.status)) {
+      base.status = 'negotiation';
+      setQuoteStatus('negotiation');
+    }
     const reason =
       customReason?.trim() ||
       versionReasonInput.trim() ||
@@ -805,7 +885,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       action: asNewVersion ? `إنشاء نسخة جديدة V${nextVer}` : existing ? 'تعديل عرض السعر' : 'إنشاء عرض سعر',
       details: `${reason} — الإجمالي: ${formatMoney(activeBuilderFinancials.finalTotal)}`,
       actor: actorName,
-      newStatus: quoteStatus,
+      newStatus: base.status,
       version: nextVer,
     });
 
@@ -918,6 +998,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setAssignedEngineer(q.assignedEngineer || actorName);
     setTaxMode(q.taxMode);
     setDiscountIls(q.discount || 0);
+    setQuoteCurrency(q.currency || 'ILS');
+    setQuoteExchangeRate(q.exchangeRate || QUOTATION_CURRENCY_META[q.currency || 'ILS'].defaultRate);
+    setExtraCharges(q.extraCharges || { installation: 0, transport: 0, labor: 0, other: 0 });
+    setPaymentTerms(q.paymentTerms || '50% دفعة مقدمة عند التوقيع و50% عند التوريد والتشغيل.');
+    setDeliveryTerms(q.deliveryTerms || 'مدة التوريد والتركيب 5-7 أيام عمل من تاريخ الدفعة الأولى.');
+    setWarrantyTerms(q.warrantyTerms || 'حسب كفالة المصنع والوكيل الموضحة في جدول المواصفات.');
     setNotes(sanitizeQuotationNotes(q.notes));
     setTemplateType(q.templateType || 'professional');
     setPreparedBy(q.preparedBy || q.assignedEngineer || settings.managers[0]?.name || 'مالك حريبات');
@@ -1021,11 +1107,15 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       version: q.currentVersion || 1,
     });
 
+    const nowIso = new Date().toISOString();
     const updated: SavedQuotation = {
       ...q,
       status: targetStatus,
+      ...(targetStatus === 'accepted'
+        ? { approvedAt: q.approvedAt || nowIso, approvedBy: q.approvedBy || actorName }
+        : {}),
       activityLogs: updatedLogs,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     onSaveQuotation(updated);
     if (activeQuoteId === q.id) setQuoteStatus(targetStatus);
@@ -1054,15 +1144,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
 
   const handleConvertSavedToContract = (q: SavedQuotation, versionNo?: number) => {
     if (!onConvertToContract) return;
+    const convertGuard = canConvertQuotationToContract(q, savedContracts);
+    if (!convertGuard.allowed) {
+      showWarning(convertGuard.reason || 'لا يمكن تحويل عرض السعر هذا إلى عقد رسمي.');
+      return;
+    }
     const normStatus = normalizeQuotationStatus(q.status);
-    if (normStatus === 'converted') {
-      showWarning('تم تحويل عرض السعر هذا إلى عقد رسمي مسبقاً.');
-      return;
-    }
-    if (normStatus !== 'accepted') {
-      showWarning('لا يمكن تحويل عرض السعر إلى عقد رسمي قبل موافقة العميل وتغيير حالته إلى «مقبول».');
-      return;
-    }
     const targetVer = versionNo || q.currentVersion || 1;
     const draft = buildContractDraftFromQuotation(q, vatRate, targetVer);
     const conversionResult = onConvertToContract(draft);
@@ -1109,6 +1196,12 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     setAssignedEngineer(settings.managers[0]?.name || actorName);
     setTaxMode('inclusive');
     setDiscountIls(0);
+    setQuoteCurrency('ILS');
+    setQuoteExchangeRate(1);
+    setExtraCharges({ installation: 0, transport: 0, labor: 0, other: 0 });
+    setPaymentTerms('50% دفعة مقدمة عند التوقيع و50% عند التوريد والتشغيل.');
+    setDeliveryTerms('مدة التوريد والتركيب 5-7 أيام عمل من تاريخ الدفعة الأولى.');
+    setWarrantyTerms('حسب كفالة المصنع والوكيل الموضحة في جدول المواصفات.');
     setNotes(DEFAULT_QUOTATION_NOTES);
     setTemplateType('professional');
     setPreparedBy(settings.managers[0]?.name || 'مالك حريبات');
@@ -1432,11 +1525,15 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         ...prev,
         {
           productId: prod.id,
+          sku: prod.sku,
           name: prod.brand ? `${prod.brand} - ${prod.name}` : prod.name,
           description: prod.specs || (prod.model ? `موديل ${prod.model}` : ''),
-          warranty: inferWarrantyForProduct(prod),
+          specs: prod.specs,
+          unit: prod.unit || 'قطعة',
+          warranty: prod.warranty || inferWarrantyForProduct(prod),
           qty: qtySafe,
           price: sellingSnapshot,
+          discountPercent: prod.defaultDiscountPercent || 0,
           costPriceSnapshot: costSnapshot,
           sellingPriceSnapshot: sellingSnapshot,
           status: getStatusForProduct(prod),
@@ -1473,10 +1570,14 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
           ? {
               ...it,
               productId: prod.id,
+              sku: prod.sku,
               name: prod.brand ? `${prod.brand} - ${prod.name}` : prod.name,
               description: prod.specs || (prod.model ? `موديل ${prod.model}` : ''),
-              warranty: inferWarrantyForProduct(prod),
+              specs: prod.specs,
+              unit: prod.unit || 'قطعة',
+              warranty: prod.warranty || inferWarrantyForProduct(prod),
               price: sellingSnapshot,
+              discountPercent: prod.defaultDiscountPercent || 0,
               costPriceSnapshot: costSnapshot,
               sellingPriceSnapshot: sellingSnapshot,
               status: 'modified',
@@ -1495,7 +1596,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
     e.preventDefault();
     const trimmed = customName.trim();
     if (!trimmed) return;
-    const priceIls = convertToIls(Number(customPriceDisplay) || 0);
+    const priceIls = convertToIls(Math.max(0, Number(customPriceDisplay) || 0));
     const costIls = convertToIls(Math.max(0, Number(customCostDisplay) || 0));
     setItems((prev) => [
       ...prev,
@@ -1503,16 +1604,19 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
         productId: `custom-${Date.now()}`,
         name: trimmed,
         description: customDescription.trim() || undefined,
+        unit: customUnit.trim() || 'قطعة',
         warranty: customWarranty.trim() || 'حسب المواصفات المعتمدة',
         qty: Math.max(1, Number(customQty) || 1),
         price: priceIls,
         costPriceSnapshot: costIls > 0 ? costIls : Math.round(priceIls * 0.78),
         sellingPriceSnapshot: priceIls,
         status: 'selected',
+        isCustom: true,
       },
     ]);
     setCustomName('');
     setCustomDescription('');
+    setCustomUnit('قطعة');
     setCustomWarranty('حسب مواصفات الوكيل');
     setCustomQty(1);
     setCustomFormOpen(false);
@@ -1895,7 +1999,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
             {KANBAN_COLUMNS.map((colKey) => {
               const meta = QUOTATION_STATUS_META[colKey];
               const colQuotes = filteredQuotations.filter(
-                (q) => normalizeQuotationStatus(q.status) === colKey
+                (q) => getEffectiveQuotationStatus(q) === colKey
               );
               const colSum = colQuotes.reduce(
                 (s, q) => s + summarizeQuotationSystem(q, products, vatRate).finalPrice,
@@ -2228,7 +2332,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {filteredQuotations.map((sq) => {
-                const statusKey = normalizeQuotationStatus(sq.status);
+                const statusKey = getEffectiveQuotationStatus(sq);
                 const statusMeta = QUOTATION_STATUS_META[statusKey];
                 const sys = summarizeQuotationSystem(sq, products, vatRate);
                 const verNo = sq.currentVersion || 1;
@@ -2499,11 +2603,15 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => handleSaveQuotationInPlace(false)}
+                onClick={() => handleSaveQuotationInPlace(isEditingLockedRecord)}
                 className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center gap-1.5 whitespace-nowrap"
               >
                 <BookmarkPlus className="w-4 h-4" />
-                <span>حفظ العرض (V{currentVersion})</span>
+                <span>
+                  {isEditingLockedRecord
+                    ? `حفظ كنسخة جديدة (V${currentVersion + 1})`
+                    : `حفظ العرض (V${currentVersion})`}
+                </span>
               </button>
 
               <div className="relative" onClick={(e) => e.stopPropagation()}>
@@ -2596,6 +2704,22 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
               </div>
             </div>
           </div>
+
+          {isEditingLockedRecord && (
+            <div className="bg-emerald-950/40 border border-emerald-500/45 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-emerald-200 font-bold">
+                <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  سجل معتمد / محول لعقد — للحفاظ على الأرشيف التجاري المعتمد، يُمنع التعديل المباشر على النسخة الحالية. استخدم زر «حفظ كنسخة جديدة V{currentVersion + 1}» لتسجيل أي تعديلات.
+                </span>
+              </div>
+              {loadedQuoteRecord?.approvedAt && (
+                <span className="font-mono text-[11px] text-emerald-300">
+                  تاريخ الاعتماد: {loadedQuoteRecord.approvedAt.split('T')[0]}
+                </span>
+              )}
+            </div>
+          )}
 
           {waPanelOpen && (
             <div className="bg-emerald-950/30 border border-emerald-500/35 rounded-2xl p-4 space-y-3 text-xs">
@@ -2708,10 +2832,102 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                 <div className="p-5 space-y-5 text-xs">
                   {/* Customer Picker + Fields */}
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                      <h3 className="text-sm font-black text-white">بيانات العميل</h3>
-                      <span className="text-[11px] text-slate-400">اختر عميلاً مسجلاً أو أدخل البيانات مباشرة</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                      <div>
+                        <h3 className="text-sm font-black text-white">بيانات العميل</h3>
+                        <span className="text-[11px] text-slate-400">اختر عميلاً مسجلاً أو أضف عميلاً جديداً دون مغادرة الصفحة</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setInlineClientOpen((p) => !p)}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold text-[11px] flex items-center gap-1.5 transition"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>{inlineClientOpen ? 'إغلاق نموذج العميل' : '+ عميل جديد للنظام'}</span>
+                      </button>
                     </div>
+
+                    {inlineClientOpen && (
+                      <div className="bg-emerald-950/25 border border-emerald-500/35 rounded-xl p-3.5 space-y-2.5">
+                        <div className="font-bold text-emerald-300 text-xs">تسجيل عميل جديد وحفظه مباشرة بقاعدة العملاء:</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={newClientForm.name}
+                            onChange={(e) => setNewClientForm((p) => ({ ...p, name: e.target.value }))}
+                            placeholder="اسم العميل الكامل *"
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                          />
+                          <input
+                            type="tel"
+                            dir="ltr"
+                            value={newClientForm.phone}
+                            onChange={(e) => setNewClientForm((p) => ({ ...p, phone: e.target.value }))}
+                            placeholder="رقم الهاتف *"
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                          />
+                          <input
+                            type="text"
+                            value={newClientForm.address}
+                            onChange={(e) => setNewClientForm((p) => ({ ...p, address: e.target.value }))}
+                            placeholder="العنوان / المدينة"
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
+                          />
+                          <input
+                            type="email"
+                            dir="ltr"
+                            value={newClientForm.email}
+                            onChange={(e) => setNewClientForm((p) => ({ ...p, email: e.target.value }))}
+                            placeholder="البريد الإلكتروني"
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                          />
+                          <input
+                            type="text"
+                            value={newClientForm.taxNumber}
+                            onChange={(e) => setNewClientForm((p) => ({ ...p, taxNumber: e.target.value }))}
+                            placeholder="الرقم الضريبي (اختياري)"
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!newClientForm.name.trim()) {
+                                showWarning('يرجى إدخال اسم العميل أولاً.');
+                                return;
+                              }
+                              const newClientObj: Client = {
+                                id: `c-qt-${Date.now()}`,
+                                name: newClientForm.name.trim(),
+                                phone: newClientForm.phone.trim(),
+                                address: newClientForm.address.trim() || 'الخليل - فلسطين',
+                                email: newClientForm.email.trim(),
+                                balance: 0,
+                                clientType: 'residential',
+                                taxNumber: newClientForm.taxNumber.trim() || undefined,
+                              };
+                              onAddClient?.(newClientObj);
+                              setSelectedClientId(newClientObj.id);
+                              setClientName(newClientObj.name);
+                              setClientPhone(newClientObj.phone);
+                              setClientAddress(newClientObj.address);
+                              setClientEmail(newClientObj.email || '');
+                              setNewClientForm({
+                                name: '',
+                                phone: '',
+                                address: 'الخليل - فلسطين',
+                                email: '',
+                                taxNumber: '',
+                              });
+                              setInlineClientOpen(false);
+                              showToast(`تم حفظ العميل «${newClientObj.name}» وتحديده في عرض السعر.`);
+                            }}
+                            className="px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black"
+                          >
+                            حفظ وتحديد العميل
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {clients.length > 0 && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2858,6 +3074,9 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                           onChange={(e) => setValidityDays(Math.max(1, Number(e.target.value) || 15))}
                           className="w-full min-h-[40px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-center"
                         />
+                        <div className="text-[10px] text-amber-300 font-mono mt-1">
+                          تاريخ الانتهاء: {getQuotationExpiryDate(quoteDate, validityDays)}
+                        </div>
                       </div>
                       <div>
                         <label className="block text-slate-400 mb-1">المهندس المسؤول</label>
@@ -3125,7 +3344,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                           <X className="w-4 h-4" />
                         </button>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <input
                           type="text"
                           value={customName}
@@ -3133,6 +3352,13 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                           placeholder="اسم البند *"
                           required
                           className="min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                        />
+                        <input
+                          type="text"
+                          value={customUnit}
+                          onChange={(e) => setCustomUnit(e.target.value)}
+                          placeholder="الوحدة (قطعة / خدمة / متر)"
+                          className="min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-slate-200"
                         />
                         <input
                           type="text"
@@ -3146,7 +3372,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                           value={customDescription}
                           onChange={(e) => setCustomDescription(e.target.value)}
                           placeholder="الوصف الفني (يظهر في PDF)"
-                          className="sm:col-span-2 min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                          className="sm:col-span-3 min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
                         />
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-end">
@@ -3254,10 +3480,17 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                               : linkedProd
                                 ? Number(linkedProd.costPrice || linkedProd.supplierPrice || 0)
                                 : Math.round((Number(item.price) || 0) * 0.78);
+                          const lineFin = computeItemLineFinancials(item);
+                          const effectiveUnitPrice =
+                            lineFin.qty > 0 ? lineFin.netTotal / lineFin.qty : lineFin.unitPrice;
                           const lineDisplayTotal =
                             pricingMode === 'cost_plus'
                               ? item.qty * unitCostIls
-                              : item.qty * item.price;
+                              : lineFin.netTotal;
+                          const belowMinPrice =
+                            linkedProd?.minSellingPrice &&
+                            linkedProd.minSellingPrice > 0 &&
+                            effectiveUnitPrice < linkedProd.minSellingPrice;
 
                           return (
                             <div
@@ -3383,17 +3616,19 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 className="w-full min-h-[32px] bg-slate-950/60 border border-slate-800 focus:border-sky-500 rounded-lg px-2.5 py-1 text-[11px] text-slate-300"
                               />
 
-                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-center pt-2 border-t border-slate-800/80">
+                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-center pt-2 border-t border-slate-800/80">
                                 {/* Qty Stepper */}
                                 <div>
-                                  <span className="block text-[10px] text-slate-400 mb-1">الكمية</span>
+                                  <span className="block text-[10px] text-slate-400 mb-1">
+                                    الكمية ({item.unit || 'قطعة'})
+                                  </span>
                                   <div className="inline-flex w-full items-center bg-slate-950 border border-slate-700 rounded-lg overflow-hidden">
                                     <button
                                       type="button"
                                       onClick={() =>
                                         handleUpdateItem(idx, { qty: Math.max(1, item.qty - 1) })
                                       }
-                                      className="px-2.5 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+                                      className="px-2 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
                                       aria-label="إنقاص الكمية"
                                     >
                                       <Minus className="w-3 h-3" />
@@ -3412,7 +3647,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleUpdateItem(idx, { qty: item.qty + 1 })}
-                                      className="px-2.5 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
+                                      className="px-2 py-1.5 text-slate-300 hover:bg-slate-800 hover:text-white"
                                       aria-label="زيادة الكمية"
                                     >
                                       <Plus className="w-3 h-3" />
@@ -3423,7 +3658,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                 {/* Unit Cost */}
                                 <div>
                                   <label className="block text-[10px] text-slate-400 mb-1">
-                                    تكلفة الوحدة ({currencySymbol})
+                                    التكلفة ({currencySymbol})
                                     {pricingMode === 'cost_plus' ? ' ★' : ''}
                                   </label>
                                   <input
@@ -3468,21 +3703,46 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                                       handleUpdateItem(idx, { price: nextSell });
                                     }}
                                     className={`w-full min-h-[34px] bg-slate-950 rounded-lg px-2 py-1 text-center font-mono tabular-nums border ${
-                                      pricingMode === 'sell_prices'
-                                        ? 'border-amber-500/60 text-amber-300 font-bold'
-                                        : 'border-slate-700 text-slate-300'
+                                      belowMinPrice
+                                        ? 'border-rose-500 text-rose-300 font-bold'
+                                        : pricingMode === 'sell_prices'
+                                          ? 'border-amber-500/60 text-amber-300 font-bold'
+                                          : 'border-slate-700 text-slate-300'
                                     }`}
+                                  />
+                                </div>
+
+                                {/* Per-Item Discount % & Unit */}
+                                <div>
+                                  <label className="block text-[10px] text-rose-300 mb-1">خصم البند (%)</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step="0.5"
+                                    value={item.discountPercent || 0}
+                                    onChange={(e) =>
+                                      handleUpdateItem(idx, {
+                                        discountPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                                      })
+                                    }
+                                    className="w-full min-h-[34px] bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-center font-mono text-rose-300 tabular-nums"
                                   />
                                 </div>
 
                                 {/* Line Subtotal */}
                                 <div className="text-left">
                                   <span className="block text-[10px] text-slate-400">
-                                    {pricingMode === 'cost_plus' ? 'إجمالي التكلفة' : 'إجمالي البيع'}
+                                    {pricingMode === 'cost_plus' ? 'إجمالي التكلفة' : 'صافي البيع'}
                                   </span>
                                   <div className="font-black font-mono text-amber-400 text-sm tabular-nums mt-0.5">
                                     {formatMoney(lineDisplayTotal)}
                                   </div>
+                                  {belowMinPrice && linkedProd?.minSellingPrice && (
+                                    <div className="text-[10px] text-rose-400 font-bold mt-0.5">
+                                      أقل من الحد الأدنى ({formatMoney(linkedProd.minSellingPrice)})
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -4155,6 +4415,110 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                     </>
                   )}
 
+                  {/* Structured Extra Charges (Installation, Transport, Labor, Other) & Document Currency */}
+                  <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <div className="text-xs font-black text-sky-300">
+                      تكاليف التشغيل الإضافية وعملة المستند الرسمية
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-300 mb-1">رسوم التركيب ({currencySymbol})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(extraCharges.installation || 0).toFixed(2))}
+                          onChange={(e) =>
+                            setExtraCharges((p) => ({
+                              ...p,
+                              installation: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-300 mb-1">النقل والتوصيل ({currencySymbol})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(extraCharges.transport || 0).toFixed(2))}
+                          onChange={(e) =>
+                            setExtraCharges((p) => ({
+                              ...p,
+                              transport: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-300 mb-1">أجور العمالة ({currencySymbol})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(extraCharges.labor || 0).toFixed(2))}
+                          onChange={(e) =>
+                            setExtraCharges((p) => ({
+                              ...p,
+                              labor: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-300 mb-1">مصاريف أخرى ({currencySymbol})</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={Number(convertFromIls(extraCharges.other || 0).toFixed(2))}
+                          onChange={(e) =>
+                            setExtraCharges((p) => ({
+                              ...p,
+                              other: convertToIls(Math.max(0, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800/80">
+                      <div>
+                        <label className="block text-[11px] text-slate-300 font-bold mb-1">عملة عرض السعر الرسمية</label>
+                        <select
+                          value={quoteCurrency}
+                          onChange={(e) => {
+                            const nextCur = e.target.value as 'ILS' | 'USD' | 'JOD';
+                            setQuoteCurrency(nextCur);
+                            setQuoteExchangeRate(QUOTATION_CURRENCY_META[nextCur].defaultRate);
+                          }}
+                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                        >
+                          <option value="ILS">شيكل إسرائيلي (ILS ₪)</option>
+                          <option value="USD">دولار أمريكي (USD $)</option>
+                          <option value="JOD">دينار أردني (JOD د.أ)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-300 font-bold mb-1">سعر الصرف مقابل الشيكل</label>
+                        <input
+                          type="number"
+                          min={0.01}
+                          step="0.01"
+                          disabled={quoteCurrency === 'ILS'}
+                          value={quoteCurrency === 'ILS' ? 1 : quoteExchangeRate}
+                          onChange={(e) => setQuoteExchangeRate(Math.max(0.01, Number(e.target.value) || 1))}
+                          className="w-full min-h-[38px] bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-amber-300 font-mono disabled:opacity-50"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Tax & Discount Controls (Applies to Single & Comparison reports) */}
                   <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
@@ -4366,7 +4730,37 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
                   </div>
 
                   <div className="pt-4 border-t border-slate-800 space-y-3">
-                    <h3 className="text-sm font-black text-white">الشروط والملاحظات بالتقرير</h3>
+                    <h3 className="text-sm font-black text-white">شروط الدفع والتوريد والكفالة</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">شروط الدفع</label>
+                        <input
+                          type="text"
+                          value={paymentTerms}
+                          onChange={(e) => setPaymentTerms(e.target.value)}
+                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">التوريد والتركيب</label>
+                        <input
+                          type="text"
+                          value={deliveryTerms}
+                          onChange={(e) => setDeliveryTerms(e.target.value)}
+                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">ملخص الكفالة</label>
+                        <input
+                          type="text"
+                          value={warrantyTerms}
+                          onChange={(e) => setWarrantyTerms(e.target.value)}
+                          className="w-full min-h-[38px] bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white"
+                        />
+                      </div>
+                    </div>
+                    <h3 className="text-sm font-black text-white pt-1">الشروط والملاحظات الإضافية بالتقرير</h3>
                     <div className="flex flex-wrap gap-1.5">
                       {QUICK_NOTE_CLAUSES.map((clause) => (
                         <button
@@ -4575,11 +4969,15 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
               <div className="space-y-2 text-xs pt-1">
                 <button
                   type="button"
-                  onClick={() => handleSaveQuotationInPlace(false)}
+                  onClick={() => handleSaveQuotationInPlace(isEditingLockedRecord)}
                   className="w-full min-h-[42px] py-2 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap"
                 >
                   <BookmarkPlus className="w-4 h-4" />
-                  <span>حفظ العرض (V{currentVersion})</span>
+                  <span>
+                    {isEditingLockedRecord
+                      ? `حفظ كنسخة جديدة (V${currentVersion + 1})`
+                      : `حفظ العرض (V${currentVersion})`}
+                  </span>
                 </button>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -4610,6 +5008,7 @@ export const QuotationBuilderView: React.FC<QuotationBuilderViewProps> = ({
       <QuotationDetailsDrawer
         quotation={activeDrawerQuote}
         products={products}
+        savedContracts={savedContracts}
         formatMoney={formatMoney}
         vatRate={vatRate}
         isExportingPdf={isExportingPdf}

@@ -9,7 +9,7 @@ import {
   MaintenanceReason,
 } from '../types';
 import { COMPANY_INFO, CONTRACT_CURRENCY_META } from '../mockData';
-import { MOUNTING_SURFACE_META } from '../utils/contractCalculator';
+import { MOUNTING_SURFACE_META, recalculateContractMilestonesAndSummary } from '../utils/contractCalculator';
 import {
   computeBatteryWarrantyInfo,
   ContractPowerSourceBadgeInfo,
@@ -100,6 +100,12 @@ export const ContractOfficialDocument: React.FC<ContractOfficialDocumentProps> =
   const vatBreakdown = computeVatBreakdown(state.contractTotal, state.taxMode, vatRate);
   const embeddedMaintMonths = state.freeMaintMonths === 12 ? 12 : 6;
   const embeddedMaintLabel = embeddedMaintMonths === 12 ? 'سنة كاملة (12 شهراً)' : '6 أشهر';
+  const milestoneSummary = recalculateContractMilestonesAndSummary({
+    contractTotal: state.contractTotal,
+    paymentMilestones: state.paymentMilestones,
+    paymentHistory: state.paymentHistory,
+    downPayment: state.downPayment,
+  });
 
   const renderPageWatermark = () => (
     <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-0">
@@ -339,6 +345,40 @@ export const ContractOfficialDocument: React.FC<ContractOfficialDocumentProps> =
           </div>
         </div>
 
+        {milestoneSummary.milestones.length > 0 && (
+          <div className="border border-[#cbd5e1] rounded-md overflow-hidden bg-white">
+            <div className="bg-slate-100 px-2.5 py-1 text-[0.71rem] font-black text-[#06294e] border-b border-[#cbd5e1]">
+              جدول الدفعات والمراحل المالية المعتمد:
+            </div>
+            <table className="w-full border-collapse text-[0.69rem] tabular-nums">
+              <thead>
+                <tr className="bg-slate-50 text-[#06294e]">
+                  <th className="border-b border-[#cbd5e1] p-1 text-center w-[7%]">#</th>
+                  <th className="border-b border-[#cbd5e1] p-1 text-right">المرحلة</th>
+                  <th className="border-b border-[#cbd5e1] p-1 text-center w-[12%]">النسبة</th>
+                  <th className="border-b border-[#cbd5e1] p-1 text-center w-[20%]">المبلغ</th>
+                  <th className="border-b border-[#cbd5e1] p-1 text-center w-[18%]">الاستحقاق</th>
+                  <th className="border-b border-[#cbd5e1] p-1 text-center w-[16%]">الحالة</th>
+                </tr>
+              </thead>
+              <tbody>
+                {milestoneSummary.milestones.map((m, idx) => (
+                  <tr key={m.id || idx} className="border-b border-slate-200 last:border-b-0">
+                    <td className="p-1 text-center font-mono font-bold">{idx + 1}</td>
+                    <td className="p-1 font-bold text-slate-900">{m.title}</td>
+                    <td className="p-1 text-center font-mono">{m.percentage}%</td>
+                    <td className="p-1 text-center font-mono font-bold text-[#06294e]">{formatMoney(m.amount)}</td>
+                    <td className="p-1 text-center font-mono text-slate-700">{m.dueDate || '—'}</td>
+                    <td className="p-1 text-center font-bold">
+                      {m.status === 'paid' ? 'مدفوعة' : m.status === 'partial' ? 'جزئية' : m.status === 'overdue' ? 'متأخرة' : 'غير مدفوعة'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {/* Comprehensive Scope Box */}
         <div className="bg-[#f8fafc] border border-[#cbd5e1] rounded-md px-2.5 py-1.5">
           <div className="text-[0.72rem] font-black text-[#06294e] mb-0.5">
@@ -442,6 +482,9 @@ export const ContractOfficialDocument: React.FC<ContractOfficialDocumentProps> =
         {(state.clientNeedsSummary ||
           state.executionDays ||
           state.warrantySummary ||
+          state.termsConfig?.deliveryTerms ||
+          state.termsConfig?.warrantyClause ||
+          state.termsConfig?.penaltyClause ||
           customTermLines.length > 0 ||
           (state.contractType === 'maintenance' && state.linkedInstallContract)) && (
           <div className="border border-[#94a3b8] rounded-lg p-2.5 bg-slate-50/95 text-[0.74rem] text-[#1e293b] mb-2.5">
@@ -475,6 +518,21 @@ export const ContractOfficialDocument: React.FC<ContractOfficialDocumentProps> =
               {state.warrantySummary && (
                 <li>
                   <strong>الضمان والكفالة:</strong> {state.warrantySummary}
+                </li>
+              )}
+              {state.termsConfig?.deliveryTerms && (
+                <li>
+                  <strong>شروط التوريد والتسليم:</strong> {state.termsConfig.deliveryTerms}
+                </li>
+              )}
+              {state.termsConfig?.warrantyClause && (
+                <li>
+                  <strong>بند الكفالة التشغيلية:</strong> {state.termsConfig.warrantyClause}
+                </li>
+              )}
+              {state.termsConfig?.penaltyClause && (
+                <li>
+                  <strong>شروط التأخير والإخلال:</strong> {state.termsConfig.penaltyClause}
                 </li>
               )}
               {customTermLines.map((line, i) => (
@@ -1319,6 +1377,48 @@ export const ContractSummaryPdfSheet: React.FC<ContractSummaryPdfSheetProps> = (
               <span className="font-mono font-black text-[#f37021]">{formatMoney(vatBreakdown.grossTotal)}</span>
             </span>
           </div>
+          {(state.paymentMilestones || []).length > 0 && (() => {
+            const sum = recalculateContractMilestonesAndSummary({
+              contractTotal: state.contractTotal,
+              paymentMilestones: state.paymentMilestones,
+              paymentHistory: state.paymentHistory,
+              downPayment: state.downPayment,
+            });
+            return (
+              <div className="rounded-lg border border-slate-300 overflow-hidden bg-white">
+                <div className="bg-slate-100 px-3 py-1 text-[11px] font-black text-[#06294e] border-b border-slate-300 flex justify-between">
+                  <span>جدول الدفعات المجدول ({sum.milestones.length} دفعات)</span>
+                  <span className="font-mono">
+                    المدفوع: {formatMoney(sum.paidAmount)} · المتبقي: {formatMoney(sum.remainingBalance)}
+                  </span>
+                </div>
+                <table className="w-full border-collapse text-[11px] tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-50 text-[#06294e]">
+                      <th className="border-b border-slate-300 px-2 py-1 text-right">الدفعة</th>
+                      <th className="border-b border-slate-300 px-2 py-1 text-center">النسبة</th>
+                      <th className="border-b border-slate-300 px-2 py-1 text-center">المبلغ</th>
+                      <th className="border-b border-slate-300 px-2 py-1 text-center">تاريخ الاستحقاق</th>
+                      <th className="border-b border-slate-300 px-2 py-1 text-center">الحالة</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sum.milestones.map((m, idx) => (
+                      <tr key={m.id || idx} className="border-b border-slate-200 last:border-b-0">
+                        <td className="px-2 py-1 font-bold text-slate-900">{m.title}</td>
+                        <td className="px-2 py-1 text-center font-mono">{m.percentage}%</td>
+                        <td className="px-2 py-1 text-center font-mono font-bold text-[#06294e]">{formatMoney(m.amount)}</td>
+                        <td className="px-2 py-1 text-center font-mono text-slate-700">{m.dueDate || '—'}</td>
+                        <td className="px-2 py-1 text-center font-bold">
+                          {m.status === 'paid' ? 'مدفوعة' : m.status === 'partial' ? 'جزئية' : m.status === 'overdue' ? 'متأخرة' : 'غير مدفوعة'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
         </div>
       </div>
 

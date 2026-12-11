@@ -12,14 +12,22 @@ import {
 } from './pricingPolicy';
 
 export const EXCEL_TEMPLATE_COLUMNS = [
+  'sku',
   'supplier_name',
   'category',
   'brand',
   'product_name',
+  'name_en',
   'model',
+  'subcategory',
+  'unit',
   'purchase_price',
+  'selling_price',
+  'wholesale_price',
+  'min_selling_price',
   'quantity',
   'warranty',
+  'barcode',
 ] as const;
 
 export const EXCEL_REQUIRED_COLUMNS = [
@@ -31,36 +39,60 @@ export const EXCEL_REQUIRED_COLUMNS = [
   'purchase_price',
 ] as const;
 
-export const EXCEL_TEMPLATE_SAMPLE_ROWS: Array<Record<(typeof EXCEL_TEMPLATE_COLUMNS)[number], string | number>> = [
+export const EXCEL_TEMPLATE_SAMPLE_ROWS: Array<Record<string, string | number>> = [
   {
+    sku: 'INV-DEYE-12K',
     supplier_name: 'ما تحت الشمس (التلاحمة)',
     category: 'inverter',
     brand: 'Deye',
     product_name: 'Hybrid Low Voltage 12kW',
+    name_en: 'Deye Hybrid LV 12kW Inverter',
     model: 'SUN-12K-SG05LP3-EU-SM2',
+    subcategory: 'عاكس هجين 3 فاز',
+    unit: 'جهاز',
     purchase_price: 6500,
+    selling_price: 7800,
+    wholesale_price: 7300,
+    min_selling_price: 7100,
     quantity: 20,
     warranty: '5 سنوات',
+    barcode: '',
   },
   {
+    sku: 'BAT-BOSG-5K',
     supplier_name: 'ما تحت الشمس (التلاحمة)',
     category: 'battery',
     brand: 'Deye',
     product_name: 'BOS-G Pro High Voltage 5kWh',
+    name_en: 'Deye BOS-G Pro 5kWh HV Battery',
     model: 'BOS-G Pro',
+    subcategory: 'بطاريات فولتية عالية',
+    unit: 'بطارية',
     purchase_price: 2800,
+    selling_price: 3360,
+    wholesale_price: 3150,
+    min_selling_price: 3000,
     quantity: 20,
     warranty: '10 سنوات',
+    barcode: '',
   },
   {
+    sku: 'PAN-JINKO-620',
     supplier_name: 'ما تحت الشمس (التلاحمة)',
     category: 'solar_panel',
     brand: 'Jinko',
     product_name: 'Jinko Tiger Neo 620W',
+    name_en: 'Jinko Tiger Neo N-Type 620W',
     model: '66HL4M-BDV',
+    subcategory: 'ألواح N-Type ثنائية الوجه',
+    unit: 'لوح',
     purchase_price: 350,
+    selling_price: 420,
+    wholesale_price: 395,
+    min_selling_price: 380,
     quantity: 20,
     warranty: '12 سنة مصنعية + 25 سنة إنتاج',
+    barcode: '',
   },
 ];
 
@@ -196,9 +228,12 @@ export function parseAndValidateExcelBuffer(
   });
 
   const existingByBrandModel = new Map<string, Product>();
+  const existingBySku = new Map<string, Product>();
   existingProducts.forEach((p) => {
     const k = `${String(p.brand || '').trim().toLowerCase()}::${String(p.model || '').trim().toLowerCase()}`;
     if (k !== '::') existingByBrandModel.set(k, p);
+    const skuKey = String(p.sku || '').trim().toLowerCase();
+    if (skuKey) existingBySku.set(skuKey, p);
   });
 
   const existingSupMap = new Map<string, Supplier>();
@@ -208,6 +243,7 @@ export function parseAndValidateExcelBuffer(
   });
 
   const seenInFileKeys = new Set<string>();
+  const seenInFileSkus = new Set<string>();
   const missingSupSet = new Set<string>();
   const rows: ExcelImportPreviewRow[] = [];
 
@@ -266,10 +302,20 @@ export function parseAndValidateExcelBuffer(
       warnings.push(`المورد "${supplierName}" غير موجود في النظام (يمكن إنشاؤه تلقائياً عند الاستيراد)`);
     }
 
+    const skuVal = String(getVal('sku') ?? '').trim();
+    const skuKey = skuVal.toLowerCase();
     const dupKey = `${brand.toLowerCase()}::${model.toLowerCase()}`;
-    const existingDuplicate = brand && model ? existingByBrandModel.get(dupKey) : undefined;
+    const existingSkuDup = skuKey ? existingBySku.get(skuKey) : undefined;
+    const existingDuplicate =
+      existingSkuDup || (brand && model ? existingByBrandModel.get(dupKey) : undefined);
+
     let isDuplicate = false;
-    if (existingDuplicate) {
+    if (skuKey && seenInFileSkus.has(skuKey)) {
+      errors.push(`رمز الصنف (SKU: ${skuVal}) مكرر داخل نفس ملف Excel`);
+    } else if (existingSkuDup) {
+      isDuplicate = true;
+      warnings.push(`رمز الصنف (SKU: ${skuVal}) مستخدم مسبقاً للصنف «${existingSkuDup.name}» — سيتم تحديثه أو تجاهله`);
+    } else if (existingDuplicate) {
       isDuplicate = true;
       warnings.push(`منتج موجود مسبقاً (${existingDuplicate.name}) — سيتم تحديث بياناته أو تجاهله حسب اختيارك`);
     } else if (brand && model && seenInFileKeys.has(dupKey)) {
@@ -277,29 +323,54 @@ export function parseAndValidateExcelBuffer(
       warnings.push('منتج مكرر داخل نفس ملف Excel');
     }
     if (brand && model) seenInFileKeys.add(dupKey);
+    if (skuKey) seenInFileSkus.add(skuKey);
 
     const resolvedCategory = catInfo?.category || 'accessories';
     const profitPercentage = getDefaultProfitPercentageForCategory(resolvedCategory);
+    const rawSelling = getVal('selling_price');
+    const parsedSelling =
+      typeof rawSelling === 'number' ? rawSelling : Number(String(rawSelling ?? '').replace(/,/g, '').trim());
     const sellingPrice =
-      Number.isFinite(purchasePriceNum) && purchasePriceNum > 0
-        ? calculateSellingPriceFromPurchase(purchasePriceNum, profitPercentage)
-        : 0;
+      Number.isFinite(parsedSelling) && parsedSelling > 0
+        ? parsedSelling
+        : Number.isFinite(purchasePriceNum) && purchasePriceNum > 0
+          ? calculateSellingPriceFromPurchase(purchasePriceNum, profitPercentage)
+          : 0;
+
+    const parseOptionalNum = (val: unknown): number | undefined => {
+      if (String(val ?? '').trim() === '') return undefined;
+      const n = typeof val === 'number' ? val : Number(String(val ?? '').replace(/,/g, '').trim());
+      return Number.isFinite(n) && n >= 0 ? n : undefined;
+    };
+    const productNameEn = String(getVal('name_en') ?? '').trim() || undefined;
+    const subcategory = String(getVal('subcategory') ?? '').trim() || undefined;
+    const unit = String(getVal('unit') ?? '').trim() || undefined;
+    const barcode = String(getVal('barcode') ?? '').trim() || undefined;
+    const wholesalePrice = parseOptionalNum(getVal('wholesale_price'));
+    const minSellingPrice = parseOptionalNum(getVal('min_selling_price'));
 
     const status: ExcelImportPreviewRow['status'] =
       errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
 
     rows.push({
       rowNumber,
+      sku: skuVal || undefined,
+      barcode,
       supplierName,
       supplierId: matchedSupplier?.id,
       rawCategory,
       category: resolvedCategory,
+      subcategory,
       brand,
       productName,
+      productNameEn,
       model,
+      unit,
       purchasePrice: Number.isFinite(purchasePriceNum) ? purchasePriceNum : 0,
       profitPercentage,
       sellingPrice,
+      wholesalePrice,
+      minSellingPrice,
       quantity: Number.isFinite(quantityNum) && quantityNum >= 0 ? quantityNum : 0,
       warranty,
       status,
@@ -326,4 +397,61 @@ export function parseAndValidateExcelBuffer(
     rows,
     canExecute: rows.length > 0 && errorCount === 0,
   };
+}
+
+export function exportProductsCatalogToXlsx(products: Product[], filePrefix = 'rawafid-products-catalog'): string {
+  const rows = products.map((p) => ({
+    sku: p.sku || '',
+    product_name: p.name,
+    name_en: p.nameEn || '',
+    category: p.category,
+    subcategory: p.subcategory || '',
+    brand: p.brand || '',
+    model: p.model || '',
+    unit: p.unit || 'قطعة',
+    purchase_price: Number(p.costPrice || p.supplierPrice || 0),
+    selling_price: Number(p.sellingPrice || 0),
+    wholesale_price: Number(p.wholesalePrice || 0),
+    min_selling_price: Number(p.minSellingPrice || 0),
+    default_discount_pct: Number(p.defaultDiscountPercent || 0),
+    quantity: Number(p.stockQty || 0),
+    min_limit: Number(p.minLimit || 0),
+    supplier_name: p.supplierName || '',
+    warranty: p.warranty || '',
+    barcode: p.barcode || '',
+    active: p.active !== false ? 'نشط' : 'غير نشط',
+    specs: p.specs || '',
+  }));
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!views'] = [{ rightToLeft: true }];
+  ws['!cols'] = [
+    { wch: 16 },
+    { wch: 30 },
+    { wch: 26 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 22 },
+    { wch: 10 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 24 },
+    { wch: 24 },
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 34 },
+  ];
+  const wb = XLSX.utils.book_new();
+  wb.Workbook = { Views: [{ RTL: true }] };
+  XLSX.utils.book_append_sheet(wb, ws, 'Products');
+  const dateStamp = new Date().toISOString().split('T')[0];
+  const filename = `${filePrefix}-${dateStamp}.xlsx`;
+  XLSX.writeFile(wb, filename, { compression: true });
+  return filename;
 }

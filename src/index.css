@@ -437,9 +437,18 @@
     break-after: page;
   }
 
-  .official-a4-page table tr {
-    page-break-inside: avoid;
-    break-inside: avoid;
+  .official-a4-page table thead,
+  .contract-a4-page table thead,
+  .invoice-a4-page table thead {
+    display: table-header-group !important;
+  }
+
+  .official-a4-page table tr,
+  .contract-a4-page table tr,
+  .invoice-a4-page table tr,
+  .break-avoid {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 
   .official-a4-page--compact {

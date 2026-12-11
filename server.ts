@@ -24,6 +24,7 @@ import {
   sanitizeKbArticlesForAi,
 } from './server/energyConsultantGuard.js';
 import { buildRagConsultation } from './src/utils/solarKnowledgeEngine.js';
+import { hasRoleAtLeast, verifyFirebaseRequestActor } from './server/firebaseAuthGuard.js';
 import * as XLSX from 'xlsx';
 import { initialSuppliers, MATAHT_ALSHAMS_PRODUCTS } from './src/mockData.js';
 import {
@@ -698,24 +699,20 @@ function writeInventoryApiState(state: PersistedInventoryApiState): void {
   }
 }
 
-function resolveApiActor(req: Request): {
+async function resolveApiActor(req: Request): Promise<{
   authenticated: boolean;
   email: string;
   displayName: string;
   role: UserRole;
-} {
-  const authHeader = String(req.headers.authorization || '').trim();
-  const headerEmail = String(req.headers['x-user-email'] || '').trim().toLowerCase();
-  const headerName = String(req.headers['x-user-name'] || '').trim();
-  const headerRole = String(req.headers['x-user-role'] || '').trim().toLowerCase() as UserRole;
-  const validRoles: UserRole[] = ['super_admin', 'admin', 'editor', 'viewer', 'user'];
-  const role: UserRole = validRoles.includes(headerRole) ? headerRole : 'viewer';
-  const authenticated = Boolean(authHeader.startsWith('Bearer ') && authHeader.length > 10) || Boolean(headerEmail);
+  error?: string;
+}> {
+  const actor = await verifyFirebaseRequestActor(req);
   return {
-    authenticated,
-    email: headerEmail || 'api-client@rawafid.ps',
-    displayName: headerName || headerEmail || 'API Client',
-    role,
+    authenticated: actor.authenticated,
+    email: actor.email,
+    displayName: actor.displayName,
+    role: actor.role,
+    error: actor.error,
   };
 }
 
@@ -1352,7 +1349,16 @@ async function startServer() {
     res.json({ ok: true, articles: readPersistedSolarKb() });
   });
 
-  app.post('/api/ai/knowledge-base', (req: Request, res: Response) => {
+  app.post('/api/ai/knowledge-base', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: actor.error || 'المصادقة مطلوبة.' });
+      return;
+    }
+    if (!hasRoleAtLeast(actor.role, 'editor')) {
+      res.status(403).json({ ok: false, error: 'لا تملك صلاحية تعديل قاعدة المعرفة.' });
+      return;
+    }
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, any>) : {};
     const incomingList = Array.isArray(body.articles)
       ? body.articles
@@ -1398,7 +1404,16 @@ async function startServer() {
     res.json({ ok: true, articles: merged });
   });
 
-  app.delete('/api/ai/knowledge-base/:id', (req: Request, res: Response) => {
+  app.delete('/api/ai/knowledge-base/:id', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ ok: false, error: actor.error || 'المصادقة مطلوبة.' });
+      return;
+    }
+    if (!hasRoleAtLeast(actor.role, 'admin')) {
+      res.status(403).json({ ok: false, error: 'حذف المقالات مقتصر على المدراء.' });
+      return;
+    }
     const targetId = String(req.params.id || '').trim();
     const filtered = readPersistedSolarKb().filter((a) => a.id !== targetId);
     writePersistedSolarKb(filtered);
@@ -1415,7 +1430,16 @@ async function startServer() {
     res.json({ snapshot });
   });
 
-  app.post('/api/public-showcase', (req: Request, res: Response) => {
+  app.post('/api/public-showcase', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ error: actor.error || 'المصادقة مطلوبة لنشر الكتالوج العام.' });
+      return;
+    }
+    if (!hasRoleAtLeast(actor.role, 'editor')) {
+      res.status(403).json({ error: 'لا تملك صلاحية تحديث الكتالوج العام.' });
+      return;
+    }
     try {
       const sanitized = sanitizePublicPayloadServer(req.body);
       if (!sanitized) {
@@ -1437,7 +1461,16 @@ async function startServer() {
     }
   });
 
-  app.get('/api/public-inquiries', (_req: Request, res: Response) => {
+  app.get('/api/public-inquiries', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ error: actor.error || 'المصادقة مطلوبة لعرض الطلبات.' });
+      return;
+    }
+    if (!hasRoleAtLeast(actor.role, 'editor')) {
+      res.status(403).json({ error: 'لا تملك صلاحية الاطلاع على طلبات العملاء.' });
+      return;
+    }
     const inquiries = readPersistedInquiries();
     const mail = getEmailDeliveryStatus();
     res.setHeader('Cache-Control', 'no-store');
@@ -1513,7 +1546,16 @@ async function startServer() {
     }
   });
 
-  app.patch('/api/public-inquiries/:id', (req: Request, res: Response) => {
+  app.patch('/api/public-inquiries/:id', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ error: actor.error || 'المصادقة مطلوبة.' });
+      return;
+    }
+    if (!hasRoleAtLeast(actor.role, 'editor')) {
+      res.status(403).json({ error: 'لا تملك صلاحية تحديث حالة الطلبات.' });
+      return;
+    }
     const targetId = String(req.params.id || '').slice(0, 80);
     const status = String(req.body?.status || '').trim();
     if (!['new', 'contacted', 'quoted', 'closed'].includes(status)) {
@@ -1527,7 +1569,16 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.delete('/api/public-inquiries/:id', (req: Request, res: Response) => {
+  app.delete('/api/public-inquiries/:id', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ error: actor.error || 'المصادقة مطلوبة.' });
+      return;
+    }
+    if (!hasRoleAtLeast(actor.role, 'admin')) {
+      res.status(403).json({ error: 'حذف الطلبات مقتصر على المدراء.' });
+      return;
+    }
     const targetId = String(req.params.id || '').slice(0, 80);
     const list = readPersistedInquiries();
     const filtered = list.filter((item) => item.id !== targetId);
@@ -2137,10 +2188,10 @@ async function startServer() {
     res.json({ ok: true, suppliers: suppliersWithSummary });
   });
 
-  app.post('/api/suppliers', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.post('/api/suppliers', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     const state = readInventoryApiState();
@@ -2194,10 +2245,10 @@ async function startServer() {
     res.status(201).json({ ok: true, supplier: created });
   });
 
-  app.patch('/api/suppliers/:id', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.patch('/api/suppliers/:id', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     const state = readInventoryApiState();
@@ -2245,10 +2296,10 @@ async function startServer() {
     res.json({ ok: true, supplier: updated });
   });
 
-  app.delete('/api/suppliers/:id', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.delete('/api/suppliers/:id', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     const state = readInventoryApiState();
@@ -2324,10 +2375,10 @@ async function startServer() {
     });
   });
 
-  app.post('/api/products', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.post('/api/products', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     const state = readInventoryApiState();
@@ -2399,10 +2450,10 @@ async function startServer() {
     res.status(201).json({ ok: true, product: prod, auditLog });
   });
 
-  app.patch('/api/products/:id', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.patch('/api/products/:id', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     const state = readInventoryApiState();
@@ -2508,10 +2559,10 @@ async function startServer() {
     res.json({ ok: true, product: updated });
   });
 
-  app.delete('/api/products/:id', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.delete('/api/products/:id', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     const state = readInventoryApiState();
@@ -2545,10 +2596,10 @@ async function startServer() {
     res.json({ ok: true, productId: req.params.id, history });
   });
 
-  app.patch('/api/products/:id/stock', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.patch('/api/products/:id/stock', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     const state = readInventoryApiState();
@@ -2587,10 +2638,10 @@ async function startServer() {
     res.json({ ok: true, product: updated });
   });
 
-  app.post('/api/products/import/preview', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.post('/api/products/import/preview', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     if (actor.role !== 'super_admin' && actor.role !== 'admin') {
@@ -2615,10 +2666,10 @@ async function startServer() {
     res.json({ ok: true, preview });
   });
 
-  app.post('/api/products/import/execute', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.post('/api/products/import/execute', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     const state = readInventoryApiState();
@@ -2734,10 +2785,10 @@ async function startServer() {
     res.json({ ok: true, createdCount, updatedCount });
   });
 
-  app.get('/api/audit-logs', (req: Request, res: Response) => {
-    const actor = resolveApiActor(req);
+  app.get('/api/audit-logs', async (req: Request, res: Response) => {
+    const actor = await resolveApiActor(req);
     if (!actor.authenticated) {
-      res.status(401).json({ ok: false, error: 'يرجى تمرير بيانات المصادقة أولاً.' });
+      res.status(401).json({ ok: false, error: actor.error || 'يرجى تمرير رمز مصادقة Firebase صالح أولاً.' });
       return;
     }
     if (actor.role !== 'super_admin' && actor.role !== 'admin') {

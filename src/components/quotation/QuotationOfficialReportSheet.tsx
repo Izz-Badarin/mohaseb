@@ -1,15 +1,20 @@
 import React from 'react';
-import { AppSettings, Product, QuotationItem, QuotationTemplateType, SavedQuotation } from '../../types';
+import { AppSettings, ContractCurrencyCode, Product, QuotationItem, QuotationTemplateType, SavedQuotation } from '../../types';
 import {
+  computeItemLineFinancials,
   computeSolarArrayKwp,
+  convertIlsCurrencyAmount,
   DEFAULT_KWH_TARIFF_ILS,
   DEFAULT_QUOTATION_NOTES,
   estimateMonthlyKwhFromPanels,
+  getQuotationExpiryDate,
   hasLegacyServiceItems,
   resolveQuotationFinancials,
   sanitizeQuotationNotes,
   summarizeQuotationSystem,
+  sumQuotationExtraCharges,
 } from '../../services/quotationWorkflow';
+import { CONTRACT_CURRENCY_META } from '../../mockData';
 import { RawafidLogo } from '../RawafidLogo';
 
 interface QuotationOfficialReportSheetProps {
@@ -139,6 +144,20 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
     'عزالدين بدارين';
 
   const validityDays = Math.max(1, Number(quotation.validityDays) || 15);
+  const expiryDate = getQuotationExpiryDate(quotation.date, validityDays);
+  const selectedCurrency: ContractCurrencyCode = quotation.currency || 'ILS';
+  const extraChargesTotal = sumQuotationExtraCharges(quotation.extraCharges);
+  const formatForeignCurrency = (amountIls: number): string => {
+    const rate = Number(quotation.exchangeRate);
+    const converted = convertIlsCurrencyAmount(
+      amountIls,
+      selectedCurrency,
+      selectedCurrency === 'USD' && Number.isFinite(rate) && rate > 0 ? rate : 3.65,
+      selectedCurrency === 'JOD' && Number.isFinite(rate) && rate > 0 ? rate : 5.15
+    );
+    const symbol = CONTRACT_CURRENCY_META[selectedCurrency]?.symbol || selectedCurrency;
+    return `${converted.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ${symbol}`;
+  };
   const rawItems = quotation.items || [];
   const showItemPrices = Boolean(quotation.showItemPrices);
   const items: QuotationItem[] = React.useMemo(() => {
@@ -260,9 +279,19 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
           <strong style={{ fontFamily: 'monospace', color: '#0f172a' }}>{quotation.date}</strong>
         </div>
         <div>
-          <span style={{ color: '#64748b' }}>مدة الصلاحية: </span>
-          <strong style={{ color: '#b45309' }}>{validityDays} يوم</strong>
+          <span style={{ color: '#64748b' }}>تاريخ الانتهاء: </span>
+          <strong style={{ fontFamily: 'monospace', color: '#b45309' }}>
+            {expiryDate} ({validityDays} يوم)
+          </strong>
         </div>
+        {selectedCurrency !== 'ILS' && (
+          <div>
+            <span style={{ color: '#64748b' }}>عملة العرض: </span>
+            <strong style={{ color: '#06294e' }}>
+              {CONTRACT_CURRENCY_META[selectedCurrency]?.name || selectedCurrency}
+            </strong>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -324,6 +353,7 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
     <table
       style={{
         width: '100%',
+        tableLayout: 'fixed',
         borderCollapse: 'collapse',
         marginTop: compactMode ? '8px' : '14px',
         fontSize: compactMode ? '10.5px' : '11.5px',
@@ -341,7 +371,7 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
             style={{
               padding: compactMode ? '6px 4px' : '9px 6px',
               textAlign: 'right',
-              width: showItemPrices ? '48%' : '58%',
+              width: showItemPrices ? '45%' : '58%',
             }}
           >
             البند
@@ -350,7 +380,7 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
             style={{
               padding: compactMode ? '6px 4px' : '9px 6px',
               textAlign: 'center',
-              width: showItemPrices ? '10%' : '14%',
+              width: showItemPrices ? '13%' : '14%',
             }}
           >
             الكمية
@@ -359,13 +389,13 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
             style={{
               padding: compactMode ? '6px 4px' : '9px 6px',
               textAlign: 'center',
-              width: showItemPrices ? '25%' : '28%',
+              width: showItemPrices ? '24%' : '28%',
             }}
           >
             الكفالة
           </th>
           {showItemPrices && (
-            <th style={{ padding: compactMode ? '6px 4px' : '9px 6px', textAlign: 'left', width: '17%' }}>
+            <th style={{ padding: compactMode ? '6px 4px' : '9px 6px', textAlign: 'left', width: '18%' }}>
               السعر الإجمالي
             </th>
           )}
@@ -383,7 +413,8 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
             const rowNum = startIndex + idx + 1;
             const desc = getDefaultDescription(item);
             const warrantyText = getDefaultWarranty(item);
-            const lineTotal = (Number(item.qty) || 0) * (Number(item.price) || 0);
+            const lineFin = computeItemLineFinancials(item);
+            const lineTotal = lineFin.netTotal;
             return (
               <tr
                 key={`${item.productId}-${rowNum}`}
@@ -393,9 +424,25 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
                   pageBreakInside: 'avoid',
                 }}
               >
-                <td style={{ padding: compactMode ? '6px 4px' : '10px 6px', verticalAlign: 'top' }}>
+                <td style={{ padding: compactMode ? '6px 4px' : '10px 6px', verticalAlign: 'top', wordBreak: 'break-word' }}>
                   <div style={{ fontWeight: 800, color: '#0f172a', fontSize: compactMode ? '11px' : '12px' }}>
                     {rowNum}. {item.name}
+                    {item.sku && (
+                      <span
+                        style={{
+                          marginRight: '6px',
+                          fontSize: '9px',
+                          fontFamily: 'monospace',
+                          color: '#475569',
+                          backgroundColor: '#f1f5f9',
+                          border: '1px solid #cbd5e1',
+                          borderRadius: '4px',
+                          padding: '1px 4px',
+                        }}
+                      >
+                        {item.sku}
+                      </span>
+                    )}
                   </div>
                   {desc && (
                     <div
@@ -409,6 +456,16 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
                       {desc}
                     </div>
                   )}
+                  {showItemPrices && (
+                    <div style={{ fontSize: '9.5px', color: '#64748b', marginTop: '2px', fontFamily: 'monospace' }}>
+                      سعر الوحدة: {formatMoney(lineFin.unitPrice)}
+                      {lineFin.discountAmount > 0 && (
+                        <span style={{ color: '#e11d48', marginRight: '8px' }}>
+                          (خصم: -{formatMoney(lineFin.discountAmount)})
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </td>
                 <td
                   style={{
@@ -420,7 +477,10 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
                     color: '#0f172a',
                   }}
                 >
-                  {item.qty}
+                  <div>{item.qty}</div>
+                  {item.unit && (
+                    <div style={{ fontSize: '9px', color: '#64748b', fontFamily: 'Cairo, sans-serif' }}>{item.unit}</div>
+                  )}
                 </td>
                 <td
                   style={{
@@ -446,7 +506,12 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {formatMoney(lineTotal)}
+                    {lineFin.discountAmount > 0 && (
+                      <div style={{ fontSize: '9.5px', color: '#94a3b8', textDecoration: 'line-through' }}>
+                        {formatMoney(lineFin.grossTotal)}
+                      </div>
+                    )}
+                    <div>{formatMoney(lineTotal)}</div>
                   </td>
                 )}
               </tr>
@@ -473,6 +538,20 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
             <span>المجموع الفرعي:</span>
             <span style={{ fontFamily: 'monospace' }}>{formatMoney(financials.rawSubTotal)}</span>
           </div>
+
+          {extraChargesTotal > 0 && quotation.extraCharges && (
+            <div style={{ fontSize: '10.5px', color: '#475569', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '4px 8px', margin: '3px 0' }}>
+              <span style={{ fontWeight: 800, color: '#06294e' }}>تشمل تكاليف إضافية ({formatMoney(extraChargesTotal)}): </span>
+              {[
+                (quotation.extraCharges.installation || 0) > 0 ? `التركيب: ${formatMoney(quotation.extraCharges.installation || 0)}` : '',
+                (quotation.extraCharges.transport || 0) > 0 ? `النقل: ${formatMoney(quotation.extraCharges.transport || 0)}` : '',
+                (quotation.extraCharges.labor || 0) > 0 ? `العمالة: ${formatMoney(quotation.extraCharges.labor || 0)}` : '',
+                (quotation.extraCharges.other || 0) > 0 ? `أخرى: ${formatMoney(quotation.extraCharges.other || 0)}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </div>
+          )}
 
           {financials.discount > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: '#e11d48', fontWeight: 800, padding: '2px 0' }}>
@@ -526,22 +605,35 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
           <span style={{ fontSize: compactMode ? '15px' : '18px', fontWeight: 900, color: '#b45309' }}>
             {!showItemPrices && effectiveDiscount > 0 ? 'السعر النهائي' : 'المجموع النهائي المطلوب'}
           </span>
-          {!showItemPrices && quotation.taxMode !== 'none' && (
+          {!showItemPrices && quotation.taxMode === 'inclusive' && (
             <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 700, marginTop: '2px' }}>
               شامل التوريد والتركيب وضريبة القيمة المضافة ({vatRate}%)
             </div>
           )}
+          {!showItemPrices && quotation.taxMode === 'exclusive' && (
+            <div style={{ fontSize: '10px', color: '#64748b', fontWeight: 700, marginTop: '2px' }}>
+              يشمل التوريد والتركيب مضافاً إليه ضريبة القيمة المضافة ({vatRate}%)
+            </div>
+          )}
         </div>
-        <span
-          style={{
-            fontSize: compactMode ? '19px' : '24px',
-            fontWeight: 900,
-            color: '#b45309',
-            fontFamily: 'monospace',
-          }}
-        >
-          {formatMoney(financials.finalTotal)}
-        </span>
+        <div style={{ textAlign: 'left' }}>
+          <span
+            style={{
+              fontSize: compactMode ? '19px' : '24px',
+              fontWeight: 900,
+              color: '#b45309',
+              fontFamily: 'monospace',
+              display: 'block',
+            }}
+          >
+            {formatMoney(financials.finalTotal)}
+          </span>
+          {selectedCurrency !== 'ILS' && (
+            <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#06294e', fontFamily: 'monospace' }}>
+              ≈ {formatForeignCurrency(financials.finalTotal)}
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -652,89 +744,129 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
     </div>
   );
 
-  const renderNotesAndApprovals = (compactMode = false) => (
-    <div
-      style={{
-        marginTop: compactMode ? '8px' : '14px',
-        breakInside: 'avoid',
-        pageBreakInside: 'avoid',
-      }}
-    >
-      {notesList.length > 0 && (
-        <div
-          style={{
-            backgroundColor: '#fffbeb',
-            border: '1px solid #fde68a',
-            borderRadius: '10px',
-            padding: compactMode ? '7px 10px' : '10px 12px',
-          }}
-        >
-          <div style={{ fontSize: '11px', fontWeight: 900, color: '#92400e', marginBottom: '4px' }}>
-            الملاحظات والشروط:
-          </div>
-          <ul
+  const renderNotesAndApprovals = (compactMode = false, pageNum?: number, totalPages?: number) => {
+    const hasCommercialTerms = Boolean(
+      quotation.paymentTerms?.trim() || quotation.deliveryTerms?.trim() || quotation.warrantyTerms?.trim()
+    );
+    return (
+      <div
+        style={{
+          marginTop: compactMode ? '8px' : '14px',
+          breakInside: 'avoid',
+          pageBreakInside: 'avoid',
+        }}
+      >
+        {hasCommercialTerms && (
+          <div
             style={{
-              margin: 0,
-              paddingRight: '16px',
+              backgroundColor: '#f8fafc',
+              border: '1px solid #cbd5e1',
+              borderRadius: '10px',
+              padding: compactMode ? '6px 10px' : '8px 12px',
+              marginBottom: compactMode ? '6px' : '8px',
               fontSize: compactMode ? '9.5px' : '10.5px',
-              color: '#334155',
-              lineHeight: compactMode ? 1.45 : 1.65,
-              listStyleType: 'disc',
+              color: '#1e293b',
+              lineHeight: 1.5,
             }}
           >
-            {notesList.map((line, i) => (
-              <li key={i}>{line}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+            <div style={{ fontSize: '11px', fontWeight: 900, color: '#06294e', marginBottom: '3px' }}>
+              الشروط التجارية والتوريد والكفالة:
+            </div>
+            {quotation.paymentTerms?.trim() && (
+              <div>
+                <strong style={{ color: '#06294e' }}>شروط الدفع:</strong> {quotation.paymentTerms.trim()}
+              </div>
+            )}
+            {quotation.deliveryTerms?.trim() && (
+              <div>
+                <strong style={{ color: '#06294e' }}>شروط التسليم والتركيب:</strong> {quotation.deliveryTerms.trim()}
+              </div>
+            )}
+            {quotation.warrantyTerms?.trim() && (
+              <div>
+                <strong style={{ color: '#06294e' }}>الكفالة والضمان:</strong> {quotation.warrantyTerms.trim()}
+              </div>
+            )}
+          </div>
+        )}
 
-      {/* الاعتماد والتواقيع */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          gap: '20px',
-          marginTop: compactMode ? '10px' : '16px',
-          paddingTop: compactMode ? '8px' : '12px',
-          borderTop: '1px solid #cbd5e1',
-          fontSize: '11px',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <span style={{ color: '#64748b' }}>إعداد: </span>
-            <strong style={{ color: '#06294e', fontSize: '12px' }}>{preparedBy}</strong>
+        {notesList.length > 0 && (
+          <div
+            style={{
+              backgroundColor: '#fffbeb',
+              border: '1px solid #fde68a',
+              borderRadius: '10px',
+              padding: compactMode ? '7px 10px' : '10px 12px',
+            }}
+          >
+            <div style={{ fontSize: '11px', fontWeight: 900, color: '#92400e', marginBottom: '4px' }}>
+              الملاحظات والشروط:
+            </div>
+            <ul
+              style={{
+                margin: 0,
+                paddingRight: '16px',
+                fontSize: compactMode ? '9.5px' : '10.5px',
+                color: '#334155',
+                lineHeight: compactMode ? 1.45 : 1.65,
+                listStyleType: 'disc',
+              }}
+            >
+              {notesList.map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
           </div>
-          <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>التوقيع: ...................</span>
+        )}
+
+        {/* الاعتماد والتواقيع */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '20px',
+            marginTop: compactMode ? '10px' : '16px',
+            paddingTop: compactMode ? '8px' : '12px',
+            borderTop: '1px solid #cbd5e1',
+            fontSize: '11px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <span style={{ color: '#64748b' }}>إعداد: </span>
+              <strong style={{ color: '#06294e', fontSize: '12px' }}>{preparedBy}</strong>
+            </div>
+            <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>التوقيع: ...................</span>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <span style={{ color: '#64748b' }}>مراجعة واعتماد: </span>
+              <strong style={{ color: '#06294e', fontSize: '12px' }}>{reviewedBy}</strong>
+            </div>
+            <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>الختم / التوقيع: ...................</span>
+          </div>
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <span style={{ color: '#64748b' }}>مراجعة واعتماد: </span>
-            <strong style={{ color: '#06294e', fontSize: '12px' }}>{reviewedBy}</strong>
-          </div>
-          <span style={{ fontSize: '9.5px', color: '#94a3b8' }}>الختم / التوقيع: ...................</span>
+
+        <div
+          style={{
+            marginTop: '6px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: '9px',
+            color: '#94a3b8',
+            borderTop: '1px dashed #e2e8f0',
+            paddingTop: '4px',
+          }}
+        >
+          <span>{companyName} — {companyLocation}</span>
+          <span>
+            {pageNum && totalPages ? `صفحة ${pageNum} من ${totalPages} · ` : ''}
+            {quotation.quotationNumber} · V{quotation.currentVersion || 1}
+          </span>
         </div>
       </div>
-
-      <div
-        style={{
-          marginTop: '6px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          fontSize: '9px',
-          color: '#94a3b8',
-          borderTop: '1px dashed #e2e8f0',
-          paddingTop: '4px',
-        }}
-      >
-        <span>{companyName} — {companyLocation}</span>
-        <span>
-          {quotation.quotationNumber} · V{quotation.currentVersion || 1}
-        </span>
-      </div>
-    </div>
-  );
+    );
+  };
 
   // Executive SVG Charts (Pure inline SVG so html2canvas-pro renders them 100% faithfully)
   const renderExecutiveCharts = () => {
@@ -1188,18 +1320,20 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
               </div>
 
               {isLast ? (
-                renderNotesAndApprovals(false)
+                renderNotesAndApprovals(false, chunkIdx + 1, offerChunks.length)
               ) : (
                 <div
                   style={{
                     fontSize: '9.5px',
                     color: '#64748b',
-                    textAlign: 'left',
+                    display: 'flex',
+                    justifyContent: 'space-between',
                     borderTop: '1px solid #e2e8f0',
                     paddingTop: '6px',
                   }}
                 >
-                  يتبع في الصفحة التالية — {quotation.quotationNumber}
+                  <span>صفحة {chunkIdx + 1} من {offerChunks.length}</span>
+                  <span>يتبع في الصفحة التالية — {quotation.quotationNumber}</span>
                 </div>
               )}
             </div>
@@ -1236,7 +1370,7 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
             {renderFinancialSummary(true)}
             {renderSystemAndTechSummary(true)}
           </div>
-          {renderNotesAndApprovals(true)}
+          {renderNotesAndApprovals(true, 1, 1)}
         </div>
       </div>
     );
@@ -1351,10 +1485,20 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
                 {isLast && renderFinancialSummary(false)}
               </div>
               {isLast ? (
-                renderNotesAndApprovals(false)
+                renderNotesAndApprovals(false, chunkIdx + 2, 1 + itemChunks.length)
               ) : (
-                <div style={{ fontSize: '9.5px', color: '#64748b', textAlign: 'left', borderTop: '1px solid #e2e8f0', paddingTop: '6px' }}>
-                  يتبع في الصفحة التالية — {quotation.quotationNumber}
+                <div
+                  style={{
+                    fontSize: '9.5px',
+                    color: '#64748b',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    borderTop: '1px solid #e2e8f0',
+                    paddingTop: '6px',
+                  }}
+                >
+                  <span>صفحة {chunkIdx + 2} من {1 + itemChunks.length}</span>
+                  <span>يتبع في الصفحة التالية — {quotation.quotationNumber}</span>
                 </div>
               )}
             </div>
@@ -1384,10 +1528,20 @@ export const QuotationOfficialReportSheet: React.FC<QuotationOfficialReportSheet
               {isLast && renderSystemAndTechSummary(false)}
             </div>
             {isLast ? (
-              renderNotesAndApprovals(false)
+              renderNotesAndApprovals(false, chunkIdx + 1, profChunks.length)
             ) : (
-              <div style={{ fontSize: '9.5px', color: '#64748b', textAlign: 'left', borderTop: '1px solid #e2e8f0', paddingTop: '6px' }}>
-                يتبع في الصفحة التالية — {quotation.quotationNumber}
+              <div
+                style={{
+                  fontSize: '9.5px',
+                  color: '#64748b',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  borderTop: '1px solid #e2e8f0',
+                  paddingTop: '6px',
+                }}
+              >
+                <span>صفحة {chunkIdx + 1} من {profChunks.length}</span>
+                <span>يتبع في الصفحة التالية — {quotation.quotationNumber}</span>
               </div>
             )}
           </div>

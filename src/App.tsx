@@ -139,6 +139,7 @@ import {
   calculateProfitPercentageFromPrices,
   getDefaultProfitPercentageForCategory,
 } from './utils/pricingPolicy';
+import { generateUniqueQuotationNumber } from './services/quotationWorkflow';
 import { WORKSPACE_ID } from './firebase';
 
 const TAB_TO_PATH: Record<ActiveTab, string> = {
@@ -1611,7 +1612,7 @@ function AppContent() {
     const nowIso = new Date().toISOString();
     const newQuote: SavedQuotation = {
       id: `qt-smart-${Date.now()}`,
-      quotationNumber: `QT-${new Date().getFullYear()}-${String(quotationsRef.current.length + 101).padStart(3, '0')}`,
+      quotationNumber: generateUniqueQuotationNumber(quotationsRef.current),
       date: todayIso,
       validityDays: 14,
       clientId: draft.clientId,
@@ -3690,6 +3691,7 @@ function AppContent() {
                         expenses={expenses}
                         dailySales={dailySales}
                         savedContracts={savedContracts}
+                        savedQuotations={quotations}
                         catalog={contractCatalog}
                         expiringBatteryWarranties={expiringBatteryWarranties}
                         expiringContracts={expiringContractsWithin30Days}
@@ -3731,6 +3733,7 @@ function AppContent() {
                         }}
                         onConvertContractToPipeline={handleConvertContractToPipeline}
                         onAddSupplierWithDirectory={handleAddSupplierWithDirectory}
+                        onAddClient={handleAddClient}
                         incomingQuotationDraft={pendingQuotationDraft}
                         onClearQuotationDraft={() => setPendingQuotationDraft(null)}
                         energySettings={energySettings}
@@ -3804,6 +3807,10 @@ function AppContent() {
                         clients={clients}
                         invoices={invoices}
                         dailySales={dailySales}
+                        projects={projects}
+                        checks={checks}
+                        savedContracts={savedContracts}
+                        savedQuotations={quotations}
                         onAddClient={handleAddClient}
                         onUpdateClient={handleUpdateClient}
                       />
@@ -3892,6 +3899,7 @@ function AppContent() {
                         checks={checks}
                         currencies={currencies}
                         savedContracts={savedContracts}
+                        savedQuotations={quotations}
                         catalog={contractCatalog}
                         onAddPartner={handleAddPartner}
                         onUpdatePartner={handleUpdatePartner}

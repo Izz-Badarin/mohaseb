@@ -181,6 +181,13 @@ function serializeErpDocForFirestore(
   if (colName === ERP_COLLECTIONS.products) {
     const meta: Record<string, unknown> = {};
     if (clean.isPopular === true) meta.pop = 1;
+    if (typeof clean.nameEn === 'string' && clean.nameEn.trim()) meta.ne = clean.nameEn.trim().slice(0, 220);
+    if (typeof clean.subcategory === 'string' && clean.subcategory.trim()) meta.sub = clean.subcategory.trim().slice(0, 120);
+    if (typeof clean.barcode === 'string' && clean.barcode.trim()) meta.bc = clean.barcode.trim().slice(0, 100);
+    if (typeof clean.wholesalePrice === 'number' && Number.isFinite(clean.wholesalePrice)) meta.wp = clean.wholesalePrice;
+    if (typeof clean.minSellingPrice === 'number' && Number.isFinite(clean.minSellingPrice)) meta.msp = clean.minSellingPrice;
+    if (typeof clean.defaultDiscountPercent === 'number' && Number.isFinite(clean.defaultDiscountPercent)) meta.ddp = clean.defaultDiscountPercent;
+    if (Array.isArray(clean.variants) && clean.variants.length > 0) meta.var = clean.variants.slice(0, 25);
     if (useLegacySchema) {
       if (typeof clean.supplierId === 'string' && clean.supplierId.trim()) {
         meta.sid = clean.supplierId.trim().slice(0, 120);
@@ -205,6 +212,26 @@ function serializeErpDocForFirestore(
       else delete clean.specs;
     }
     delete clean.isPopular;
+    delete clean.nameEn;
+    delete clean.subcategory;
+    delete clean.barcode;
+    delete clean.wholesalePrice;
+    delete clean.minSellingPrice;
+    delete clean.defaultDiscountPercent;
+    delete clean.variants;
+  }
+
+  if (colName === ERP_COLLECTIONS.clients) {
+    const meta: Record<string, unknown> = {};
+    if (typeof clean.taxNumber === 'string' && clean.taxNumber.trim()) meta.tax = clean.taxNumber.trim().slice(0, 80);
+    if (typeof clean.notes === 'string' && clean.notes.trim()) meta.nt = clean.notes.trim().slice(0, 1000);
+    if (Array.isArray(clean.attachments) && clean.attachments.length > 0) meta.att = clean.attachments.slice(0, 10);
+    if (Object.keys(meta).length > 0 || typeof clean.address === 'string') {
+      clean.address = packMetaIntoTextField(clean.address || '', meta);
+    }
+    delete clean.taxNumber;
+    delete clean.notes;
+    delete clean.attachments;
   }
 
   if (colName === ERP_COLLECTIONS.suppliers && useLegacySchema) {
@@ -316,6 +343,30 @@ function serializeErpDocForFirestore(
     if (Array.isArray(clean.comparisonOffers) && clean.comparisonOffers.length > 0) {
       meta.offers = clean.comparisonOffers.slice(0, 12);
     }
+    if (typeof clean.currency === 'string' && clean.currency) {
+      meta.cur = clean.currency;
+    }
+    if (typeof clean.exchangeRate === 'number' && Number.isFinite(clean.exchangeRate)) {
+      meta.fx = clean.exchangeRate;
+    }
+    if (clean.extraCharges && typeof clean.extraCharges === 'object') {
+      meta.xchg = clean.extraCharges;
+    }
+    if (typeof clean.paymentTerms === 'string' && clean.paymentTerms.trim()) {
+      meta.pterm = clean.paymentTerms.trim().slice(0, 600);
+    }
+    if (typeof clean.deliveryTerms === 'string' && clean.deliveryTerms.trim()) {
+      meta.dterm = clean.deliveryTerms.trim().slice(0, 600);
+    }
+    if (typeof clean.warrantyTerms === 'string' && clean.warrantyTerms.trim()) {
+      meta.wterm = clean.warrantyTerms.trim().slice(0, 600);
+    }
+    if (typeof clean.approvedAt === 'string' && clean.approvedAt) {
+      meta.appAt = clean.approvedAt.slice(0, 64);
+    }
+    if (typeof clean.approvedBy === 'string' && clean.approvedBy) {
+      meta.appBy = clean.approvedBy.slice(0, 140);
+    }
     clean.notes = packMetaIntoTextField(clean.notes, meta);
     delete clean.status;
     delete clean.assignedEngineer;
@@ -345,6 +396,14 @@ function serializeErpDocForFirestore(
     delete clean.showItemPrices;
     delete clean.isComparisonOffer;
     delete clean.comparisonOffers;
+    delete clean.currency;
+    delete clean.exchangeRate;
+    delete clean.extraCharges;
+    delete clean.paymentTerms;
+    delete clean.deliveryTerms;
+    delete clean.warrantyTerms;
+    delete clean.approvedAt;
+    delete clean.approvedBy;
   }
 
   // Map domain string ISO fields away from Firestore server Timestamp fields
@@ -410,10 +469,25 @@ function deserializeErpDocFromFirestore<T>(
     const { text, meta } = unpackMetaFromTextField(copy.specs);
     copy.specs = text || undefined;
     if (meta.pop === 1) copy.isPopular = true;
+    if (typeof meta.ne === 'string') copy.nameEn = meta.ne;
+    if (typeof meta.sub === 'string') copy.subcategory = meta.sub;
+    if (typeof meta.bc === 'string') copy.barcode = meta.bc;
+    if (typeof meta.wp === 'number') copy.wholesalePrice = meta.wp;
+    if (typeof meta.msp === 'number') copy.minSellingPrice = meta.msp;
+    if (typeof meta.ddp === 'number') copy.defaultDiscountPercent = meta.ddp;
+    if (Array.isArray(meta.var)) copy.variants = meta.var;
     if (typeof meta.sid === 'string' && !copy.supplierId) copy.supplierId = meta.sid;
     if (typeof meta.pp === 'number' && copy.profitPercentage === undefined) copy.profitPercentage = meta.pp;
     if (typeof meta.war === 'string' && !copy.warranty) copy.warranty = meta.war;
     if (typeof meta.act === 'number' && copy.active === undefined) copy.active = meta.act !== 0;
+  }
+
+  if (colName === ERP_COLLECTIONS.clients) {
+    const { text, meta } = unpackMetaFromTextField(copy.address);
+    copy.address = text;
+    if (typeof meta.tax === 'string') copy.taxNumber = meta.tax;
+    if (typeof meta.nt === 'string') copy.notes = meta.nt;
+    if (Array.isArray(meta.att)) copy.attachments = meta.att;
   }
 
   if (colName === ERP_COLLECTIONS.suppliers) {
@@ -463,6 +537,14 @@ function deserializeErpDocFromFirestore<T>(
     if (meta.sip === 1) copy.showItemPrices = true;
     if (meta.cmp === 1) copy.isComparisonOffer = true;
     if (Array.isArray(meta.offers)) copy.comparisonOffers = meta.offers;
+    if (typeof meta.cur === 'string') copy.currency = meta.cur;
+    if (typeof meta.fx === 'number') copy.exchangeRate = meta.fx;
+    if (meta.xchg && typeof meta.xchg === 'object') copy.extraCharges = meta.xchg;
+    if (typeof meta.pterm === 'string') copy.paymentTerms = meta.pterm;
+    if (typeof meta.dterm === 'string') copy.deliveryTerms = meta.dterm;
+    if (typeof meta.wterm === 'string') copy.warrantyTerms = meta.wterm;
+    if (typeof meta.appAt === 'string') copy.approvedAt = meta.appAt;
+    if (typeof meta.appBy === 'string') copy.approvedBy = meta.appBy;
   }
 
   if (colName === ERP_COLLECTIONS.savedContracts || colName === ERP_COLLECTIONS.quotations) {

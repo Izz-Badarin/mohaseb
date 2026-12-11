@@ -85,6 +85,9 @@ export interface Client {
   address: string;
   balance: number;
   clientType: 'residential' | 'commercial' | 'industrial';
+  taxNumber?: string;
+  notes?: string;
+  attachments?: Array<{ id: string; title: string; url: string; uploadedAt: string }>;
 }
 
 export interface SupplierTransactionItem {
@@ -243,11 +246,17 @@ export type QuotationItemStatus =
 
 export interface QuotationItem {
   productId: string;
+  sku?: string;
   name: string;
   description?: string;
+  specs?: string;
+  unit?: string;
   warranty?: string;
   qty: number;
   price: number;
+  discountPercent?: number;
+  discountAmount?: number;
+  isCustom?: boolean;
   costPriceSnapshot?: number;
   sellingPriceSnapshot?: number;
   status?: QuotationItemStatus;
@@ -260,13 +269,22 @@ export type QuotationTemplateType = 'compact' | 'professional' | 'executive';
 
 export type QuotationStatus =
   | 'draft'
+  | 'pending'
   | 'sent'
   | 'negotiation'
   | 'accepted'
   | 'converted'
   | 'rejected'
+  | 'expired'
   | 'cancelled'
   | 'approved';
+
+export interface QuotationExtraCharges {
+  installation?: number;
+  transport?: number;
+  labor?: number;
+  other?: number;
+}
 
 export interface QuotationSystemSpec {
   mode: 'ready' | 'custom';
@@ -360,6 +378,12 @@ export interface QuotationVersionRecord {
   items: QuotationItem[];
   discount: number;
   taxMode: 'exclusive' | 'inclusive' | 'none';
+  currency?: ContractCurrencyCode;
+  exchangeRate?: number;
+  validityDays?: number;
+  extraCharges?: QuotationExtraCharges;
+  paymentTerms?: string;
+  deliveryTerms?: string;
   notes: string;
   templateType?: QuotationTemplateType;
   preparedBy?: string;
@@ -394,8 +418,14 @@ export interface SavedQuotation {
   clientAddress: string;
   clientEmail?: string;
   projectName: string;
+  currency?: ContractCurrencyCode;
+  exchangeRate?: number;
   taxMode: 'exclusive' | 'inclusive' | 'none';
   discount: number;
+  extraCharges?: QuotationExtraCharges;
+  paymentTerms?: string;
+  deliveryTerms?: string;
+  warrantyTerms?: string;
   notes: string;
   items: QuotationItem[];
   status?: QuotationStatus;
@@ -407,6 +437,8 @@ export interface SavedQuotation {
   activityLogs?: QuotationActivityLog[];
   isArchived?: boolean;
   archivedAt?: string;
+  approvedAt?: string;
+  approvedBy?: string;
   convertedContractId?: string;
   convertedContractNumber?: string;
   templateType?: QuotationTemplateType;
@@ -432,16 +464,31 @@ export interface SavedQuotation {
 export type ProductConnectionType = 'أون-جريد' | 'أوف-جريد' | 'هجين';
 export type ProductStockAvailability = 'متوفر' | 'غير متوفر' | 'طلب مسبق';
 
+export interface ProductVariant {
+  id: string;
+  label: string;
+  sku?: string;
+  sellingPrice?: number;
+  costPrice?: number;
+  stockQty?: number;
+  specs?: string;
+}
+
 export interface Product {
   id: string;
   name: string;
+  nameEn?: string;
   category: 'panels' | 'inverters' | 'batteries' | 'wind' | 'breakers' | 'cables' | 'mounting' | 'accessories';
+  subcategory?: string;
   brand: string;
   model: string;
   connectionType?: ProductConnectionType;
   stockAvailability?: ProductStockAvailability;
   costPrice: number;
   sellingPrice: number;
+  wholesalePrice?: number;
+  minSellingPrice?: number;
+  defaultDiscountPercent?: number;
   stockQty: number;
   minLimit: number;
   unit: string;
@@ -457,7 +504,9 @@ export interface Product {
   galleryImages?: string[];
   specs?: string;
   sku?: string;
+  barcode?: string;
   isPopular?: boolean;
+  variants?: ProductVariant[];
 }
 
 export interface ProjectMaterial {
@@ -722,7 +771,15 @@ export interface ContractSelectedItem {
   supplierId: string;
 }
 
-export type ContractLifecycleStatus = 'active' | 'completed' | 'canceled' | 'archived';
+export type ContractLifecycleStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'active'
+  | 'in_progress'
+  | 'completed'
+  | 'canceled'
+  | 'expired'
+  | 'archived';
 
 export type ContractExecutionStage =
   | 'new'
@@ -731,6 +788,30 @@ export type ContractExecutionStage =
   | 'installing'
   | 'inspecting'
   | 'completed';
+
+export type ContractMilestoneStatus = 'unpaid' | 'partial' | 'paid' | 'overdue';
+
+export interface ContractPaymentMilestone {
+  id: string;
+  title: string;
+  percentage: number;
+  amount: number;
+  paidAmount: number;
+  dueDate: string;
+  status: ContractMilestoneStatus;
+  notes?: string;
+}
+
+export interface ContractPaymentRecord {
+  id: string;
+  date: string;
+  amount: number;
+  method: 'cash' | 'bank_transfer' | 'check' | 'credit';
+  milestoneId?: string;
+  reference?: string;
+  recordedBy?: string;
+  notes?: string;
+}
 
 export interface InventoryReservationRecord {
   id: string;
@@ -745,11 +826,14 @@ export interface InventoryReservationRecord {
 
 export interface ContractWarehouseProductLine {
   productId: string;
+  sku?: string;
   name: string;
   unit: string;
   qty: number;
   unitCostPrice: number;
   unitSellingPrice: number;
+  discountAmount?: number;
+  warranty?: string;
 }
 
 export interface ContractSmartPricingResult {
@@ -827,6 +911,16 @@ export interface ContractState {
   quotationId?: string;
   quotationNumber?: string;
   quotationVersion?: number;
+  discount?: number;
+  extraCharges?: QuotationExtraCharges;
+  paymentSchedulePreset?: '100_upfront' | '50_50' | '40_40_20' | '30_40_30' | 'custom';
+  paymentMilestones?: ContractPaymentMilestone[];
+  paymentHistory?: ContractPaymentRecord[];
+  termsConfig?: {
+    deliveryTerms?: string;
+    warrantyClause?: string;
+    penaltyClause?: string;
+  };
   executionStatus?: 'pending' | 'in_progress' | 'completed';
   executionStage?: ContractExecutionStage;
   inventoryReservations?: InventoryReservationRecord[];
@@ -930,6 +1024,12 @@ export interface QuotationContractDraft {
   pricing?: QuotationPricingBreakdown;
   discount?: number;
   taxMode?: 'exclusive' | 'inclusive' | 'none';
+  currency?: ContractCurrencyCode;
+  exchangeRate?: number;
+  extraCharges?: QuotationExtraCharges;
+  paymentTerms?: string;
+  deliveryTerms?: string;
+  warrantyTerms?: string;
   notes?: string;
   nonce: number;
 }
@@ -1403,16 +1503,23 @@ export interface AuditLogRecord {
 
 export interface ExcelImportPreviewRow {
   rowNumber: number;
+  sku?: string;
+  barcode?: string;
   supplierName: string;
   supplierId?: string;
   rawCategory: string;
   category: Product['category'];
+  subcategory?: string;
   brand: string;
   productName: string;
+  productNameEn?: string;
   model: string;
+  unit?: string;
   purchasePrice: number;
   profitPercentage: number;
   sellingPrice: number;
+  wholesalePrice?: number;
+  minSellingPrice?: number;
   quantity: number;
   warranty: string;
   status: 'valid' | 'warning' | 'error';

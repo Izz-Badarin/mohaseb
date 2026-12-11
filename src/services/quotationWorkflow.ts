@@ -1,29 +1,145 @@
 import {
+  ContractCurrencyCode,
   Product,
   QuotationActivityLog,
   QuotationComparisonOffer,
   QuotationContractDraft,
+  QuotationExtraCharges,
   QuotationItem,
   QuotationPricingBreakdown,
   QuotationStatus,
   QuotationSystemSpec,
   QuotationVersionRecord,
+  SavedContract,
   SavedQuotation,
 } from '../types';
 
+export function roundMoney(value: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
 export type NormalizedQuotationStatus =
   | 'draft'
+  | 'pending'
   | 'sent'
   | 'negotiation'
   | 'accepted'
   | 'converted'
   | 'rejected'
+  | 'expired'
   | 'cancelled';
 
 export function normalizeQuotationStatus(status?: QuotationStatus): NormalizedQuotationStatus {
   if (!status) return 'draft';
   if (status === 'approved') return 'accepted';
   return status;
+}
+
+export function getQuotationExpiryDate(dateStr: string | undefined, validityDays = 15): string {
+  const safeDays = Math.max(1, Math.round(Number(validityDays) || 15));
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || '').trim());
+  const base = match
+    ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+    : new Date();
+  if (Number.isNaN(base.getTime())) {
+    return new Date(Date.now() + safeDays * 86400000).toISOString().split('T')[0];
+  }
+  base.setUTCDate(base.getUTCDate() + safeDays);
+  return base.toISOString().split('T')[0];
+}
+
+export function isQuotationExpired(
+  q: Pick<SavedQuotation, 'date' | 'validityDays' | 'status'>,
+  todayIso = new Date().toISOString().split('T')[0]
+): boolean {
+  const norm = normalizeQuotationStatus(q.status);
+  if (norm === 'expired') return true;
+  if (norm === 'accepted' || norm === 'converted' || norm === 'rejected' || norm === 'cancelled') {
+    return false;
+  }
+  if (!q.date) return false;
+  const expiryDate = getQuotationExpiryDate(q.date, q.validityDays);
+  return expiryDate < todayIso;
+}
+
+export function getEffectiveQuotationStatus(
+  q: Pick<SavedQuotation, 'date' | 'validityDays' | 'status'>,
+  todayIso = new Date().toISOString().split('T')[0]
+): NormalizedQuotationStatus {
+  const norm = normalizeQuotationStatus(q.status);
+  if (norm !== 'accepted' && norm !== 'converted' && norm !== 'rejected' && norm !== 'cancelled') {
+    if (isQuotationExpired(q, todayIso)) return 'expired';
+  }
+  return norm;
+}
+
+export function isQuotationLockedForDirectEdit(status?: QuotationStatus): boolean {
+  const norm = normalizeQuotationStatus(status);
+  return norm === 'accepted' || norm === 'converted';
+}
+
+export function canConvertQuotationToContract(
+  q: SavedQuotation,
+  savedContracts: SavedContract[] = [],
+  todayIso = new Date().toISOString().split('T')[0]
+): { allowed: boolean; reason?: string } {
+  const norm = normalizeQuotationStatus(q.status);
+  if (norm === 'converted' || q.convertedContractId) {
+    const existing = savedContracts.find(
+      (c) => c.id === q.convertedContractId || c.state.quotationId === q.id
+    );
+    const numLabel = q.convertedContractNumber || existing?.state.contractNumber || '';
+    return {
+      allowed: false,
+      reason: `تم تحويل عرض السعر هذا مسبقاً إلى عقد${numLabel ? ` رقم (${numLabel})` : ''}، ولا يمكن تكرار التحويل.`,
+    };
+  }
+  const linked = savedContracts.find((c) => c.state.quotationId === q.id);
+  if (linked) {
+    return {
+      allowed: false,
+      reason: `يوجد عقد مرتبط مسبقاً بهذا العرض برقم (${linked.state.contractNumber}).`,
+    };
+  }
+  if (isQuotationExpired(q, todayIso)) {
+    return {
+      allowed: false,
+      reason: 'انتهت صلاحية عرض السعر. يرجى تجديد الصلاحية عبر إنشاء نسخة جديدة واعتمادها قبل التحويل لعقد.',
+    };
+  }
+  if (norm !== 'accepted') {
+    return {
+      allowed: false,
+      reason: 'يجب اعتماد العرض («مقبول / معتمد») قبل تحويله إلى عقد.',
+    };
+  }
+  return { allowed: true };
+}
+
+export function generateUniqueQuotationNumber(
+  existingQuotations: Array<{ quotationNumber?: string }>,
+  year = new Date().getFullYear()
+): string {
+  const existingSet = new Set(
+    existingQuotations.map((q) => String(q.quotationNumber || '').trim().toUpperCase()).filter(Boolean)
+  );
+  let maxSeq = 1000;
+  existingSet.forEach((num) => {
+    const match = /(\d{3,6})$/.exec(num);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+    }
+  });
+  let seq = maxSeq + 1;
+  let candidate = `RW-QT-${year}-${seq}`;
+  while (existingSet.has(candidate.toUpperCase())) {
+    seq += 1;
+    candidate = `RW-QT-${year}-${seq}`;
+  }
+  return candidate;
 }
 
 export interface QuotationStatusMeta {
@@ -44,6 +160,14 @@ export const QUOTATION_STATUS_META: Record<NormalizedQuotationStatus, QuotationS
     badgeClass: 'bg-sky-500/15 text-sky-400 border-sky-500/35',
     columnHeaderClass: 'border-sky-500/35 bg-sky-500/10 text-sky-300',
   },
+  pending: {
+    key: 'pending',
+    label: 'قيد المراجعة / معلق',
+    shortLabel: 'معلق',
+    dotColorClass: 'bg-amber-500',
+    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+    columnHeaderClass: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+  },
   sent: {
     key: 'sent',
     label: 'مرسل للعميل',
@@ -62,8 +186,8 @@ export const QUOTATION_STATUS_META: Record<NormalizedQuotationStatus, QuotationS
   },
   accepted: {
     key: 'accepted',
-    label: 'مقبول',
-    shortLabel: 'مقبول',
+    label: 'مقبول / معتمد',
+    shortLabel: 'معتمد',
     dotColorClass: 'bg-emerald-500',
     badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
     columnHeaderClass: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300',
@@ -84,6 +208,14 @@ export const QUOTATION_STATUS_META: Record<NormalizedQuotationStatus, QuotationS
     badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
     columnHeaderClass: 'border-rose-500/35 bg-rose-500/10 text-rose-300',
   },
+  expired: {
+    key: 'expired',
+    label: 'منتهي الصلاحية',
+    shortLabel: 'منتهي',
+    dotColorClass: 'bg-yellow-600',
+    badgeClass: 'bg-yellow-500/15 text-yellow-300 border-yellow-500/35',
+    columnHeaderClass: 'border-yellow-500/35 bg-yellow-500/10 text-yellow-300',
+  },
   cancelled: {
     key: 'cancelled',
     label: 'ملغي',
@@ -96,23 +228,27 @@ export const QUOTATION_STATUS_META: Record<NormalizedQuotationStatus, QuotationS
 
 export const KANBAN_COLUMNS: NormalizedQuotationStatus[] = [
   'draft',
+  'pending',
   'sent',
   'negotiation',
   'accepted',
   'converted',
   'rejected',
+  'expired',
 ];
 
 export const ALLOWED_QUOTATION_TRANSITIONS: Record<
   NormalizedQuotationStatus,
   NormalizedQuotationStatus[]
 > = {
-  draft: ['sent', 'cancelled'],
-  sent: ['negotiation', 'accepted', 'rejected', 'cancelled'],
-  negotiation: ['accepted', 'rejected', 'cancelled'],
+  draft: ['pending', 'sent', 'cancelled'],
+  pending: ['sent', 'negotiation', 'accepted', 'rejected', 'expired', 'cancelled'],
+  sent: ['pending', 'negotiation', 'accepted', 'rejected', 'expired', 'cancelled'],
+  negotiation: ['pending', 'accepted', 'rejected', 'expired', 'cancelled'],
   accepted: ['converted', 'negotiation', 'cancelled'],
   converted: [],
-  rejected: ['negotiation', 'cancelled'],
+  rejected: ['pending', 'negotiation', 'cancelled'],
+  expired: ['pending', 'sent', 'negotiation', 'cancelled'],
   cancelled: ['draft'],
 };
 
@@ -126,7 +262,7 @@ export function validateQuotationTransition(
     return {
       allowed: false,
       reason:
-        'لا يمكن تحويل العرض من «مسودة» إلى «محول لعقد» مباشرة. يرجى تمريره أولاً عبر: مرسل للعميل ← مقبول.',
+        'لا يمكن تحويل العرض من «مسودة» إلى «محول لعقد» مباشرة. يرجى تمريره أولاً عبر: مرسل للعميل ← مقبول / معتمد.',
     };
   }
   const allowedTargets = ALLOWED_QUOTATION_TRANSITIONS[from] || [];
@@ -259,6 +395,60 @@ export function splitLegacyServiceItems(
   };
 }
 
+export function computeItemLineFinancials(item: QuotationItem): {
+  qty: number;
+  unitPrice: number;
+  grossTotal: number;
+  discountAmount: number;
+  netTotal: number;
+} {
+  const qty = Math.max(0, Number(item.qty) || 0);
+  const unitPrice = Math.max(0, Number(item.price) || 0);
+  const grossTotal = roundMoney(qty * unitPrice);
+  const rawDiscAmt = Number(item.discountAmount);
+  const rawDiscPct = Number(item.discountPercent);
+  let discountAmount = 0;
+  if (Number.isFinite(rawDiscAmt) && rawDiscAmt > 0) {
+    discountAmount = roundMoney(Math.min(grossTotal, rawDiscAmt));
+  } else if (Number.isFinite(rawDiscPct) && rawDiscPct > 0) {
+    const clampedPct = Math.min(100, Math.max(0, rawDiscPct));
+    discountAmount = roundMoney((grossTotal * clampedPct) / 100);
+  }
+  const netTotal = roundMoney(Math.max(0, grossTotal - discountAmount));
+  return { qty, unitPrice, grossTotal, discountAmount, netTotal };
+}
+
+export function sumQuotationExtraCharges(extra?: QuotationExtraCharges): number {
+  if (!extra) return 0;
+  return roundMoney(
+    Math.max(0, Number(extra.installation) || 0) +
+      Math.max(0, Number(extra.transport) || 0) +
+      Math.max(0, Number(extra.labor) || 0) +
+      Math.max(0, Number(extra.other) || 0)
+  );
+}
+
+export const QUOTATION_CURRENCY_META: Record<
+  ContractCurrencyCode,
+  { label: string; symbol: string; defaultRate: number }
+> = {
+  ILS: { label: 'شيكل (₪)', symbol: '₪', defaultRate: 1 },
+  USD: { label: 'دولار ($)', symbol: '$', defaultRate: 3.65 },
+  JOD: { label: 'دينار أردني (د.أ)', symbol: 'د.أ', defaultRate: 5.15 },
+};
+
+export function convertIlsCurrencyAmount(
+  amountIls: number,
+  currency: ContractCurrencyCode = 'ILS',
+  ilsPerUsd = 3.65,
+  ilsPerJod = 5.15
+): number {
+  const safeIls = Number(amountIls) || 0;
+  if (currency === 'USD') return roundMoney(safeIls / (ilsPerUsd > 0 ? ilsPerUsd : 3.65));
+  if (currency === 'JOD') return roundMoney(safeIls / (ilsPerJod > 0 ? ilsPerJod : 5.15));
+  return roundMoney(safeIls);
+}
+
 export function computeQuotationTotals(
   items: QuotationItem[],
   discountIls: number,
@@ -266,28 +456,46 @@ export function computeQuotationTotals(
   vatRatePercent: number,
   extraBeforeDiscountIls = 0
 ) {
-  const itemsSellTotal = (items || []).reduce(
-    (sum, item) => sum + Math.max(0, Number(item.qty) || 0) * Math.max(0, Number(item.price) || 0),
-    0
-  );
-  const rawSubTotal = Math.max(0, itemsSellTotal + Math.max(0, Number(extraBeforeDiscountIls) || 0));
-  const netAfterDiscount = Math.max(0, rawSubTotal - Math.max(0, Number(discountIls) || 0));
-  const taxRate = (vatRatePercent ?? 16) / 100;
+  let itemsGrossTotal = 0;
+  let itemsDiscountTotal = 0;
+  let itemsSellTotal = 0;
+  for (const item of items || []) {
+    const line = computeItemLineFinancials(item);
+    itemsGrossTotal = roundMoney(itemsGrossTotal + line.grossTotal);
+    itemsDiscountTotal = roundMoney(itemsDiscountTotal + line.discountAmount);
+    itemsSellTotal = roundMoney(itemsSellTotal + line.netTotal);
+  }
+  const safeExtras = roundMoney(Math.max(0, Number(extraBeforeDiscountIls) || 0));
+  const rawSubTotal = roundMoney(Math.max(0, itemsSellTotal + safeExtras));
+  const clampedDiscount = roundMoney(Math.min(rawSubTotal, Math.max(0, Number(discountIls) || 0)));
+  const netAfterDiscount = roundMoney(Math.max(0, rawSubTotal - clampedDiscount));
+  const taxRate = Math.max(0, Number(vatRatePercent ?? 16) || 0) / 100;
 
   let subTotal = netAfterDiscount;
   let taxAmount = 0;
   let totalAmount = netAfterDiscount;
 
   if (taxMode === 'exclusive') {
-    taxAmount = netAfterDiscount * taxRate;
-    totalAmount = netAfterDiscount + taxAmount;
-  } else if (taxMode === 'inclusive') {
-    subTotal = netAfterDiscount / (1 + taxRate);
-    taxAmount = netAfterDiscount - subTotal;
+    taxAmount = roundMoney(netAfterDiscount * taxRate);
+    totalAmount = roundMoney(netAfterDiscount + taxAmount);
+  } else if (taxMode === 'inclusive' && taxRate > 0) {
+    subTotal = roundMoney(netAfterDiscount / (1 + taxRate));
+    taxAmount = roundMoney(netAfterDiscount - subTotal);
     totalAmount = netAfterDiscount;
   }
 
-  return { itemsSellTotal, rawSubTotal, netAfterDiscount, subTotal, taxAmount, totalAmount };
+  return {
+    itemsGrossTotal,
+    itemsDiscountTotal,
+    itemsSellTotal,
+    extraChargesTotal: safeExtras,
+    rawSubTotal,
+    discount: clampedDiscount,
+    netAfterDiscount,
+    subTotal,
+    taxAmount,
+    totalAmount,
+  };
 }
 
 export function computeTaxFromGrossBeforeDiscount(
@@ -296,21 +504,21 @@ export function computeTaxFromGrossBeforeDiscount(
   taxMode: 'exclusive' | 'inclusive' | 'none',
   vatRatePercent: number
 ) {
-  const rawSubTotal = Math.max(0, Number(grossBeforeDiscountIls) || 0);
-  const discount = Math.max(0, Number(discountIls) || 0);
-  const netAfterDiscount = Math.max(0, rawSubTotal - discount);
-  const taxRate = (vatRatePercent ?? 16) / 100;
+  const rawSubTotal = roundMoney(Math.max(0, Number(grossBeforeDiscountIls) || 0));
+  const discount = roundMoney(Math.min(rawSubTotal, Math.max(0, Number(discountIls) || 0)));
+  const netAfterDiscount = roundMoney(Math.max(0, rawSubTotal - discount));
+  const taxRate = Math.max(0, Number(vatRatePercent ?? 16) || 0) / 100;
 
   let subTotal = netAfterDiscount;
   let taxAmount = 0;
   let finalTotal = netAfterDiscount;
 
   if (taxMode === 'exclusive') {
-    taxAmount = netAfterDiscount * taxRate;
-    finalTotal = netAfterDiscount + taxAmount;
-  } else if (taxMode === 'inclusive') {
-    subTotal = netAfterDiscount / (1 + taxRate);
-    taxAmount = netAfterDiscount - subTotal;
+    taxAmount = roundMoney(netAfterDiscount * taxRate);
+    finalTotal = roundMoney(netAfterDiscount + taxAmount);
+  } else if (taxMode === 'inclusive' && taxRate > 0) {
+    subTotal = roundMoney(netAfterDiscount / (1 + taxRate));
+    taxAmount = roundMoney(netAfterDiscount - subTotal);
     finalTotal = netAfterDiscount;
   }
 
@@ -373,7 +581,7 @@ export function buildAutoProjectTitle(params: {
 export function resolveQuotationFinancials(
   quotation: Pick<
     SavedQuotation,
-    'items' | 'discount' | 'taxMode' | 'pricing' | 'isComparisonOffer' | 'comparisonOffers'
+    'items' | 'discount' | 'taxMode' | 'pricing' | 'extraCharges' | 'isComparisonOffer' | 'comparisonOffers'
   >,
   vatRatePercent: number
 ) {
@@ -381,20 +589,24 @@ export function resolveQuotationFinancials(
   const discount = Math.max(0, Number(quotation.discount) || 0);
   const taxMode = quotation.taxMode || 'inclusive';
   const pr = quotation.pricing;
+  const extraChargesTotal = sumQuotationExtraCharges(quotation.extraCharges);
   const primaryOffer =
     quotation.isComparisonOffer && quotation.comparisonOffers?.length
       ? getPrimaryComparisonOffer(quotation.comparisonOffers)
       : undefined;
 
   if (quotation.isComparisonOffer && quotation.comparisonOffers?.length && items.length === 0) {
-    const finalTotal = Math.max(0, Number(primaryOffer?.finalPriceIls) || 0);
-    const rawSub = Math.max(
-      finalTotal,
-      Number(primaryOffer?.beforeDiscountPriceIls) || finalTotal
+    const finalTotal = roundMoney(Math.max(0, Number(primaryOffer?.finalPriceIls) || 0));
+    const rawSub = roundMoney(
+      Math.max(finalTotal, Number(primaryOffer?.beforeDiscountPriceIls) || finalTotal)
     );
-    const effDiscount = Math.max(discount, Number(primaryOffer?.discountIls) || Math.max(0, rawSub - finalTotal));
+    const effDiscount = roundMoney(
+      Math.max(discount, Number(primaryOffer?.discountIls) || Math.max(0, rawSub - finalTotal))
+    );
     const taxCalc = computeTaxFromGrossBeforeDiscount(rawSub, effDiscount, taxMode, vatRatePercent);
     return {
+      itemsDiscountTotal: 0,
+      extraChargesTotal: 0,
       rawSubTotal: rawSub,
       discount: effDiscount,
       subTotal: taxCalc.subTotal,
@@ -404,16 +616,19 @@ export function resolveQuotationFinancials(
   }
 
   const containsLegacySrv = hasLegacyServiceItems(items);
-  const overheadFromPricing =
+  const overheadFromPricing = roundMoney(
     Math.max(0, Number(pr?.steelAndInstallation) || 0) +
-    Math.max(0, Number(pr?.breakersAndAccessories) || 0) +
-    Math.max(0, Number(pr?.extraCosts) || 0);
+      Math.max(0, Number(pr?.breakersAndAccessories) || 0) +
+      Math.max(0, Number(pr?.extraCosts) || 0)
+  );
+  const combinedOverhead = roundMoney(overheadFromPricing + extraChargesTotal);
 
   if (pr?.pricingMode === 'cost_plus') {
-    const grossBeforeDiscount =
+    const grossBeforeDiscount = roundMoney(
       Math.max(0, Number(pr.materials) || 0) +
-      overheadFromPricing +
-      Math.max(0, Number(pr.profit) || 0);
+        combinedOverhead +
+        Math.max(0, Number(pr.profit) || 0)
+    );
     const taxCalc = computeTaxFromGrossBeforeDiscount(
       grossBeforeDiscount,
       discount,
@@ -421,6 +636,8 @@ export function resolveQuotationFinancials(
       vatRatePercent
     );
     return {
+      itemsDiscountTotal: 0,
+      extraChargesTotal,
       rawSubTotal: taxCalc.rawSubTotal,
       discount: taxCalc.discount,
       subTotal: taxCalc.subTotal,
@@ -431,11 +648,13 @@ export function resolveQuotationFinancials(
 
   if (items.length > 0) {
     // Avoid double-counting if legacy srv-* items are already inside items[]
-    const extraOverheads = containsLegacySrv ? 0 : overheadFromPricing;
+    const extraOverheads = roundMoney((containsLegacySrv ? 0 : overheadFromPricing) + extraChargesTotal);
     const totals = computeQuotationTotals(items, discount, taxMode, vatRatePercent, extraOverheads);
     return {
+      itemsDiscountTotal: totals.itemsDiscountTotal,
+      extraChargesTotal,
       rawSubTotal: totals.rawSubTotal,
-      discount,
+      discount: totals.discount,
       subTotal: totals.subTotal,
       taxAmount: totals.taxAmount,
       finalTotal: totals.totalAmount,
@@ -443,11 +662,12 @@ export function resolveQuotationFinancials(
   }
 
   if (pr && pr.totalPrice > 0) {
-    const grossBeforeDiscount =
-      Math.max(0, Number(pr.materials) || 0) +
-      overheadFromPricing +
-      Math.max(0, Number(pr.profit) || 0) ||
-      pr.totalPrice;
+    const grossBeforeDiscount = roundMoney(
+      (Math.max(0, Number(pr.materials) || 0) +
+        overheadFromPricing +
+        Math.max(0, Number(pr.profit) || 0) ||
+        pr.totalPrice) + extraChargesTotal
+    );
     const taxCalc = computeTaxFromGrossBeforeDiscount(
       grossBeforeDiscount,
       discount,
@@ -455,6 +675,8 @@ export function resolveQuotationFinancials(
       vatRatePercent
     );
     return {
+      itemsDiscountTotal: 0,
+      extraChargesTotal,
       rawSubTotal: taxCalc.rawSubTotal,
       discount: taxCalc.discount,
       subTotal: taxCalc.subTotal,
@@ -463,10 +685,12 @@ export function resolveQuotationFinancials(
     };
   }
 
-  const emptyTotals = computeQuotationTotals([], discount, taxMode, vatRatePercent, overheadFromPricing);
+  const emptyTotals = computeQuotationTotals([], discount, taxMode, vatRatePercent, combinedOverhead);
   return {
+    itemsDiscountTotal: 0,
+    extraChargesTotal,
     rawSubTotal: emptyTotals.rawSubTotal,
-    discount,
+    discount: emptyTotals.discount,
     subTotal: emptyTotals.subTotal,
     taxAmount: emptyTotals.taxAmount,
     finalTotal: emptyTotals.totalAmount,
@@ -1102,6 +1326,12 @@ export function buildQuotationVersionSnapshot(
     items: q.items.map((it) => ({ ...it })),
     discount: q.discount,
     taxMode: q.taxMode,
+    currency: q.currency,
+    exchangeRate: q.exchangeRate,
+    validityDays: q.validityDays,
+    extraCharges: q.extraCharges ? { ...q.extraCharges } : undefined,
+    paymentTerms: q.paymentTerms,
+    deliveryTerms: q.deliveryTerms,
     notes: q.notes,
     templateType: q.templateType,
     preparedBy: q.preparedBy,
@@ -1297,12 +1527,13 @@ export function buildContractDraftFromQuotation(
       discount,
       taxMode,
       pricing,
+      extraCharges: chosenVer?.extraCharges ?? q.extraCharges,
       isComparisonOffer: chosenVer?.isComparisonOffer ?? q.isComparisonOffer,
       comparisonOffers: chosenVer?.comparisonOffers ?? q.comparisonOffers,
     },
     vatRate
   );
-  const totalAmountIls = Math.round(financials.finalTotal);
+  const totalAmountIls = roundMoney(financials.finalTotal);
 
   return {
     quotationId: q.id,
@@ -1315,7 +1546,7 @@ export function buildContractDraftFromQuotation(
     clientEmail: chosenVer?.customer.email || q.clientEmail || undefined,
     projectName: chosenVer?.projectName || q.projectName || `منظومة عرض رقم ${q.quotationNumber}`,
     totalAmountIls,
-    items,
+    items: items.map((it) => ({ ...it })),
     voltageClass:
       systemSpec?.battery?.type === 'High Voltage'
         ? 'HV'
@@ -1327,7 +1558,13 @@ export function buildContractDraftFromQuotation(
     pricing,
     discount,
     taxMode,
-    notes,
+    notes: [
+      notes,
+      chosenVer?.paymentTerms || q.paymentTerms ? `شروط الدفع: ${chosenVer?.paymentTerms || q.paymentTerms}` : '',
+      chosenVer?.deliveryTerms || q.deliveryTerms ? `شروط التسليم والتركيب: ${chosenVer?.deliveryTerms || q.deliveryTerms}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
     nonce: Date.now(),
   };
 }

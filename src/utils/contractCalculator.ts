@@ -823,3 +823,220 @@ export const computeSmartContractPricing = (params: {
   };
 };
 
+export const generateUniqueContractNumber = (
+  existingContracts: Array<{ state?: { contractNumber?: string } }>,
+  year = new Date().getFullYear()
+): string => {
+  const existingNumbers = new Set(
+    existingContracts
+      .map((c) => String(c.state?.contractNumber || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  let maxSeq = 100;
+  existingNumbers.forEach((num) => {
+    const match = /(\d{3,6})$/.exec(num);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > maxSeq) maxSeq = parsed;
+    }
+  });
+  let seq = maxSeq + 1;
+  let candidate = `RW-${year}-${seq}`;
+  while (existingNumbers.has(candidate.toUpperCase())) {
+    seq += 1;
+    candidate = `RW-${year}-${seq}`;
+  }
+  return candidate;
+};
+
+export type ContractPaymentPreset = '100_upfront' | '50_50' | '40_40_20' | '30_40_30' | 'custom';
+
+function addDaysToIso(baseIso: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(baseIso || '').trim());
+  const d = match
+    ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+    : new Date();
+  if (Number.isNaN(d.getTime())) return new Date().toISOString().split('T')[0];
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().split('T')[0];
+}
+
+export const buildContractPaymentSchedule = (params: {
+  contractTotal: number;
+  baseDateIso: string;
+  preset: ContractPaymentPreset;
+  customTemplates?: Array<{ title: string; percentage: number; dueDate?: string; offsetDays?: number }>;
+  existingMilestones?: import('../types').ContractPaymentMilestone[];
+}): import('../types').ContractPaymentMilestone[] => {
+  const total = Math.max(0, Math.round((Number(params.contractTotal) || 0) * 100) / 100);
+  const baseDate = params.baseDateIso || new Date().toISOString().split('T')[0];
+
+  let templates: Array<{ title: string; percentage: number; dueDate: string }>;
+  if (params.preset === '100_upfront') {
+    templates = [{ title: 'دفعة كاملة عند التوقيع', percentage: 100, dueDate: baseDate }];
+  } else if (params.preset === '50_50') {
+    templates = [
+      { title: 'الدفعة الأولى (عند التوقيع)', percentage: 50, dueDate: baseDate },
+      { title: 'الدفعة النهائية (عند التسليم والتشغيل)', percentage: 50, dueDate: addDaysToIso(baseDate, 14) },
+    ];
+  } else if (params.preset === '40_40_20') {
+    templates = [
+      { title: 'دفعة أولى (توقيع العقد)', percentage: 40, dueDate: baseDate },
+      { title: 'دفعة ثانية (توريد المعدات للموقع)', percentage: 40, dueDate: addDaysToIso(baseDate, 7) },
+      { title: 'دفعة نهائية (التشغيل والاستلام)', percentage: 20, dueDate: addDaysToIso(baseDate, 15) },
+    ];
+  } else if (params.preset === '30_40_30') {
+    templates = [
+      { title: 'دفعة أولى (توقيع العقد)', percentage: 30, dueDate: baseDate },
+      { title: 'دفعة ثانية (توريد المعدات)', percentage: 40, dueDate: addDaysToIso(baseDate, 7) },
+      { title: 'دفعة نهائية (اكتمال التركيب والتشغيل)', percentage: 30, dueDate: addDaysToIso(baseDate, 15) },
+    ];
+  } else {
+    const src: Array<{ title: string; percentage: number; dueDate?: string; offsetDays?: number }> =
+      params.customTemplates && params.customTemplates.length > 0
+        ? params.customTemplates
+        : (params.existingMilestones || []).map((m, idx) => ({
+            title: m.title || `دفعة ${idx + 1}`,
+            percentage: Number(m.percentage) || 0,
+            dueDate: m.dueDate || addDaysToIso(baseDate, idx * 14),
+          }));
+    templates =
+      src.length > 0
+        ? src.map((s, idx) => ({
+            title: s.title || `دفعة ${idx + 1}`,
+            percentage: Math.max(0, Number(s.percentage) || 0),
+            dueDate: s.dueDate || addDaysToIso(baseDate, Number(s.offsetDays) || idx * 14),
+          }))
+        : [{ title: 'دفعة العقد', percentage: 100, dueDate: baseDate }];
+  }
+
+  let allocated = 0;
+  return templates.map((tpl, idx) => {
+    const isLast = idx === templates.length - 1;
+    const rawAmount = Math.round(((total * tpl.percentage) / 100) * 100) / 100;
+    const amount = isLast ? Math.max(0, Math.round((total - allocated) * 100) / 100) : rawAmount;
+    allocated = Math.round((allocated + amount) * 100) / 100;
+    const prevPaid = Math.min(amount, Math.max(0, Number(params.existingMilestones?.[idx]?.paidAmount) || 0));
+    const status: import('../types').ContractMilestoneStatus =
+      amount <= 0 || prevPaid >= amount - 0.01 ? 'paid' : prevPaid > 0 ? 'partial' : 'unpaid';
+    return {
+      id: params.existingMilestones?.[idx]?.id || `ms-${idx + 1}-${tpl.percentage}`,
+      title: tpl.title,
+      percentage: Number(tpl.percentage.toFixed(2)),
+      amount,
+      paidAmount: prevPaid,
+      dueDate: tpl.dueDate,
+      status,
+    };
+  });
+};
+
+export interface ContractPaymentSummary {
+  contractTotal: number;
+  totalScheduled: number;
+  totalPercentage: number;
+  paidAmount: number;
+  remainingBalance: number;
+  overdueAmount: number;
+  overdueCount: number;
+  milestones: import('../types').ContractPaymentMilestone[];
+}
+
+export const recalculateContractMilestonesAndSummary = (
+  params: {
+    contractTotal: number;
+    paymentMilestones?: import('../types').ContractPaymentMilestone[];
+    paymentHistory?: import('../types').ContractPaymentRecord[];
+    downPayment?: number;
+  },
+  todayIso = new Date().toISOString().split('T')[0]
+): ContractPaymentSummary => {
+  const contractTotal = Math.max(0, Math.round((Number(params.contractTotal) || 0) * 100) / 100);
+  const rawMilestones = params.paymentMilestones || [];
+  const history = params.paymentHistory || [];
+
+  const totalPaidFromHistory =
+    history.length > 0
+      ? Math.round(history.reduce((sum, p) => sum + Math.max(0, Number(p.amount) || 0), 0) * 100) / 100
+      : Math.round(
+          rawMilestones.reduce((sum, m) => sum + Math.max(0, Number(m.paidAmount) || 0), 0) * 100
+        ) / 100;
+
+  let unallocatedPool = 0;
+  const allocatedByMilestoneId = new Map<string, number>();
+
+  if (history.length > 0) {
+    history.forEach((p) => {
+      const amt = Math.max(0, Number(p.amount) || 0);
+      if (p.milestoneId && rawMilestones.some((m) => m.id === p.milestoneId)) {
+        allocatedByMilestoneId.set(
+          p.milestoneId,
+          (allocatedByMilestoneId.get(p.milestoneId) || 0) + amt
+        );
+      } else {
+        unallocatedPool = Math.round((unallocatedPool + amt) * 100) / 100;
+      }
+    });
+  } else {
+    rawMilestones.forEach((m) => {
+      allocatedByMilestoneId.set(m.id, Math.max(0, Number(m.paidAmount) || 0));
+    });
+  }
+
+  let overdueAmount = 0;
+  let overdueCount = 0;
+
+  const milestones: import('../types').ContractPaymentMilestone[] = rawMilestones.map((m) => {
+    const dueAmt = Math.max(0, Math.round((Number(m.amount) || 0) * 100) / 100);
+    let paidAmt = Math.min(dueAmt, Math.round((allocatedByMilestoneId.get(m.id) || 0) * 100) / 100);
+    if (unallocatedPool > 0 && paidAmt < dueAmt) {
+      const apply = Math.min(dueAmt - paidAmt, unallocatedPool);
+      paidAmt = Math.round((paidAmt + apply) * 100) / 100;
+      unallocatedPool = Math.round((unallocatedPool - apply) * 100) / 100;
+    }
+    const remainingForMilestone = Math.max(0, Math.round((dueAmt - paidAmt) * 100) / 100);
+    const isOverdue = remainingForMilestone > 0.01 && Boolean(m.dueDate) && m.dueDate < todayIso;
+    if (isOverdue) {
+      overdueAmount = Math.round((overdueAmount + remainingForMilestone) * 100) / 100;
+      overdueCount += 1;
+    }
+    const status: import('../types').ContractMilestoneStatus =
+      dueAmt <= 0 || remainingForMilestone <= 0.01
+        ? 'paid'
+        : isOverdue
+          ? 'overdue'
+          : paidAmt > 0
+            ? 'partial'
+            : 'unpaid';
+    return {
+      ...m,
+      amount: dueAmt,
+      paidAmount: paidAmt,
+      status,
+    };
+  });
+
+  const paidAmount = Math.min(
+    contractTotal,
+    totalPaidFromHistory > 0
+      ? totalPaidFromHistory
+      : milestones.length === 0
+        ? Math.max(0, Number(params.downPayment) || 0)
+        : 0
+  );
+  const remainingBalance = Math.max(0, Math.round((contractTotal - paidAmount) * 100) / 100);
+  const totalScheduled = Math.round(milestones.reduce((s, m) => s + m.amount, 0) * 100) / 100;
+  const totalPercentage = Math.round(milestones.reduce((s, m) => s + (Number(m.percentage) || 0), 0) * 100) / 100;
+
+  return {
+    contractTotal,
+    totalScheduled,
+    totalPercentage,
+    paidAmount,
+    remainingBalance,
+    overdueAmount,
+    overdueCount,
+    milestones,
+  };
+};
+

@@ -12,6 +12,7 @@ import {
   Partner,
   Product,
   SavedContract,
+  SavedQuotation,
   TechnicianPayroll,
 } from '../types';
 import {
@@ -52,7 +53,9 @@ import {
   calculateContractPricingSummary,
   computeSmartContractPricing,
   extractPanelAndSystemCounts,
+  recalculateContractMilestonesAndSummary,
 } from '../utils/contractCalculator';
+import { getEffectiveQuotationStatus, resolveQuotationFinancials } from '../services/quotationWorkflow';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { COMPANY_INFO } from '../mockData';
 import { RawafidLogo } from './RawafidLogo';
@@ -69,6 +72,7 @@ interface ReportsViewProps {
   checks?: CheckRecord[];
   currencies?: Currency[];
   savedContracts?: SavedContract[];
+  savedQuotations?: SavedQuotation[];
   catalog?: ContractEquipmentItem[];
 }
 
@@ -83,6 +87,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   checks = [],
   currencies = [],
   savedContracts = [],
+  savedQuotations = [],
   catalog = [],
 }) => {
   const { settings } = useAppSettings();
@@ -334,6 +339,73 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const totalPayrolls = filteredPayrolls.filter(p => p.status === 'paid').reduce((sum, p) => sum + p.amount, 0);
   const netProfit = totalRevenue - (totalExpenses + totalPayrolls);
   const totalJournalVolume = filteredJournalEntries.reduce((sum, j) => sum + j.amount, 0);
+
+  const financialClarity = useMemo(() => {
+    const toIls = (amount: number, currency?: ContractCurrencyCode) => {
+      if (currency === 'USD') return amount * (exchangeRates.ilsPerUsd || 3.65);
+      if (currency === 'JOD') return amount * (exchangeRates.ilsPerJod || 5.15);
+      return amount;
+    };
+
+    const collectedFromSales = filteredDailySales
+      .filter((s) => s.status !== 'unpaid')
+      .reduce((sum, s) => sum + s.amount, 0);
+    const collectedFromInvoices = nonDupFilteredInvoices
+      .filter((i) => i.status === 'paid')
+      .reduce((sum, i) => sum + i.totalAmount, 0);
+    const collectedFromInvoicedOps = collectedFromSales + collectedFromInvoices;
+
+    let contractPaidIls = 0;
+    let contractOverdueIls = 0;
+    let contractOverdueCount = 0;
+    let contractRemainingIls = 0;
+    filteredContracts.forEach((sc) => {
+      const st = sc.state.contractStatus || 'active';
+      if (st === 'canceled' || st === 'draft') return;
+      const summary = recalculateContractMilestonesAndSummary(sc.state);
+      contractPaidIls += toIls(summary.paidAmount, sc.state.currency);
+      contractRemainingIls += toIls(summary.remainingBalance, sc.state.currency);
+      contractOverdueIls += toIls(summary.overdueAmount, sc.state.currency);
+      contractOverdueCount += summary.overdueCount;
+    });
+
+    const openPipelineQuotations = savedQuotations.filter((q) => {
+      if (!isWithinDateRange(q.date)) return false;
+      const eff = getEffectiveQuotationStatus(q);
+      return eff === 'pending' || eff === 'sent' || eff === 'negotiation' || eff === 'accepted';
+    });
+    const vatRatePct = settings.vatRate ?? 16;
+    const pipelineQuotationsIls = openPipelineQuotations.reduce(
+      (sum, q) => sum + resolveQuotationFinancials(q, vatRatePct).finalTotal,
+      0
+    );
+
+    const unpaidReceivablesIls =
+      filteredDailySales
+        .filter((s) => s.status === 'unpaid')
+        .reduce((sum, s) => sum + s.amount, 0) +
+      nonDupFilteredInvoices
+        .filter((i) => i.status !== 'paid')
+        .reduce((sum, i) => sum + i.totalAmount, 0);
+
+    return {
+      actualCashCollectedIls: collectedFromInvoicedOps + contractPaidIls,
+      contractRemainingIls,
+      contractOverdueIls,
+      contractOverdueCount,
+      unpaidReceivablesIls,
+      pipelineCount: openPipelineQuotations.length,
+      pipelineQuotationsIls,
+    };
+  }, [
+    filteredDailySales,
+    nonDupFilteredInvoices,
+    filteredContracts,
+    savedQuotations,
+    exchangeRates,
+    startDate,
+    endDate,
+  ]);
 
   // Live Monthly Sales Chart Data (last 6 months from dailySales + non-duplicate invoices)
   const monthlySalesData = useMemo(() => {
@@ -753,6 +825,39 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <h3 className="text-2xl font-black text-amber-400 font-mono">{formatMoney(netProfit)}</h3>
           <span className="text-[11px] text-amber-400 flex items-center gap-1">
             <TrendingUp className="w-3.5 h-3.5" /> قابل للتوزيع على الشركاء
+          </span>
+        </div>
+      </div>
+
+      {/* Financial Clarity Strip: Cash Collected vs Receivables/Overdue vs Open Quotations Pipeline */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="bg-slate-900/90 rounded-2xl p-4 border border-emerald-500/25 shadow-lg space-y-1">
+          <span className="text-xs text-slate-400 block">النقد المحصّل فعلياً (فواتير + دفعات العقود)</span>
+          <div className="text-xl font-black text-emerald-400 font-mono tabular-nums">
+            {formatMoney(financialClarity.actualCashCollectedIls)}
+          </div>
+          <span className="text-[11px] text-slate-400 block">
+            منفصل تماماً عن عروض الأسعار غير المعتمدة لمنع ازدواجية الاحتساب
+          </span>
+        </div>
+        <div className="bg-slate-900/90 rounded-2xl p-4 border border-rose-500/25 shadow-lg space-y-1">
+          <span className="text-xs text-slate-400 block">ذمم مستحقة ودفعات عقود متأخرة</span>
+          <div className="text-xl font-black text-rose-300 font-mono tabular-nums">
+            {formatMoney(financialClarity.unpaidReceivablesIls + financialClarity.contractRemainingIls)}
+          </div>
+          <span className="text-[11px] text-rose-300/90 block tabular-nums">
+            {financialClarity.contractOverdueCount > 0
+              ? `منها ${financialClarity.contractOverdueCount} دفعات متأخرة (${formatMoney(financialClarity.contractOverdueIls)})`
+              : 'متابعة التحصيل الفوري'}
+          </span>
+        </div>
+        <div className="bg-slate-900/90 rounded-2xl p-4 border border-sky-500/25 shadow-lg space-y-1">
+          <span className="text-xs text-slate-400 block">عروض الأسعار المفتوحة (Pipeline — لا تُحتسب إيراداً)</span>
+          <div className="text-xl font-black text-sky-400 font-mono tabular-nums">
+            {formatMoney(financialClarity.pipelineQuotationsIls)}
+          </div>
+          <span className="text-[11px] text-slate-400 block tabular-nums">
+            {financialClarity.pipelineCount} عروض أسعار قيد المتابعة أو الموافقة
           </span>
         </div>
       </div>

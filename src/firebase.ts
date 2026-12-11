@@ -20,8 +20,13 @@ function isConfiguredEnvValue(val: unknown): val is string {
   return !/xxxx|your-project|placeholder|changeme/i.test(trimmed);
 }
 
-const envSuperAdmin = import.meta.env.VITE_SUPER_ADMIN_EMAIL;
-const envAdmins = import.meta.env.VITE_ADMIN_EMAILS;
+const envMeta: Record<string, string | undefined> =
+  typeof import.meta !== 'undefined' && (import.meta as { env?: Record<string, string | undefined> }).env
+    ? (import.meta as { env?: Record<string, string | undefined> }).env!
+    : {};
+
+const envSuperAdmin = envMeta.VITE_SUPER_ADMIN_EMAIL;
+const envAdmins = envMeta.VITE_ADMIN_EMAILS;
 
 export const WORKSPACE_ID = 'rawafid-main';
 export const BOOTSTRAP_SUPER_ADMIN_EMAIL = isConfiguredEnvValue(envSuperAdmin)
@@ -35,42 +40,44 @@ export const BOOTSTRAP_ADMIN_EMAILS: readonly string[] = isConfiguredEnvValue(en
   : ['hraibat.malek@gmail.com', 'emoalb96@gmail.com'];
 
 const hasCustomFirebaseEnv =
-  isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_API_KEY) &&
-  isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_PROJECT_ID) &&
-  isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_APP_ID);
+  isConfiguredEnvValue(envMeta.VITE_FIREBASE_API_KEY) &&
+  isConfiguredEnvValue(envMeta.VITE_FIREBASE_PROJECT_ID) &&
+  isConfiguredEnvValue(envMeta.VITE_FIREBASE_APP_ID);
 
 const resolvedFirebaseConfig = hasCustomFirebaseEnv
   ? {
-      apiKey: import.meta.env.VITE_FIREBASE_API_KEY.trim(),
-      authDomain: isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN)
-        ? import.meta.env.VITE_FIREBASE_AUTH_DOMAIN.trim()
-        : `${import.meta.env.VITE_FIREBASE_PROJECT_ID.trim()}.firebaseapp.com`,
-      projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID.trim(),
-      storageBucket: isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET)
-        ? import.meta.env.VITE_FIREBASE_STORAGE_BUCKET.trim()
-        : `${import.meta.env.VITE_FIREBASE_PROJECT_ID.trim()}.appspot.com`,
-      messagingSenderId: isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID)
-        ? import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID.trim()
+      apiKey: envMeta.VITE_FIREBASE_API_KEY!.trim(),
+      authDomain: isConfiguredEnvValue(envMeta.VITE_FIREBASE_AUTH_DOMAIN)
+        ? envMeta.VITE_FIREBASE_AUTH_DOMAIN!.trim()
+        : `${envMeta.VITE_FIREBASE_PROJECT_ID!.trim()}.firebaseapp.com`,
+      projectId: envMeta.VITE_FIREBASE_PROJECT_ID!.trim(),
+      storageBucket: isConfiguredEnvValue(envMeta.VITE_FIREBASE_STORAGE_BUCKET)
+        ? envMeta.VITE_FIREBASE_STORAGE_BUCKET!.trim()
+        : `${envMeta.VITE_FIREBASE_PROJECT_ID!.trim()}.appspot.com`,
+      messagingSenderId: isConfiguredEnvValue(envMeta.VITE_FIREBASE_MESSAGING_SENDER_ID)
+        ? envMeta.VITE_FIREBASE_MESSAGING_SENDER_ID!.trim()
         : '',
-      appId: import.meta.env.VITE_FIREBASE_APP_ID.trim(),
-      ...(isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_DATABASE_URL)
-        ? { databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL.trim() }
+      appId: envMeta.VITE_FIREBASE_APP_ID!.trim(),
+      ...(isConfiguredEnvValue(envMeta.VITE_FIREBASE_DATABASE_URL)
+        ? { databaseURL: envMeta.VITE_FIREBASE_DATABASE_URL!.trim() }
         : {}),
     }
   : firebaseConfig;
 
 const resolvedDatabaseId = hasCustomFirebaseEnv
-  ? isConfiguredEnvValue(import.meta.env.VITE_FIREBASE_DATABASE_ID)
-    ? import.meta.env.VITE_FIREBASE_DATABASE_ID.trim()
+  ? isConfiguredEnvValue(envMeta.VITE_FIREBASE_DATABASE_ID)
+    ? envMeta.VITE_FIREBASE_DATABASE_ID!.trim()
     : undefined
   : firebaseConfig.firestoreDatabaseId;
 
 const app = getApps().length > 0 ? getApp() : initializeApp(resolvedFirebaseConfig);
 
 export const auth = getAuth(app);
-setPersistence(auth, browserLocalPersistence).catch((err) => {
-  console.warn('Auth persistence setup warning:', err);
-});
+if (typeof window !== 'undefined') {
+  setPersistence(auth, browserLocalPersistence).catch((err) => {
+    console.warn('Auth persistence setup warning:', err);
+  });
+}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -161,5 +168,16 @@ export async function testConnection(): Promise<boolean> {
       return false;
     }
     return true;
+  }
+}
+
+export async function getFirebaseAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) return {};
+  try {
+    const token = await user.getIdToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
   }
 }

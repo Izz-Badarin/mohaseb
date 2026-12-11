@@ -9,7 +9,10 @@ import {
   ContractEquipmentItem,
   ContractExecutionStage,
   ContractLifecycleStatus,
+  ContractMilestoneStatus,
   ContractMountingSurface,
+  ContractPaymentMilestone,
+  ContractPaymentRecord,
   ContractPowerSourceType,
   ContractSmartPricingResult,
   ContractState,
@@ -49,17 +52,25 @@ import {
   getProductAvailability,
 } from '../services/inventoryReservation';
 import {
+  buildContractPaymentSchedule,
   buildPaymentNotesFromSplit,
   calculateContractPricingSummary,
   calculateSteelAndAccessories,
   computeSmartContractPricing,
+  ContractPaymentPreset,
   convertIlsToContractCurrency,
   estimateLaborCost,
   estimateSolarProduction,
   extractPanelAndSystemCounts,
+  generateUniqueContractNumber,
   matchSuppliersByPayment,
   MOUNTING_SURFACE_META,
+  recalculateContractMilestonesAndSummary,
 } from '../utils/contractCalculator';
+import {
+  canConvertQuotationToContract,
+  sumQuotationExtraCharges,
+} from '../services/quotationWorkflow';
 import {
   FileSignature,
   Printer,
@@ -103,6 +114,8 @@ import {
   ChevronLeft,
   Cpu,
   User,
+  CreditCard,
+  Wallet,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { buildWhatsAppUrl, normalizeWhatsAppPhone } from '../utils/whatsapp';
@@ -240,6 +253,7 @@ interface ContractsViewProps {
   onDeleteContractAttachment?: (attachmentId: string) => void;
   energySettings?: EnergySettings;
   solarSystems?: SolarSystemPackage[];
+  onAddClient?: (client: Client) => void;
 }
 
 const EQUIPMENT_CATEGORIES = [
@@ -423,11 +437,29 @@ const recalcMaintDates = (startOrInstIso: string, freeMonths: number) => {
   return { maintStart, maintEnd, maintRenew };
 };
 
+const OPEN_CONTRACT_STATUSES: ContractLifecycleStatus[] = [
+  'draft',
+  'pending_approval',
+  'active',
+  'in_progress',
+];
+
+const CONTRACT_STATUS_META: Record<ContractLifecycleStatus, { label: string; badgeClass: string }> = {
+  draft: { label: 'مسودة', badgeClass: 'bg-slate-800 text-slate-300 border-slate-700' },
+  pending_approval: { label: 'بانتظار الاعتماد', badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/35' },
+  active: { label: 'نشط', badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' },
+  in_progress: { label: 'قيد التنفيذ', badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/35' },
+  completed: { label: 'مكتمل', badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
+  canceled: { label: 'ملغي', badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/35' },
+  expired: { label: 'منتهي', badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/35' },
+  archived: { label: 'مؤرشف', badgeClass: 'bg-slate-800 text-slate-300 border-slate-700' },
+};
+
 const getContractLifecycleStatus = (contractState: ContractState): ContractLifecycleStatus =>
   contractState.contractStatus || 'active';
 
 const isContractArchived = (contractState: ContractState): boolean =>
-  getContractLifecycleStatus(contractState) !== 'active';
+  !OPEN_CONTRACT_STATUSES.includes(getContractLifecycleStatus(contractState));
 
 const isContractOlderThanDays = (contractState: ContractState, days = 90): boolean => {
   if (!contractState.contractDate) return false;
@@ -527,6 +559,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   onDeleteContractAttachment,
   energySettings,
   solarSystems = [],
+  onAddClient,
 }) => {
   const { settings, updateSettings, formatMoney: formatGlobalMoney } = useAppSettings();
   const [subTab, setSubTab] = useState<ContractsSubTab>(initialSubTab);
@@ -596,13 +629,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
   const [savedSearch, setSavedSearch] = useState('');
   const [savedFilterMode, setSavedFilterMode] = useState<
-    'all' | 'expiring' | 'completed' | 'canceled' | 'archived' | 'all_records'
+    'all' | 'draft' | 'pending_approval' | 'in_progress' | 'expiring' | 'completed' | 'canceled' | 'expired' | 'archived' | 'all_records'
   >('all');
   const [savedDateFilter, setSavedDateFilter] = useState<'all' | 'today' | '7d' | '30d' | 'year' | 'custom'>('all');
   const [savedCustomDate, setSavedCustomDate] = useState<string>('');
   const [savedEngineerFilter, setSavedEngineerFilter] = useState<string>('all');
   const [archiveSearch, setArchiveSearch] = useState('');
-  const [archiveStatusFilter, setArchiveStatusFilter] = useState<'all' | 'completed' | 'canceled' | 'archived'>('all');
+  const [archiveStatusFilter, setArchiveStatusFilter] = useState<'all' | 'completed' | 'canceled' | 'expired' | 'archived'>('all');
 
   const expiryAlertWindowDays =
     Number(settings.expiryAlertWindowDays) > 0
@@ -716,6 +749,15 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   const [inlineSupPerson, setInlineSupPerson] = useState('');
   const [inlineSupTerm, setInlineSupTerm] = useState<PaymentTermType>('cheque');
   const [inlineSupDays, setInlineSupDays] = useState<number>(60);
+
+  // Payment Recording UI State
+  const [showRecordPaymentForm, setShowRecordPaymentForm] = useState(false);
+  const [newPaymentAmount, setNewPaymentAmount] = useState<string>('');
+  const [newPaymentDate, setNewPaymentDate] = useState<string>(() => formatLocalIso(new Date()));
+  const [newPaymentMethod, setNewPaymentMethod] = useState<ContractPaymentRecord['method']>('cash');
+  const [newPaymentMilestoneId, setNewPaymentMilestoneId] = useState<string>('');
+  const [newPaymentRef, setNewPaymentRef] = useState<string>('');
+  const [newPaymentNotes, setNewPaymentNotes] = useState<string>('');
 
   const effectiveReservedForActiveContract = useMemo(() => {
     if (savedContractsProp && savedContractsProp.length > 0) {
@@ -1027,8 +1069,14 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       setCatalog((prev) => [...newCatalogAdditions, ...prev]);
     }
 
-    const newContractNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
+    const newContractNum = generateUniqueContractNumber(savedContracts);
     const totalIls = Number(incomingQuotationDraft.totalAmountIls) || 0;
+    const todayIso = new Date().toISOString().split('T')[0];
+    const initialSchedule = buildContractPaymentSchedule({
+      contractTotal: Number(totalIls.toFixed(2)),
+      baseDateIso: todayIso,
+      preset: '50_50',
+    });
     const draftNotes = [
       incomingQuotationDraft.stringConfig ? `توزيع الألواح والسلاسل: ${incomingQuotationDraft.stringConfig}` : '',
       incomingQuotationDraft.accessoriesSummary ? `ملخص الإكسسوارات: ${incomingQuotationDraft.accessoriesSummary}` : '',
@@ -1042,7 +1090,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       contractType: 'turnkey',
       currency: 'ILS',
       contractNumber: newContractNum,
-      contractDate: new Date().toISOString().split('T')[0],
+      contractDate: todayIso,
       clientName: incomingQuotationDraft.clientName,
       clientId: incomingQuotationDraft.clientId || '',
       clientPhone: incomingQuotationDraft.clientPhone || '',
@@ -1051,8 +1099,11 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       targetMarginPercent: energySettings?.profitRules?.targetMarginPercent ?? DEFAULT_CONTRACT_STATE.targetMarginPercent,
       contractTotal: Number(totalIls.toFixed(2)),
       taxMode: incomingQuotationDraft.taxMode === 'exclusive' ? 'exclusive' : 'inclusive',
-      downPayment: Number((totalIls * 0.5).toFixed(2)),
-      installmentsCount: 2,
+      downPayment: initialSchedule[0]?.amount ?? Number((totalIls * 0.5).toFixed(2)),
+      installmentsCount: Math.max(1, initialSchedule.length - 1),
+      paymentSchedulePreset: '50_50',
+      paymentMilestones: initialSchedule,
+      paymentHistory: [],
       clientNeedsSummary: incomingQuotationDraft.projectName,
       customTerms: draftNotes || DEFAULT_CONTRACT_STATE.customTerms,
       selectedItems: selectedFromQuote,
@@ -1374,6 +1425,176 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     ]
   );
 
+  const activePaymentSummary = useMemo(
+    () => recalculateContractMilestonesAndSummary(state),
+    [state]
+  );
+
+  const handleApplyPaymentSchedulePreset = (preset: ContractPaymentPreset, contractTotalValue: number) => {
+    setState((prev) => {
+      const generated = buildContractPaymentSchedule({
+        contractTotal: contractTotalValue,
+        baseDateIso: prev.contractDate || formatLocalIso(new Date()),
+        preset,
+        existingMilestones: prev.paymentMilestones,
+      });
+      const recalced = recalculateContractMilestonesAndSummary({
+        ...prev,
+        contractTotal: contractTotalValue,
+        paymentMilestones: generated,
+      });
+      const firstAmt = recalced.milestones[0]?.amount ?? 0;
+      const nonDownCount = Math.max(0, recalced.milestones.length - 1);
+      return {
+        ...prev,
+        paymentSchedulePreset: preset,
+        paymentMilestones: recalced.milestones,
+        downPayment: firstAmt,
+        installmentsCount: nonDownCount,
+        paymentNotes: recalced.milestones
+          .map((m) => `${m.title}: ${m.percentage}% (${m.amount.toLocaleString()} ${CONTRACT_CURRENCY_META[prev.currency].symbol})`)
+          .join(' | '),
+      };
+    });
+  };
+
+  const handleUpdateMilestoneRow = (
+    msId: string,
+    patch: Partial<ContractPaymentMilestone>,
+    contractTotalValue: number
+  ) => {
+    setState((prev) => {
+      const baseMilestones =
+        prev.paymentMilestones && prev.paymentMilestones.length > 0
+          ? prev.paymentMilestones
+          : buildContractPaymentSchedule({
+              contractTotal: contractTotalValue,
+              baseDateIso: prev.contractDate || formatLocalIso(new Date()),
+              preset: prev.paymentSchedulePreset || '50_50',
+            });
+      const nextList = baseMilestones.map((m) => {
+        if (m.id !== msId) return m;
+        const nextRow = { ...m, ...patch };
+        if (patch.percentage !== undefined && contractTotalValue > 0 && patch.amount === undefined) {
+          nextRow.amount = Number(((contractTotalValue * Math.max(0, patch.percentage)) / 100).toFixed(2));
+        } else if (patch.amount !== undefined && contractTotalValue > 0 && patch.percentage === undefined) {
+          nextRow.percentage = Number(((Math.max(0, patch.amount) / contractTotalValue) * 100).toFixed(1));
+        }
+        return nextRow;
+      });
+      const recalced = recalculateContractMilestonesAndSummary({
+        ...prev,
+        contractTotal: contractTotalValue,
+        paymentMilestones: nextList,
+      });
+      return {
+        ...prev,
+        paymentSchedulePreset: 'custom',
+        paymentMilestones: recalced.milestones,
+        downPayment: recalced.milestones[0]?.amount ?? prev.downPayment,
+        installmentsCount: Math.max(0, recalced.milestones.length - 1),
+      };
+    });
+  };
+
+  const handleAddCustomMilestone = (contractTotalValue: number) => {
+    setState((prev) => {
+      const existing = prev.paymentMilestones || [];
+      const currentPctSum = existing.reduce((s, m) => s + (Number(m.percentage) || 0), 0);
+      const remPct = Math.max(0, Number((100 - currentPctSum).toFixed(1)));
+      const remAmount = Number(((contractTotalValue * remPct) / 100).toFixed(2));
+      const nextRow: ContractPaymentMilestone = {
+        id: `cms-${Date.now()}-${existing.length + 1}`,
+        title: `دفعة رقم ${existing.length + 1}`,
+        percentage: remPct,
+        amount: remAmount,
+        dueDate: addMonthsIso(prev.contractDate || formatLocalIso(new Date()), existing.length),
+        status: 'unpaid',
+        paidAmount: 0,
+      };
+      const recalced = recalculateContractMilestonesAndSummary({
+        ...prev,
+        contractTotal: contractTotalValue,
+        paymentMilestones: [...existing, nextRow],
+      });
+      return {
+        ...prev,
+        paymentSchedulePreset: 'custom',
+        paymentMilestones: recalced.milestones,
+        installmentsCount: Math.max(0, recalced.milestones.length - 1),
+      };
+    });
+  };
+
+  const handleRemoveCustomMilestone = (msId: string, contractTotalValue: number) => {
+    setState((prev) => {
+      const filtered = (prev.paymentMilestones || []).filter((m) => m.id !== msId);
+      const recalced = recalculateContractMilestonesAndSummary({
+        ...prev,
+        contractTotal: contractTotalValue,
+        paymentMilestones: filtered,
+      });
+      return {
+        ...prev,
+        paymentSchedulePreset: 'custom',
+        paymentMilestones: recalced.milestones,
+        downPayment: recalced.milestones[0]?.amount ?? prev.downPayment,
+        installmentsCount: Math.max(0, recalced.milestones.length - 1),
+      };
+    });
+  };
+
+  const handleRecordContractPayment = () => {
+    const amount = Number(newPaymentAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showNotice('يرجى إدخال مبلغ دفعة صحيح أكبر من صفر.');
+      return;
+    }
+    const record: ContractPaymentRecord = {
+      id: `cpay-${Date.now()}`,
+      date: newPaymentDate || formatLocalIso(new Date()),
+      amount: Number(amount.toFixed(2)),
+      method: newPaymentMethod,
+      milestoneId: newPaymentMilestoneId || undefined,
+      reference: newPaymentRef.trim() || undefined,
+      notes: newPaymentNotes.trim() || undefined,
+    };
+    setState((prev) => {
+      const nextHistory = [record, ...(prev.paymentHistory || [])];
+      const recalced = recalculateContractMilestonesAndSummary({
+        ...prev,
+        paymentHistory: nextHistory,
+      });
+      return {
+        ...prev,
+        paymentHistory: nextHistory,
+        paymentMilestones: recalced.milestones,
+      };
+    });
+    setNewPaymentAmount('');
+    setNewPaymentRef('');
+    setNewPaymentNotes('');
+    setNewPaymentMilestoneId('');
+    setShowRecordPaymentForm(false);
+    showNotice(`تم تسجيل دفعة مالية بقيمة ${formatMoney(amount)} وتحديث حالة الجدول.`);
+  };
+
+  const handleDeleteContractPayment = (paymentId: string) => {
+    setState((prev) => {
+      const nextHistory = (prev.paymentHistory || []).filter((p) => p.id !== paymentId);
+      const recalced = recalculateContractMilestonesAndSummary({
+        ...prev,
+        paymentHistory: nextHistory,
+      });
+      return {
+        ...prev,
+        paymentHistory: nextHistory,
+        paymentMilestones: recalced.milestones,
+      };
+    });
+    showNotice('تم حذف قيد الدفعة وإعادة احتساب المستحقات.');
+  };
+
   const applySmartPricingUpdate = (patch: Partial<ContractState>, syncContractTotal = true) => {
     setState((prev) => {
       const next: ContractState = { ...prev, ...patch };
@@ -1644,7 +1865,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
   const handleCreateBlankContract = () => {
     const newId = `sc-${Date.now()}`;
-    const nextNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
+    const nextNum = generateUniqueContractNumber(savedContracts);
     const blankState: ContractState = {
       ...DEFAULT_CONTRACT_STATE,
       contractNumber: nextNum,
@@ -1974,7 +2195,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
 
   const handleReuseContractForNewClient = (sc: SavedContract) => {
     const newId = `sc-${Date.now()}`;
-    const nextNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
+    const nextNum = generateUniqueContractNumber(savedContracts);
     const clonedState: ContractState = {
       ...sc.state,
       contractNumber: nextNum,
@@ -2013,7 +2234,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
       state: {
         ...target.state,
         contractStatus: nextStatus,
-        archivedAt: nextStatus === 'active' ? undefined : target.state.archivedAt || nowIso,
+        archivedAt: OPEN_CONTRACT_STATUSES.includes(nextStatus)
+          ? undefined
+          : target.state.archivedAt || nowIso,
       },
     };
 
@@ -2023,7 +2246,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
 
     if (activeContractId === id) {
-      if (nextStatus !== 'active' && switchAwayIfArchived) {
+      if (!OPEN_CONTRACT_STATUSES.includes(nextStatus) && switchAwayIfArchived) {
         const nextActive = nextContracts.find((c) => c.id !== id && !isContractArchived(c.state));
         if (nextActive) {
           hasUserEditedRef.current = false;
@@ -2038,9 +2261,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     }
 
     const statusNotices: Record<ContractLifecycleStatus, string> = {
+      draft: `تم حفظ العقد رقم ${target.state.contractNumber} كمسودة.`,
+      pending_approval: `تم تحويل العقد رقم ${target.state.contractNumber} إلى بانتظار الاعتماد.`,
       active: `تمت استعادة العقد رقم ${target.state.contractNumber} إلى قائمة العقود النشطة.`,
+      in_progress: `تم تحديث حالة العقد رقم ${target.state.contractNumber} إلى قيد التنفيذ.`,
       completed: `تم تمييز العقد رقم ${target.state.contractNumber} كمكتمل ونقله إلى الأرشيف.`,
       canceled: `تم تمييز العقد رقم ${target.state.contractNumber} كملغي ونقله إلى الأرشيف.`,
+      expired: `تم تمييز العقد رقم ${target.state.contractNumber} كمنتهي الصلاحية ونقله إلى الأرشيف.`,
       archived: `تم نقل العقد رقم ${target.state.contractNumber} إلى الأرشيف.`,
     };
     showNotice(statusNotices[nextStatus]);
@@ -2162,7 +2389,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         _setState(nextTarget.state);
       } else {
         const freshId = `sc-${Date.now()}`;
-        const freshNum = `RW-2026-0101`;
+        const freshNum = generateUniqueContractNumber(remaining);
         const freshState: ContractState = {
           ...DEFAULT_CONTRACT_STATE,
           contractNumber: freshNum,
@@ -2593,6 +2820,51 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           <span className="text-[#475569]">({pb.taxStatusLabel})</span>
         </div>
 
+        {/* Structured Milestones Table when configured */}
+        {(state.paymentMilestones || []).length > 0 && (
+          <div className="border-b border-[#cbd5e1] bg-white">
+            <div className="px-2.5 py-1 bg-slate-100 text-[0.68rem] font-extrabold text-[#06294e] border-b border-[#cbd5e1]">
+              جدول الدفعات والمراحل المالية المعتمد:
+            </div>
+            <table className="w-full text-center text-[0.67rem] border-collapse">
+              <thead>
+                <tr className="bg-slate-50 text-[#475569] border-b border-[#cbd5e1]">
+                  <th className="py-1 px-1.5 border-l border-[#cbd5e1]">#</th>
+                  <th className="py-1 px-1.5 border-l border-[#cbd5e1] text-right">المرحلة / الدفعة</th>
+                  <th className="py-1 px-1.5 border-l border-[#cbd5e1]">النسبة</th>
+                  <th className="py-1 px-1.5 border-l border-[#cbd5e1]">المبلغ</th>
+                  <th className="py-1 px-1.5 border-l border-[#cbd5e1]">الاستحقاق</th>
+                  <th className="py-1 px-1.5">الحالة</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recalculateContractMilestonesAndSummary(state).milestones.map((ms, idx) => (
+                  <tr key={ms.id} className="border-b border-slate-200 last:border-b-0">
+                    <td className="py-1 px-1.5 border-l border-[#cbd5e1] font-bold">{idx + 1}</td>
+                    <td className="py-1 px-1.5 border-l border-[#cbd5e1] text-right font-semibold text-[#06294e]">
+                      {ms.title}
+                    </td>
+                    <td className="py-1 px-1.5 border-l border-[#cbd5e1] font-mono tabular-nums">{ms.percentage}%</td>
+                    <td className="py-1 px-1.5 border-l border-[#cbd5e1] font-mono font-bold tabular-nums text-[#06294e]">
+                      {formatMoney(ms.amount)}
+                    </td>
+                    <td className="py-1 px-1.5 border-l border-[#cbd5e1] font-mono tabular-nums">{ms.dueDate || '—'}</td>
+                    <td className="py-1 px-1.5 font-bold">
+                      {ms.status === 'paid'
+                        ? 'مدفوعة'
+                        : ms.status === 'partial'
+                        ? 'جزئية'
+                        : ms.status === 'overdue'
+                        ? 'متأخرة'
+                        : 'مستحقة'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {/* Price Inclusivity Two-Column Scope */}
         <div className="grid grid-cols-2 text-[0.71rem] leading-[1.45]">
           <div className="p-2 border-l border-[#cbd5e1] bg-emerald-50/40">
@@ -2708,6 +2980,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
         {(state.clientNeedsSummary ||
           state.executionDays ||
           state.warrantySummary ||
+          state.termsConfig?.deliveryTerms ||
+          state.termsConfig?.warrantyClause ||
+          state.termsConfig?.penaltyClause ||
           customTermsLines.length > 0 ||
           (state.contractType === 'maintenance' && state.linkedInstallContract)) && (
           <div className="border border-[#94a3b8] rounded-lg p-2.5 bg-slate-50/95 text-[0.74rem] text-[#1e293b] mb-2.5">
@@ -2738,9 +3013,19 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   خلال ({state.executionDays}) يوم عمل من تاريخ توقيع العقد واستلام الدفعة الأولى.
                 </li>
               )}
-              {state.warrantySummary && (
+              {state.termsConfig?.deliveryTerms && (
                 <li className="marker:text-[#f37021]">
-                  <strong>الضمان والكفالة:</strong> {state.warrantySummary}
+                  <strong>شروط التوريد والتسليم:</strong> {state.termsConfig.deliveryTerms}
+                </li>
+              )}
+              {(state.warrantySummary || state.termsConfig?.warrantyClause) && (
+                <li className="marker:text-[#f37021]">
+                  <strong>الضمان والكفالة:</strong> {state.warrantySummary || state.termsConfig?.warrantyClause}
+                </li>
+              )}
+              {state.termsConfig?.penaltyClause && (
+                <li className="marker:text-[#f37021]">
+                  <strong>شروط التأخير والإخلال:</strong> {state.termsConfig.penaltyClause}
                 </li>
               )}
               {customTermsLines.map((line, idx) => (
@@ -3616,7 +3901,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
     const basePool =
       savedFilterMode === 'all_records'
         ? savedContracts
-        : savedFilterMode === 'completed' || savedFilterMode === 'canceled' || savedFilterMode === 'archived'
+        : savedFilterMode === 'draft' || savedFilterMode === 'pending_approval' || savedFilterMode === 'in_progress'
+        ? activeContracts.filter((sc) => getContractLifecycleStatus(sc.state) === savedFilterMode)
+        : savedFilterMode === 'completed' || savedFilterMode === 'canceled' || savedFilterMode === 'expired' || savedFilterMode === 'archived'
         ? archivedContracts.filter((sc) => getContractLifecycleStatus(sc.state) === savedFilterMode)
         : activeContracts;
 
@@ -3681,6 +3968,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
   ).length;
   const archivedCanceledCount = archivedContracts.filter(
     (sc) => getContractLifecycleStatus(sc.state) === 'canceled'
+  ).length;
+  const archivedExpiredCount = archivedContracts.filter(
+    (sc) => getContractLifecycleStatus(sc.state) === 'expired'
   ).length;
   const archivedOnlyCount = archivedContracts.filter(
     (sc) => getContractLifecycleStatus(sc.state) === 'archived'
@@ -4126,7 +4416,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
             clients={clients}
             catalog={catalog}
             suppliersDirectory={suppliersDirectory}
-            suggestedContractNumber={`RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`}
+            suggestedContractNumber={generateUniqueContractNumber(savedContracts)}
             templates={wizardTemplates}
             onSaveTemplate={(tpl) => {
               if (onSaveWizardTemplate) {
@@ -4226,9 +4516,13 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 onChange={(e) => setSavedFilterMode(e.target.value as typeof savedFilterMode)}
                 className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
               >
-                <option value="all">الحالة: العقود النشطة ({activeContracts.length})</option>
+                <option value="all">الحالة: العقود المفتوحة ({activeContracts.length})</option>
+                <option value="draft">مسودات</option>
+                <option value="pending_approval">بانتظار الاعتماد</option>
+                <option value="in_progress">قيد التنفيذ</option>
                 <option value="expiring">قريبة الانتهاء ({contractExpirationAlerts.length})</option>
                 <option value="completed">عقود مكتملة ({archivedCompletedCount})</option>
+                <option value="expired">منتهية ({archivedExpiredCount})</option>
                 <option value="canceled">عقود ملغاة ({archivedCanceledCount})</option>
                 <option value="archived">مؤرشفة ({archivedOnlyCount})</option>
                 <option value="all_records">جميع العقود ({savedContracts.length})</option>
@@ -4371,27 +4665,52 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                       </div>
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <h3 className="text-base font-black text-white">{sc.state.clientName}</h3>
-                        <ContractPowerSourceBadge
-                          info={deriveContractPowerSourceBadge(sc.state, catalog)}
-                          compact
-                        />
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border ${CONTRACT_STATUS_META[getContractLifecycleStatus(sc.state)].badgeClass}`}>
+                            {CONTRACT_STATUS_META[getContractLifecycleStatus(sc.state)].label}
+                          </span>
+                          <ContractPowerSourceBadge
+                            info={deriveContractPowerSourceBadge(sc.state, catalog)}
+                            compact
+                          />
+                        </div>
                       </div>
                       <p className="text-xs text-slate-400">
                         {sc.state.clientAddress} · {sc.state.clientPhone || 'بدون هاتف'}
                         {waLog ? ` · آخر تذكير: ${new Date(waLog.lastSentAt).toLocaleDateString('ar-EG')}` : ''}
                       </p>
-                      <div className="grid grid-cols-2 gap-2 pt-2 text-xs">
-                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
-                          <span className="text-[10px] text-slate-400 block">قيمة العقد</span>
-                          <strong className="text-emerald-400 font-mono tabular-nums">
-                            {formatMoney(sc.state.contractTotal, sc.state.currency)}
-                          </strong>
-                        </div>
-                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
-                          <span className="text-[10px] text-slate-400 block">البنود والمعدات</span>
-                          <strong className="text-white font-mono tabular-nums">{sc.state.selectedItems.length} أصناف</strong>
-                        </div>
-                      </div>
+                      {(() => {
+                        const cardPaySummary = recalculateContractMilestonesAndSummary(sc.state);
+                        return (
+                          <div className="space-y-1.5 pt-2 text-xs">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+                                <span className="text-[10px] text-slate-400 block">قيمة العقد</span>
+                                <strong className="text-emerald-400 font-mono tabular-nums">
+                                  {formatMoney(sc.state.contractTotal, sc.state.currency)}
+                                </strong>
+                              </div>
+                              <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+                                <span className="text-[10px] text-slate-400 block">البنود والمعدات</span>
+                                <strong className="text-white font-mono tabular-nums">{sc.state.selectedItems.length} أصناف</strong>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 bg-slate-950/60 border border-slate-800/80 rounded-xl px-2.5 py-1.5 text-[10px]">
+                              <span className="text-emerald-300 font-bold tabular-nums">
+                                مدفوع: {formatMoney(cardPaySummary.paidAmount, sc.state.currency)}
+                              </span>
+                              <span className="text-slate-300 font-bold tabular-nums">
+                                متبقي: {formatMoney(cardPaySummary.remainingBalance, sc.state.currency)}
+                              </span>
+                              {cardPaySummary.overdueCount > 0 && (
+                                <span className="text-rose-300 font-black tabular-nums">
+                                  متأخرة: {cardPaySummary.overdueCount}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
                       {sc.state.smartPricingSnapshot && (
                         <div className="grid grid-cols-3 gap-1.5 text-[10px] bg-slate-950/75 border border-amber-500/25 rounded-xl p-2">
                           <div>
@@ -4641,6 +4960,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 {[
                   { id: 'all' as const, label: 'الكل', count: archivedContracts.length },
                   { id: 'completed' as const, label: 'مكتملة', count: archivedCompletedCount },
+                  { id: 'expired' as const, label: 'منتهية', count: archivedExpiredCount },
                   { id: 'canceled' as const, label: 'ملغاة', count: archivedCanceledCount },
                   { id: 'archived' as const, label: 'مؤرشفة / قديمة', count: archivedOnlyCount },
                 ].map((f) => {
@@ -4860,7 +5180,9 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           clients={clients}
           solarSystems={solarSystems}
           savedQuotations={savedQuotations}
+          savedContracts={savedContracts}
           reservedByProductId={reservedByProductId}
+          onAddClient={onAddClient}
           onSaveQuotation={(q) => {
             if (onSaveQuotation) {
               onSaveQuotation(q);
@@ -4880,8 +5202,33 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
           }}
           onConvertToContract={(draft) => {
             lastHandledDraftNonceRef.current = null;
-            // Apply inline immediately so it works cleanly inside ContractsView
-            const newContractNum = `RW-2026-${String(savedContracts.length + 101).padStart(4, '0')}`;
+            if (draft.quotationId) {
+              const existing = savedContracts.find(
+                (c) =>
+                  getContractLifecycleStatus(c.state) !== 'canceled' &&
+                  c.state.quotationId === draft.quotationId
+              );
+              if (existing) {
+                setActiveContractId(existing.id);
+                _setState(existing.state);
+                setSubTab('editor');
+                showNotice(
+                  `عرض السعر محول مسبقاً إلى العقد رقم ${existing.state.contractNumber} — تم فتحه مباشرة لمنع التكرار.`
+                );
+                return { contractId: existing.id, contractNumber: existing.state.contractNumber };
+              }
+            }
+
+            const matchingQuotation = draft.quotationId
+              ? savedQuotations.find((q) => q.id === draft.quotationId)
+              : undefined;
+            if (matchingQuotation && !canConvertQuotationToContract(matchingQuotation, savedContracts)) {
+              showNotice('لا يمكن تحويل عرض السعر في حالته الحالية أو لأنه محول بالفعل لعقد.');
+              return;
+            }
+
+            const newContractNum = generateUniqueContractNumber(savedContracts);
+            const targetCurrency: ContractCurrencyCode = draft.currency || matchingQuotation?.currency || 'ILS';
             const mappedSelected = draft.items.map((qi) => {
               const found = catalog.find(
                 (c) => c.linkedProductId === qi.productId || findLinkedProduct(c)?.id === qi.productId
@@ -4894,7 +5241,7 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                 };
               }
               const prod = products.find((p) => p.id === qi.productId);
-              const newEqId = `eq-qt-${qi.productId}-${Date.now()}`;
+              const newEqId = `eq-qt-${qi.productId}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
               const createdEq: ContractEquipmentItem = {
                 id: newEqId,
                 category: prod ? mapWarehouseCategoryToContractCategory(prod.category) : 'هياكل وتركيب',
@@ -4921,30 +5268,78 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
               };
             });
 
+            const warehouseLines: ContractWarehouseProductLine[] = draft.items.map((qi) => {
+              const prod = products.find((p) => p.id === qi.productId);
+              return {
+                productId: qi.productId,
+                sku: qi.sku || prod?.sku,
+                name: qi.name,
+                unit: qi.unit || prod?.unit || 'قطعة',
+                qty: Math.max(1, Number(qi.qty) || 1),
+                unitCostPrice: prod ? Number(prod.costPrice || prod.supplierPrice) || 0 : Number((qi.price * 0.78).toFixed(2)),
+                unitSellingPrice: Number(qi.price) || 0,
+                discountAmount: Number(qi.discountAmount) || 0,
+              };
+            });
+
             const totalIls = Number(draft.totalAmountIls) || 0;
+            const totalInContractCurrency = Number(
+              convertIlsToContractCurrency(
+                totalIls,
+                targetCurrency,
+                settings.ilsPerUsd,
+                settings.ilsPerJod
+              ).toFixed(2)
+            );
+            const todayIso = new Date().toISOString().split('T')[0];
+            const initialMilestones = buildContractPaymentSchedule({
+              contractTotal: totalInContractCurrency,
+              baseDateIso: todayIso,
+              preset: '50_50',
+            });
             const newId = `sc-${Date.now()}`;
-            const discountNote =
+            const extraSum = sumQuotationExtraCharges(draft.extraCharges || matchingQuotation?.extraCharges);
+            const termLines = [
+              DEFAULT_CONTRACT_STATE.customTerms,
               draft.discount && draft.discount > 0
-                ? `${DEFAULT_CONTRACT_STATE.customTerms}\nتم احتساب خصم معتمد بقيمة ${Number(draft.discount).toLocaleString()} ₪ ضمن السعر النهائي للعقد.`
-                : DEFAULT_CONTRACT_STATE.customTerms;
+                ? `تم احتساب خصم معتمد بقيمة ${Number(draft.discount).toLocaleString()} ضمن السعر النهائي للعقد.`
+                : '',
+              extraSum > 0
+                ? `يشمل الإجمالي رسوم تركيب ونقل وعمالة بقيمة ${extraSum.toLocaleString()}.`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n');
 
             const convertedState: ContractState = {
               ...DEFAULT_CONTRACT_STATE,
               contractType: 'turnkey',
-              currency: 'ILS',
+              currency: targetCurrency,
               contractNumber: newContractNum,
-              contractDate: new Date().toISOString().split('T')[0],
+              contractDate: todayIso,
               clientName: draft.clientName,
               clientId: draft.clientId || '',
               clientPhone: draft.clientPhone || '',
               clientAddress: draft.clientAddress || 'الخليل - فلسطين',
-              contractTotal: Number(totalIls.toFixed(2)),
+              contractTotal: totalInContractCurrency,
+              discount: draft.discount,
+              extraCharges: draft.extraCharges || matchingQuotation?.extraCharges,
               taxMode: draft.taxMode === 'exclusive' ? 'exclusive' : 'inclusive',
-              downPayment: Number((totalIls * 0.5).toFixed(2)),
-              installmentsCount: 2,
+              downPayment: initialMilestones[0]?.amount ?? Number((totalInContractCurrency * 0.5).toFixed(2)),
+              installmentsCount: Math.max(1, initialMilestones.length - 1),
+              paymentSchedulePreset: '50_50',
+              paymentMilestones: initialMilestones,
+              paymentHistory: [],
+              paymentNotes: draft.paymentTerms || DEFAULT_CONTRACT_STATE.paymentNotes,
+              warrantySummary: draft.warrantyTerms || DEFAULT_CONTRACT_STATE.warrantySummary,
+              termsConfig: {
+                deliveryTerms: draft.deliveryTerms || matchingQuotation?.deliveryTerms,
+                warrantyClause: draft.warrantyTerms || matchingQuotation?.warrantyTerms,
+              },
               clientNeedsSummary: draft.projectName,
-              customTerms: discountNote,
+              customTerms: termLines,
               selectedItems: mappedSelected,
+              selectedWarehouseProducts: warehouseLines,
               contractStatus: 'active',
               executionStage: 'new',
               quotationId: draft.quotationId,
@@ -5165,8 +5560,12 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                   aria-label="حالة العقد في المسار"
                   className="bg-slate-950 text-amber-300 text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-700 focus:outline-none focus:border-amber-500"
                 >
+                  <option value="draft">مسودة (بالمسار الرئيسي)</option>
+                  <option value="pending_approval">بانتظار الاعتماد (بالمسار الرئيسي)</option>
                   <option value="active">نشط (بالمسار الرئيسي)</option>
+                  <option value="in_progress">قيد التنفيذ (بالمسار الرئيسي)</option>
                   <option value="completed">مكتمل ← نقل للأرشيف</option>
+                  <option value="expired">منتهي ← نقل للأرشيف</option>
                   <option value="archived">مؤرشف ← نقل للأرشيف</option>
                   <option value="canceled">ملغي ← نقل للأرشيف</option>
                 </select>
@@ -6418,6 +6817,275 @@ export const ContractsView: React.FC<ContractsViewProps> = ({
                           القسط: {pb.installmentsCount > 0 ? formatMoney(pb.eachInstallment) : 'مسدد بالكامل'}
                         </span>
                       </div>
+                    </div>
+
+                    {/* Structured Milestones & Payment Recording Panel */}
+                    <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 text-[11px] font-black text-sky-300">
+                          <Wallet className="w-3.5 h-3.5" />
+                          <span>جدول الدفعات والمراحل المالية وسجل التحصيل</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowRecordPaymentForm((v) => !v)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] flex items-center gap-1"
+                        >
+                          <CreditCard className="w-3 h-3" />
+                          تسجيل دفعة جديدة
+                        </button>
+                      </div>
+
+                      {/* Paid / Remaining / Overdue Summary */}
+                      <div className="grid grid-cols-3 gap-1.5 text-center text-[10px]">
+                        <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-1.5">
+                          <span className="text-slate-400 block">المدفوع فعلياً</span>
+                          <strong className="text-emerald-300 font-mono tabular-nums">
+                            {formatMoney(activePaymentSummary.paidAmount)}
+                          </strong>
+                        </div>
+                        <div className="bg-slate-900 border border-slate-700 rounded-lg p-1.5">
+                          <span className="text-slate-400 block">المتبقي</span>
+                          <strong className="text-amber-300 font-mono tabular-nums">
+                            {formatMoney(activePaymentSummary.remainingBalance)}
+                          </strong>
+                        </div>
+                        <div className="bg-rose-500/10 border border-rose-500/30 rounded-lg p-1.5">
+                          <span className="text-slate-400 block">دفعات متأخرة</span>
+                          <strong className="text-rose-300 font-mono tabular-nums">
+                            {activePaymentSummary.overdueCount} ({formatMoney(activePaymentSummary.overdueAmount)})
+                          </strong>
+                        </div>
+                      </div>
+
+                      {/* Milestone Schedule Presets */}
+                      <div className="flex flex-wrap gap-1 text-[10px]">
+                        {(
+                          [
+                            { id: '100_upfront', label: '100% مقدم' },
+                            { id: '50_50', label: '50% / 50%' },
+                            { id: '40_40_20', label: '40% / 40% / 20%' },
+                            { id: '30_40_30', label: '30% / 40% / 30%' },
+                          ] as { id: ContractPaymentPreset; label: string }[]
+                        ).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => handleApplyPaymentSchedulePreset(p.id, pb.grandTotalInclusive)}
+                            className={`px-2 py-1 rounded-lg border font-bold transition ${
+                              state.paymentSchedulePreset === p.id
+                                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => handleAddCustomMilestone(pb.grandTotalInclusive)}
+                          className="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-300 font-bold"
+                        >
+                          + إضافة دفعة
+                        </button>
+                      </div>
+
+                      {/* Inline Record Payment Form */}
+                      {showRecordPaymentForm && (
+                        <div className="bg-slate-900 border border-emerald-500/40 rounded-xl p-2.5 space-y-2 text-[11px]">
+                          <div className="font-bold text-emerald-300">إضافة قيد دفعة جديدة</div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="number"
+                              min={0.01}
+                              step="any"
+                              placeholder={`المبلغ (${sym})`}
+                              value={newPaymentAmount}
+                              onChange={(e) => setNewPaymentAmount(e.target.value)}
+                              className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono"
+                            />
+                            <input
+                              type="date"
+                              value={newPaymentDate}
+                              onChange={(e) => setNewPaymentDate(e.target.value)}
+                              className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono"
+                            />
+                            <select
+                              value={newPaymentMethod}
+                              onChange={(e) => setNewPaymentMethod(e.target.value as ContractPaymentRecord['method'])}
+                              className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                            >
+                              <option value="cash">نقداً (كاش)</option>
+                              <option value="bank_transfer">تحويل بنكي</option>
+                              <option value="check">شيك</option>
+                              <option value="credit">ذمم / آجل</option>
+                            </select>
+                            <select
+                              value={newPaymentMilestoneId}
+                              onChange={(e) => setNewPaymentMilestoneId(e.target.value)}
+                              className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                            >
+                              <option value="">توزيع تلقائي على الدفعات</option>
+                              {activePaymentSummary.milestones.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.title} ({formatMoney(Math.max(0, m.amount - (m.paidAmount || 0)))})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              placeholder="رقم السند / الشيك (اختياري)"
+                              value={newPaymentRef}
+                              onChange={(e) => setNewPaymentRef(e.target.value)}
+                              className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                            />
+                            <input
+                              type="text"
+                              placeholder="ملاحظات (اختياري)"
+                              value={newPaymentNotes}
+                              onChange={(e) => setNewPaymentNotes(e.target.value)}
+                              className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                            />
+                          </div>
+                          <div className="flex justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setShowRecordPaymentForm(false)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[10px]"
+                            >
+                              إلغاء
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleRecordContractPayment}
+                              className="px-3 py-1 rounded-lg bg-emerald-500 text-slate-950 font-black text-[10px]"
+                            >
+                              حفظ الدفعة
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Editable Milestones Table */}
+                      {activePaymentSummary.milestones.length > 0 && (() => {
+                        const pctSum = activePaymentSummary.milestones.reduce(
+                          (s, m) => s + (Number(m.percentage) || 0),
+                          0
+                        );
+                        const pctMismatch = Math.abs(pctSum - 100) > 0.5;
+                        return (
+                          <div className="space-y-1.5">
+                            {pctMismatch && (
+                              <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2 py-1">
+                                تنبيه: مجموع نسب جدول الدفعات ({pctSum.toFixed(1)}%) لا يساوي 100%.
+                              </div>
+                            )}
+                            <div className="space-y-1 max-h-48 overflow-y-auto">
+                              {activePaymentSummary.milestones.map((ms) => (
+                                <div
+                                  key={ms.id}
+                                  className="grid grid-cols-12 gap-1 items-center bg-slate-900/90 border border-slate-800 rounded-lg p-1.5 text-[10px]"
+                                >
+                                  <input
+                                    type="text"
+                                    value={ms.title}
+                                    onChange={(e) =>
+                                      handleUpdateMilestoneRow(ms.id, { title: e.target.value }, pb.grandTotalInclusive)
+                                    }
+                                    className="col-span-4 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 text-white"
+                                  />
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    value={ms.percentage}
+                                    onChange={(e) =>
+                                      handleUpdateMilestoneRow(
+                                        ms.id,
+                                        { percentage: Math.max(0, Number(e.target.value) || 0) },
+                                        pb.grandTotalInclusive
+                                      )
+                                    }
+                                    className="col-span-2 px-1 py-0.5 rounded bg-slate-950 border border-slate-700 text-amber-300 font-mono text-center"
+                                    title="النسبة %"
+                                  />
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={ms.amount}
+                                    onChange={(e) =>
+                                      handleUpdateMilestoneRow(
+                                        ms.id,
+                                        { amount: Math.max(0, Number(e.target.value) || 0) },
+                                        pb.grandTotalInclusive
+                                      )
+                                    }
+                                    className="col-span-3 px-1 py-0.5 rounded bg-slate-950 border border-slate-700 text-emerald-300 font-mono text-center"
+                                    title="المبلغ"
+                                  />
+                                  <input
+                                    type="date"
+                                    value={ms.dueDate}
+                                    onChange={(e) =>
+                                      handleUpdateMilestoneRow(ms.id, { dueDate: e.target.value }, pb.grandTotalInclusive)
+                                    }
+                                    className="col-span-2 px-1 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-300 font-mono text-[9px]"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveCustomMilestone(ms.id, pb.grandTotalInclusive)}
+                                    className="col-span-1 text-rose-400 hover:text-rose-300 flex justify-center"
+                                    title={`الحالة: ${
+                                      ms.status === 'paid'
+                                        ? 'مدفوعة'
+                                        : ms.status === 'partial'
+                                        ? 'جزئية'
+                                        : ms.status === 'overdue'
+                                        ? 'متأخرة'
+                                        : 'مستحقة'
+                                    }`}
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Recorded Payments History */}
+                      {(state.paymentHistory || []).length > 0 && (
+                        <div className="space-y-1 pt-1 border-t border-slate-800">
+                          <span className="text-[10px] font-bold text-slate-400 block">
+                            الدفعات المسجلة ({(state.paymentHistory || []).length}):
+                          </span>
+                          <div className="space-y-1 max-h-28 overflow-y-auto">
+                            {(state.paymentHistory || []).map((pay) => (
+                              <div
+                                key={pay.id}
+                                className="flex items-center justify-between gap-2 bg-slate-900/70 border border-slate-800 rounded-lg px-2 py-1 text-[10px]"
+                              >
+                                <div className="min-w-0 truncate">
+                                  <span className="font-mono font-bold text-emerald-300">{formatMoney(pay.amount)}</span>
+                                  <span className="text-slate-400 mx-1">· {pay.date}</span>
+                                  {pay.reference && <span className="text-sky-300">({pay.reference})</span>}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteContractPayment(pay.id)}
+                                  className="text-rose-400 hover:text-rose-300 shrink-0"
+                                  title="حذف الدفعة"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

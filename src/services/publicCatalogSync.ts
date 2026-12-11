@@ -9,7 +9,7 @@ import {
   Timestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, getFirebaseAuthHeaders } from '../firebase';
 import { stripUndefinedDeep } from './firestoreErp';
 import {
   COMPANY_INFO,
@@ -1179,10 +1179,12 @@ export async function publishPublicShowcase(
   }
 
   try {
+    const authHeaders = await getFirebaseAuthHeaders();
     const resp = await fetch('/api/public-showcase', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify({
         ...snapshot,
@@ -1544,8 +1546,10 @@ export async function fetchAdminInquiries(): Promise<{
   }
 
   try {
+    const authHeaders = await getFirebaseAuthHeaders();
     const resp = await fetch('/api/public-inquiries', {
       cache: 'no-store',
+      headers: authHeaders,
     });
     if (resp.ok) {
       const data = (await resp.json()) as {
@@ -1603,10 +1607,12 @@ export async function updatePublicInquiryStatus(
     // Fallback to API if document only exists in local Express cache
   }
   try {
+    const authHeaders = await getFirebaseAuthHeaders();
     await fetch(`/api/public-inquiries/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify({ status }),
     });
@@ -1623,8 +1629,10 @@ export async function deletePublicInquiry(id: string): Promise<void> {
     // Ignore if absent in Firestore
   }
   try {
+    const authHeaders = await getFirebaseAuthHeaders();
     await fetch(`/api/public-inquiries/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: authHeaders,
     });
   } catch {
     // Non-blocking

@@ -12,6 +12,7 @@ import {
   PartnerMovement,
   Product,
   SavedContract,
+  SavedQuotation,
   Supplier,
   TechnicianPayroll,
 } from '../types';
@@ -34,6 +35,7 @@ interface ReportsPartnersHubViewProps {
   checks?: CheckRecord[];
   currencies?: Currency[];
   savedContracts?: SavedContract[];
+  savedQuotations?: SavedQuotation[];
   catalog?: ContractEquipmentItem[];
   onAddPartner: (partner: Partner) => void;
   onUpdatePartner: (partner: Partner) => void;
@@ -57,6 +59,7 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
   checks = [],
   currencies = [],
   savedContracts = [],
+  savedQuotations = [],
   catalog = [],
   onAddPartner,
   onUpdatePartner,
@@ -138,6 +141,7 @@ export const ReportsPartnersHubView: React.FC<ReportsPartnersHubViewProps> = ({
           checks={checks}
           currencies={currencies}
           savedContracts={savedContracts}
+          savedQuotations={savedQuotations}
           catalog={catalog}
         />
       ) : (

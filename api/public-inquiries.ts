@@ -24,8 +24,19 @@ function resolveRecipients(): string[] {
   return fromEnv.length > 0 ? fromEnv : DEFAULT_RECIPIENTS;
 }
 
+import { hasRoleAtLeast, verifyFirebaseRequestActor } from '../server/firebaseAuthGuard.js';
+
 export default async function handler(req: any, res: any) {
   if (req.method === 'GET') {
+    const actor = await verifyFirebaseRequestActor(req);
+    if (!actor.authenticated) {
+      res.status(401).json({ error: actor.error || 'المصادقة مطلوبة.' });
+      return;
+    }
+    if (!hasRoleAtLeast(actor.role, 'editor')) {
+      res.status(403).json({ error: 'لا تملك صلاحية عرض طلبات العملاء.' });
+      return;
+    }
     const emailConfigured = Boolean(
       (process.env.SMTP_USER && process.env.SMTP_PASS) || process.env.RESEND_API_KEY
     );

@@ -13,6 +13,7 @@ import {
   MaintenanceTicket,
   TechnicianPayroll,
   SavedContract,
+  SavedQuotation,
   DailyGoal,
   ContractEquipmentItem,
   ExpiringContractAlert,
@@ -59,6 +60,8 @@ import {
   getContractTypeArabicLabel,
   formatContractMoney,
 } from '../utils/contractWhatsAppFormatter';
+import { recalculateContractMilestonesAndSummary } from '../utils/contractCalculator';
+import { getEffectiveQuotationStatus, resolveQuotationFinancials } from '../services/quotationWorkflow';
 import { RawafidLogo } from './RawafidLogo';
 import { DashboardCalendar } from './DashboardCalendar';
 import { DailyGoalsTracker } from './DailyGoalsTracker';
@@ -77,6 +80,7 @@ interface DashboardViewProps {
   expenses?: ExpenseRecord[];
   dailySales?: DailySale[];
   savedContracts?: SavedContract[];
+  savedQuotations?: SavedQuotation[];
   catalog?: ContractEquipmentItem[];
   expiringBatteryWarranties?: BatteryWarrantyAlert[];
   expiringContracts?: ExpiringContractAlert[];
@@ -101,6 +105,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   expenses = [],
   dailySales = [],
   savedContracts = [],
+  savedQuotations = [],
   catalog = DEFAULT_CONTRACT_CATALOG,
   expiringBatteryWarranties,
   expiringContracts,
@@ -393,6 +398,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const collectionProgress =
     totalSalesVolume > 0 ? Math.min(100, Math.round((totalCollectedRevenue / totalSalesVolume) * 100)) : 100;
 
+  const pipelineQuotations = React.useMemo(() => {
+    const activeQuotes = savedQuotations.filter((q) => {
+      const eff = getEffectiveQuotationStatus(q);
+      return eff === 'pending' || eff === 'sent' || eff === 'negotiation' || eff === 'accepted';
+    });
+    return {
+      count: activeQuotes.length,
+      totalIls: activeQuotes.reduce(
+        (s, q) => s + resolveQuotationFinancials(q, settings.vatRate ?? 16).finalTotal,
+        0
+      ),
+    };
+  }, [savedQuotations, settings.vatRate]);
+
+  const contractsCollectionMetrics = React.useMemo(() => {
+    let contractedIls = 0;
+    let overdueCount = 0;
+    let overdueIls = 0;
+    for (const sc of savedContracts) {
+      const st = sc.state.contractStatus || 'active';
+      if (st === 'canceled' || st === 'draft') continue;
+      const rate =
+        sc.state.currency === 'USD'
+          ? settings.ilsPerUsd || 3.65
+          : sc.state.currency === 'JOD'
+          ? settings.ilsPerJod || 5.15
+          : 1;
+      const summary = recalculateContractMilestonesAndSummary(sc.state);
+      contractedIls += summary.contractTotal * rate;
+      overdueCount += summary.overdueCount;
+      overdueIls += summary.overdueAmount * rate;
+    }
+    return { contractedIls, overdueCount, overdueIls };
+  }, [savedContracts, settings.ilsPerUsd, settings.ilsPerJod]);
+
   return (
     <div className="space-y-6">
       {/* Top Financial Health Summary KPI Row */}
@@ -671,6 +711,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
           <Wrench className="w-4 h-4 text-orange-400 shrink-0 mr-2" />
+        </button>
+      </div>
+
+      {/* Pipeline & Contract Collections Clarity Row */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => onNavigateTab('contracts')}
+          className="text-right bg-slate-900/75 hover:bg-slate-900 border border-sky-500/25 rounded-xl px-4 py-3 flex items-center justify-between transition-all"
+        >
+          <div className="min-w-0">
+            <span className="text-[11px] text-slate-400 block">عروض الأسعار المفتوحة (Pipeline — غير محتسبة كإيراد)</span>
+            <span className="text-sm font-black text-sky-400 font-mono tabular-nums mt-0.5 block">
+              {formatMoney(pipelineQuotations.totalIls)} ({pipelineQuotations.count} عروض)
+            </span>
+          </div>
+          <FileSignature className="w-4 h-4 text-sky-400 shrink-0 mr-2" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateTab('contracts')}
+          className="text-right bg-slate-900/75 hover:bg-slate-900 border border-emerald-500/25 rounded-xl px-4 py-3 flex items-center justify-between transition-all"
+        >
+          <div className="min-w-0">
+            <span className="text-[11px] text-slate-400 block">قيمة العقود المعتمدة والدفعات المتأخرة</span>
+            <span className="text-sm font-black text-emerald-400 font-mono tabular-nums mt-0.5 block">
+              {formatMoney(contractsCollectionMetrics.contractedIls)}
+              {contractsCollectionMetrics.overdueCount > 0
+                ? ` · متأخر ${contractsCollectionMetrics.overdueCount} (${formatMoney(contractsCollectionMetrics.overdueIls)})`
+                : ' · بدون متأخرات'}
+            </span>
+          </div>
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mr-2" />
         </button>
       </div>
 

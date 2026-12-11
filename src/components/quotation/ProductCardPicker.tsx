@@ -85,13 +85,15 @@ export const ProductCardPicker: React.FC<ProductCardPickerProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<PickerCategoryFilter>('all');
+  const [showInactive, setShowInactive] = useState(false);
   const [qtyTargetProduct, setQtyTargetProduct] = useState<Product | null>(null);
 
   const popularProducts = useMemo(() => {
-    const flagged = products.filter((p) => p.isPopular);
+    const activeOnly = products.filter((p) => p.active !== false);
+    const flagged = activeOnly.filter((p) => p.isPopular);
     if (flagged.length > 0) return flagged.slice(0, 6);
     const priorityOrder: Product['category'][] = ['panels', 'inverters', 'batteries'];
-    return [...products]
+    return [...activeOnly]
       .sort((a, b) => {
         const ai = priorityOrder.indexOf(a.category);
         const bi = priorityOrder.indexOf(b.category);
@@ -108,27 +110,41 @@ export const ProductCardPicker: React.FC<ProductCardPickerProps> = ({
       .filter(Boolean);
 
     return products.filter((p) => {
+      if (!showInactive && p.active === false) {
+        return false;
+      }
       if (categoryFilter !== 'all' && mapProductToPickerCat(p.category) !== categoryFilter) {
         return false;
       }
       if (tokens.length === 0) return true;
-      const haystack = `${p.name} ${p.brand || ''} ${p.model || ''} ${p.sku || ''} ${p.specs || ''} ${p.category}`.toLowerCase();
+      const haystack = `${p.name} ${p.nameEn || ''} ${p.brand || ''} ${p.model || ''} ${p.sku || ''} ${p.barcode || ''} ${p.subcategory || ''} ${p.specs || ''} ${p.category}`.toLowerCase();
       return tokens.every((tk) => haystack.includes(tk));
     });
-  }, [products, categoryFilter, searchTerm]);
+  }, [products, categoryFilter, searchTerm, showInactive]);
 
   return (
     <div className="space-y-3">
-      {/* Search Bar */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <input
-          type="text"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          placeholder="🔍 البحث عن منتج (اسم، موديل، قدرة مثل 620W أو 12kW...)"
-          className="w-full bg-slate-950 border border-slate-700 focus:border-amber-500 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none"
-        />
+      {/* Search Bar & Inactive Toggle */}
+      <div className="flex flex-col sm:flex-row gap-2">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="🔍 البحث بالاسم، الإنجليزية، رمز SKU، الباركود، الفئة أو القدرة..."
+            className="w-full bg-slate-950 border border-slate-700 focus:border-amber-500 rounded-xl pr-9 pl-3 py-2 text-xs text-white focus:outline-none"
+          />
+        </div>
+        <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-300 cursor-pointer shrink-0 select-none">
+          <input
+            type="checkbox"
+            checked={showInactive}
+            onChange={(e) => setShowInactive(e.target.checked)}
+            className="accent-amber-500 w-3.5 h-3.5"
+          />
+          <span>عرض غير النشطة</span>
+        </label>
       </div>
 
       {/* Category Pills */}

@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { CheckRecord, Client, DailySale, Invoice, Project } from '../types';
+import {
+  CheckRecord,
+  Client,
+  DailySale,
+  Invoice,
+  Project,
+  SavedContract,
+  SavedQuotation,
+} from '../types';
 import {
   Users,
   Plus,
@@ -13,12 +21,22 @@ import {
   Search,
   MessageCircle,
   Download,
+  FileSignature,
+  Receipt,
+  FolderOpen,
+  AlertTriangle,
 } from 'lucide-react';
 import { useAppSettings } from '../contexts/SettingsContext';
 import { buildWhatsAppUrl } from '../utils/whatsapp';
 import { RawafidLogo } from './RawafidLogo';
 import { convertIlsToDisplay } from '../utils/settings';
-import { COMPANY_INFO } from '../mockData';
+import { COMPANY_INFO, CONTRACT_CURRENCY_META } from '../mockData';
+import {
+  getEffectiveQuotationStatus,
+  QUOTATION_STATUS_META,
+  resolveQuotationFinancials,
+} from '../services/quotationWorkflow';
+import { recalculateContractMilestonesAndSummary } from '../utils/contractCalculator';
 
 interface ClientsViewProps {
   clients: Client[];
@@ -26,6 +44,8 @@ interface ClientsViewProps {
   dailySales?: DailySale[];
   projects?: Project[];
   checks?: CheckRecord[];
+  savedContracts?: SavedContract[];
+  savedQuotations?: SavedQuotation[];
   onAddClient: (client: Client) => void;
   onUpdateClient: (client: Client) => void;
 }
@@ -49,12 +69,17 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   dailySales = [],
   projects = [],
   checks = [],
+  savedContracts = [],
+  savedQuotations = [],
   onAddClient,
   onUpdateClient,
 }) => {
   const { settings, currencySymbol, formatMoney, convertFromIls, convertToIls } = useAppSettings();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [statementClient, setStatementClient] = useState<Client | null>(null);
+  const [profileClient, setProfileClient] = useState<Client | null>(null);
+  const [profileTab, setProfileTab] = useState<'contracts' | 'quotations'>('contracts');
+  const [formError, setFormError] = useState<string | null>(null);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | Client['clientType']>('all');
@@ -82,54 +107,97 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     phone: '',
     email: '',
     address: '',
+    taxNumber: '',
+    notes: '',
     balance: 0,
     clientType: 'commercial' as Client['clientType'],
   });
 
   const handleOpenAdd = () => {
     setEditingClient(null);
-    setFormData({ name: '', phone: '', email: '', address: '', balance: 0, clientType: 'commercial' });
+    setFormError(null);
+    setFormData({
+      name: '',
+      phone: '',
+      email: '',
+      address: '',
+      taxNumber: '',
+      notes: '',
+      balance: 0,
+      clientType: 'commercial',
+    });
     setIsModalOpen(true);
   };
 
   const handleOpenEdit = (client: Client) => {
     setEditingClient(client);
+    setFormError(null);
     setFormData({
       name: client.name,
       phone: client.phone,
       email: client.email,
       address: client.address,
+      taxNumber: client.taxNumber || '',
+      notes: client.notes || '',
       balance: convertFromIls(client.balance),
       clientType: client.clientType,
     });
     setIsModalOpen(true);
   };
 
+  const normalizePhoneDigits = (raw: string) => raw.replace(/\D+/g, '').slice(-9);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanName = formData.name.trim();
+    const cleanPhone = formData.phone.trim();
+    if (!cleanName) {
+      setFormError('يرجى إدخال اسم الزبون.');
+      return;
+    }
+
+    const phoneDigits = normalizePhoneDigits(cleanPhone);
+    const duplicate = clients.find((c) => {
+      if (editingClient && c.id === editingClient.id) return false;
+      const sameName = c.name.trim().toLowerCase() === cleanName.toLowerCase();
+      const samePhone = Boolean(phoneDigits) && normalizePhoneDigits(c.phone || '') === phoneDigits;
+      return sameName || samePhone;
+    });
+    if (duplicate) {
+      setFormError(
+        `يوجد زبون مسجل مسبقاً بنفس الاسم أو رقم الهاتف (${duplicate.name} — ${duplicate.phone || 'بدون هاتف'}).`
+      );
+      return;
+    }
+
     const balanceIls = convertToIls(Number(formData.balance) || 0);
     if (editingClient) {
       onUpdateClient({
         ...editingClient,
-        name: formData.name.trim(),
-        phone: formData.phone.trim(),
+        name: cleanName,
+        phone: cleanPhone,
         email: formData.email.trim(),
         address: formData.address.trim(),
+        taxNumber: formData.taxNumber.trim() || undefined,
+        notes: formData.notes.trim() || undefined,
         balance: balanceIls,
         clientType: formData.clientType,
       });
     } else {
       const newClient: Client = {
         id: `cli-${Date.now()}`,
-        name: formData.name.trim(),
-        phone: formData.phone.trim(),
+        name: cleanName,
+        phone: cleanPhone,
         email: formData.email.trim(),
         address: formData.address.trim(),
+        taxNumber: formData.taxNumber.trim() || undefined,
+        notes: formData.notes.trim() || undefined,
         balance: balanceIls,
         clientType: formData.clientType,
       };
       onAddClient(newClient);
     }
+    setFormError(null);
     setIsModalOpen(false);
   };
 
@@ -137,6 +205,31 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     if (recordClientId && recordClientId === client.id) return true;
     return recordName.trim().toLowerCase() === client.name.trim().toLowerCase();
   };
+
+  const clientActivityById = useMemo(() => {
+    const map = new Map<
+      string,
+      { contracts: SavedContract[]; quotations: SavedQuotation[]; overdueCount: number }
+    >();
+    clients.forEach((client) => {
+      const clientContracts = savedContracts.filter((sc) =>
+        matchesClient(sc.state.clientId, sc.state.clientName, client)
+      );
+      const clientQuotations = savedQuotations.filter((q) =>
+        matchesClient(q.clientId, q.clientName, client)
+      );
+      const overdueCount = clientContracts.reduce(
+        (sum, sc) => sum + recalculateContractMilestonesAndSummary(sc.state).overdueCount,
+        0
+      );
+      map.set(client.id, {
+        contracts: clientContracts,
+        quotations: clientQuotations,
+        overdueCount,
+      });
+    });
+    return map;
+  }, [clients, savedContracts, savedQuotations]);
 
   const statementSummary = useMemo(() => {
     if (!statementClient) {
@@ -416,7 +509,31 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-4 pt-3 border-t border-slate-800 flex justify-end">
+                <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+                  {(() => {
+                    const act = clientActivityById.get(client.id);
+                    const cCount = act?.contracts.length || 0;
+                    const qCount = act?.quotations.length || 0;
+                    const overdue = act?.overdueCount || 0;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileTab(cCount > 0 ? 'contracts' : 'quotations');
+                          setProfileClient(client);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-sky-300 text-xs font-bold transition flex items-center gap-1.5"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>
+                          الملف ({cCount} عقد · {qCount} عرض)
+                        </span>
+                        {overdue > 0 && (
+                          <span className="text-rose-300 font-black">· {overdue} متأخرة</span>
+                        )}
+                      </button>
+                    );
+                  })()}
                   <button
                     onClick={() => {
                       setStmtFromDate('');
@@ -425,7 +542,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     }}
                     className="px-3.5 py-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700 text-xs font-medium transition flex items-center gap-1.5"
                   >
-                    <FileText className="w-3.5 h-3.5" /> استخراج كشف حساب (Statement)
+                    <FileText className="w-3.5 h-3.5" /> كشف حساب
                   </button>
                 </div>
               </div>
@@ -744,6 +861,36 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                 />
               </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">الرقم الضريبي / المشتغل (اختياري)</label>
+                  <input
+                    type="text"
+                    value={formData.taxNumber}
+                    onChange={(e) => setFormData({ ...formData, taxNumber: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                    placeholder="رقم المشتغل / الهوية"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">ملاحظات العميل (اختياري)</label>
+                  <input
+                    type="text"
+                    value={formData.notes}
+                    onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                    placeholder="ملاحظات إدارية أو تفضيلات..."
+                  />
+                </div>
+              </div>
+
+              {formError && (
+                <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 px-3 py-2 text-[11px] font-bold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
@@ -763,6 +910,170 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Client Profile Drawer/Modal (Quotations + Contracts & Payments History) */}
+      {profileClient && (() => {
+        const act = clientActivityById.get(profileClient.id) || {
+          contracts: [],
+          quotations: [],
+          overdueCount: 0,
+        };
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto no-print">
+            <div className="bg-slate-900 border border-sky-500/35 rounded-2xl max-w-3xl w-full max-h-[88vh] overflow-y-auto shadow-2xl p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <span className="text-[11px] font-bold text-sky-300">ملف العميل الشامل والسجل التجاري</span>
+                  <h3 className="text-xl font-black text-white">{profileClient.name}</h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {profileClient.phone || '—'} · {profileClient.address || '—'}
+                    {profileClient.taxNumber ? ` · ضريبي: ${profileClient.taxNumber}` : ''}
+                  </p>
+                  {profileClient.notes && (
+                    <p className="text-xs text-amber-300 mt-1">{profileClient.notes}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProfileClient(null)}
+                  className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setProfileTab('contracts')}
+                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 ${
+                      profileTab === 'contracts'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <FileSignature className="w-3.5 h-3.5" />
+                    العقود والدفعات ({act.contracts.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProfileTab('quotations')}
+                    className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 ${
+                      profileTab === 'quotations'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    عروض الأسعار ({act.quotations.length})
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const c = profileClient;
+                    setProfileClient(null);
+                    setStmtFromDate('');
+                    setStmtToDate('');
+                    setStatementClient(c);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  فتح كشف الحساب المالي
+                </button>
+              </div>
+
+              {profileTab === 'contracts' ? (
+                act.contracts.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400 bg-slate-950/60 rounded-xl border border-slate-800">
+                    لا توجد عقود مسجلة لهذا العميل حتى الآن.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {act.contracts.map((sc) => {
+                      const paySummary = recalculateContractMilestonesAndSummary(sc.state);
+                      const curSym = CONTRACT_CURRENCY_META[sc.state.currency || 'ILS']?.symbol || '₪';
+                      return (
+                        <div
+                          key={sc.id}
+                          className="bg-slate-950/75 border border-slate-800 rounded-xl p-3.5 text-xs space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="font-mono font-black text-amber-300">{sc.state.contractNumber}</span>
+                            <span className="text-slate-400 font-mono">{sc.state.contractDate}</span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+                            <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                              <span className="text-slate-400 block">قيمة العقد</span>
+                              <strong className="font-mono text-white tabular-nums">
+                                {paySummary.contractTotal.toLocaleString()} {curSym}
+                              </strong>
+                            </div>
+                            <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                              <span className="text-slate-400 block">المدفوع</span>
+                              <strong className="font-mono text-emerald-400 tabular-nums">
+                                {paySummary.paidAmount.toLocaleString()} {curSym}
+                              </strong>
+                            </div>
+                            <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                              <span className="text-slate-400 block">المتبقي</span>
+                              <strong className="font-mono text-amber-300 tabular-nums">
+                                {paySummary.remainingBalance.toLocaleString()} {curSym}
+                              </strong>
+                            </div>
+                          </div>
+                          {paySummary.overdueCount > 0 && (
+                            <div className="text-[11px] text-rose-300 font-bold">
+                              تنبيه: {paySummary.overdueCount} دفعات متأخرة بإجمالي{' '}
+                              {paySummary.overdueAmount.toLocaleString()} {curSym}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : act.quotations.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400 bg-slate-950/60 rounded-xl border border-slate-800">
+                  لا توجد عروض أسعار مسجلة لهذا العميل حتى الآن.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {act.quotations.map((q) => {
+                    const effStatus = getEffectiveQuotationStatus(q);
+                    const meta = QUOTATION_STATUS_META[effStatus];
+                    return (
+                      <div
+                        key={q.id}
+                        className="bg-slate-950/75 border border-slate-800 rounded-xl p-3.5 text-xs flex items-center justify-between gap-3"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-black text-sky-300">{q.quotationNumber}</span>
+                            <span className="text-slate-400 font-mono">{q.date}</span>
+                          </div>
+                          <div className="text-white font-bold mt-0.5">{q.projectName || 'عرض سعر نظام شمسي'}</div>
+                        </div>
+                        <div className="text-left space-y-1">
+                          <div className="font-mono font-black text-emerald-400 tabular-nums">
+                            {formatMoney(resolveQuotationFinancials(q, settings.vatRate ?? 16).finalTotal)}
+                          </div>
+                          <span className="inline-block px-2 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px] font-bold">
+                            {meta.label}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

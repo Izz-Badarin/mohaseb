@@ -1,5 +1,5 @@
 import type { Unsubscribe } from 'firebase/firestore';
-import { WORKSPACE_ID } from '../firebase';
+import { getFirebaseAuthHeaders, WORKSPACE_ID } from '../firebase';
 import type { SolarKnowledgeArticle, SolarKnowledgeCategory } from '../types';
 
 export const SOLAR_KB_COLLECTION = 'solar_knowledge_base';
@@ -180,9 +180,10 @@ export async function saveSolarKnowledgeArticle(
     sortOrder: Math.max(0, Math.min(10000, Number(article.sortOrder) || 0)),
   };
 
+  const authHeaders = await getFirebaseAuthHeaders();
   const resp = await fetch('/api/ai/knowledge-base', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: JSON.stringify({ article: payload }),
   });
 
@@ -200,9 +201,10 @@ export async function saveSolarKnowledgeArticle(
 }
 
 export async function seedDefaultSolarKnowledgeBase(): Promise<number> {
+  const authHeaders = await getFirebaseAuthHeaders();
   const resp = await fetch('/api/ai/knowledge-base', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: JSON.stringify({ articles: DEFAULT_SOLAR_KNOWLEDGE_ARTICLES }),
   });
 
@@ -221,8 +223,10 @@ export async function seedDefaultSolarKnowledgeBase(): Promise<number> {
 }
 
 export async function deleteSolarKnowledgeArticle(docId: string): Promise<void> {
+  const authHeaders = await getFirebaseAuthHeaders();
   const resp = await fetch(`/api/ai/knowledge-base/${encodeURIComponent(docId)}`, {
     method: 'DELETE',
+    headers: authHeaders,
   });
   if (!resp.ok) {
     throw new Error('تعذر حذف المقال من قاعدة المعرفة.');
